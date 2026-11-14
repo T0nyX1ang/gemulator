@@ -218,3 +218,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local runtime, dependency cache and browser verification artifacts
+.uv-cache/
+.data/
+.artifacts/
+
+!gemulator.spec
+
+static/web/vendor/

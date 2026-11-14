@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#174d40" />
+    <meta
+      name="description"
+      content="宝石模拟器，基础版双人桌游模拟器。收集宝石、发展产业、迎接贵族，争夺十五点声望。"
+    />
+    <title>宝石模拟器 · 双人牌桌</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath fill='%23174d40' d='M10 6h20l8 12-18 20L2 18z'/%3E%3Cpath fill='%23d4b878' d='m10 6 10 32L30 6 2 18h36z' opacity='.5'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script src="/static/app.js" defer></script>
+  </head>
+
+  <body>
+    <svg class="svg-defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <symbol id="i-gem" viewBox="0 0 32 32">
+          <path d="M8 5h16l6 9-14 15L2 14Z" fill="currentColor" />
+          <path d="M8 5 16 29 24 5M2 14h28L16 5Z" fill="#fff" opacity=".25" />
+          <path
+            d="m8 5 8 24 8-24M2 14h28"
+            fill="none"
+            stroke="currentColor"
+            stroke-opacity=".25"
+            stroke-width="1.2"
+          />
+        </symbol>
+        <symbol id="i-crown" viewBox="0 0 24 24">
+          <path
+            d="m3 6 5 5 4-7 4 7 5-5-2 13H5L3 6Zm3 10h12"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linejoin="round"
+          />
+        </symbol>
+        <symbol id="i-book" viewBox="0 0 24 24">
+          <path
+            d="M12 5C8 2 3 4 3 4v15s5-2 9 1c4-3 9-1 9-1V4s-5-2-9 1Zm0 0v15"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linejoin="round"
+          />
+        </symbol>
+        <symbol id="i-reset" viewBox="0 0 24 24">
+          <path
+            d="M4 10a8 8 0 1 1 1 7M4 4v6h6"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </symbol>
+        <symbol id="i-arrow" viewBox="0 0 24 24">
+          <path
+            d="M4 12h15m-6-6 6 6-6 6"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </symbol>
+        <symbol id="i-check" viewBox="0 0 24 24">
+          <path
+            d="m5 12 4 4L19 6"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </symbol>
+      </defs>
+    </svg>
+
+    <header class="site-header">
+      <a class="brand" href="/" aria-label="宝石模拟器首页"
+        ><span class="brand-mark"
+          ><svg>
+            <use href="#i-gem" /></svg></span
+        ><span><strong>宝石模拟器</strong></span></a
+      >
+      <div class="edition">
+        <span></span> 基础版 <i> / </i> <span id="game-edition">人人对战</span>
+      </div>
+      <nav aria-label="牌桌工具">
+        <button id="rules-button" class="button ghost">
+          <svg>
+            <use href="#i-book" /></svg
+          ><span>游戏规则</span></button
+        ><button id="replay-button" class="button ghost">复盘</button
+        ><button id="new-game-button" class="button outline">
+          <svg>
+            <use href="#i-reset" /></svg
+          ><span>新对局</span>
+        </button>
+      </nav>
+    </header>
+
+    <main class="page">
+      <section class="table-heading">
+        <div>
+          <p class="eyebrow">THE MERCHANT’S TABLE</p>
+          <h1>宝石之间，胜负在握<span class="heading-dot">。</span></h1>
+        </div>
+        <div class="game-meta">
+          <span class="round-indicator" id="round-indicator">第 1 轮</span
+          ><span class="target"
+            ><svg>
+              <use href="#i-crown" /></svg
+            >目标 <strong>15</strong> 声望</span
+          >
+        </div>
+      </section>
+      <div
+        id="connection-banner"
+        class="connection-banner"
+        role="status"
+        hidden
+      ></div>
+      <section
+        id="replay-toolbar"
+        class="replay-toolbar"
+        aria-label="对局复盘"
+        hidden
+      >
+        <div class="replay-heading">
+          <strong>对局复盘</strong
+          ><span id="replay-position" role="status" aria-live="polite"></span
+          ><button id="replay-exit" class="button outline">返回当前牌桌</button>
+        </div>
+        <div class="replay-navigation">
+          <button id="replay-first" class="button outline">初始</button
+          ><button id="replay-prev" class="button outline">上一步</button
+          ><button id="replay-play" class="button primary">自动回放</button
+          ><button id="replay-next" class="button outline">下一步</button
+          ><button id="replay-last" class="button outline">最新</button
+          ><input
+            id="replay-range"
+            type="range"
+            min="0"
+            max="0"
+            value="0"
+            step="1"
+            aria-label="复盘操作进度"
+          />
+        </div>
+        <p id="replay-operation" class="replay-operation"></p>
+        <div class="replay-ai-panel">
+          <div class="replay-ai-heading">
+            <label
+              ><input id="replay-scores-toggle" type="checkbox" checked /> 显示
+              AI 评分</label
+            >
+            <label class="replay-level-control"
+              >复盘思考强度<select id="replay-ai-level">
+                <option value="extreme" selected>
+                  极限思考 · 4 层全量 · 不限时
+                </option>
+                <option value="strong">深度思考 · 3 层全量 · 不限时</option>
+                <option value="standard">标准思考 · 2 层全量 · 不限时</option>
+                <option value="fast">快速思考 · 1 层全量 · 不限时</option>
+              </select></label
+            >
+            <button id="replay-scores-retry" class="button outline" hidden>
+              重新评估
+            </button>
+          </div>
+          <p id="replay-score-status" role="status" aria-live="polite"></p>
+          <div
+            id="replay-actual"
+            class="replay-actual"
+            role="status"
+            aria-live="polite"
+            hidden
+          >
+            <p id="replay-actual-title"></p>
+            <p id="replay-actual-description"></p>
+            <p class="replay-actual-evaluation">
+              <span id="replay-actual-label"></span
+              ><strong id="replay-actual-score" hidden></strong>
+            </p>
+            <p id="replay-actual-note" class="replay-score-note"></p>
+            <p id="replay-decision-context" class="replay-score-note"></p>
+          </div>
+          <div id="replay-score-result" hidden>
+            <p id="replay-score-best"></p>
+            <p id="replay-blind-scores"></p>
+            <p id="replay-hidden-scores"></p>
+          </div>
+          <p class="replay-score-note">
+            评分越高越好，不等同于卡牌声望或胜率。盲抽显示期望分；无法直接操作的卡牌标注目标潜力。实际下一步与
+            AI 建议均在当前局面重新评分，判断操作 N 时请查看操作 N−1
+            后的局面。复盘比较全部可识别行动，与实战的候选范围、完成深度或已知手牌可能不同。
+          </p>
+        </div>
+      </section>
+      <section
+        id="ai-toolbar"
+        class="ai-toolbar"
+        aria-label="AI 对局控制"
+        hidden
+      >
+        <div>
+          <strong id="ai-mode-label">人机对战</strong
+          ><span id="ai-status" role="status" aria-live="polite"></span>
+        </div>
+        <div class="ai-toolbar-actions">
+          <button id="ai-step-button" class="button outline">AI 走一步</button
+          ><button id="ai-toggle-button" class="button primary">
+            开始自动对局
+          </button>
+        </div>
+        <details id="ai-analysis" class="ai-analysis" hidden>
+          <summary>最近一手的思路</summary>
+          <p id="ai-last-decision"></p>
+        </details>
+      </section>
+      <div id="game" class="game-layout" aria-busy="true">
+        <aside class="players-column" aria-label="玩家信息">
+          <div class="section-label">
+            <span>对弈席</span><span>02 PLAYERS</span>
+          </div>
+          <div id="players" class="players-list">
+            <div class="loading-panel">正在布置牌桌…</div>
+          </div>
+          <div class="table-note">
+            <svg>
+              <use href="#i-gem" />
+            </svg>
+            <p>积累宝石，发展产业。<br />让每一次选择更有价值。</p>
+          </div>
+        </aside>
+
+        <section class="board" aria-label="公共牌桌">
+          <div class="section-label">
+            <span>贵族来访</span><span>满足条件 · 获得 3 声望</span>
+          </div>
+          <div id="nobles" class="nobles"></div>
+          <div class="market-heading section-label">
+            <span>发展卡市场</span
+            ><span
+              ><span class="affordable-dot"></span> 绿色标记表示可购买</span
+            >
+          </div>
+          <div id="market" class="market"></div>
+          <div class="board-legend">
+            <span>卡牌左上为声望 · 右上为永久加成 · 底部为购买费用</span
+            ><span class="legend-colors" id="legend-colors"></span>
+          </div>
+        </section>
+
+        <aside class="action-column" aria-label="回合操作">
+          <section class="action-panel">
+            <div id="turn-heading" class="turn-heading"></div>
+            <div id="action-body"></div>
+          </section>
+          <section class="reserve-panel">
+            <div class="section-label">
+              <span id="reserve-title">我的预留</span
+              ><span id="reserve-count">0 / 3</span>
+            </div>
+            <div id="reserved-cards" class="reserved-cards"></div>
+            <p class="panel-caption">预留可获得 1 枚黄金，最多 3 张</p>
+          </section>
+          <section class="activity-panel">
+            <div class="section-label">
+              <span>牌桌记事</span
+              ><span class="live-label"
+                ><i></i><span id="activity-count">0 次操作</span></span
+              >
+            </div>
+            <p class="activity-caption">点击序号复盘 · 全部操作可滚动查看</p>
+            <ol id="activity" class="activity"></ol>
+          </section>
+        </aside>
+      </div>
+      <footer class="page-footer">
+        <span>宝石模拟器 <i> / </i> BASE GAME · 2 PLAYERS</span
+        ><span id="save-status" title="刷新网页保留进度，重启服务后重新开局"
+          ><svg>
+            <use href="#i-check" />
+          </svg>
+          进度暂存于内存 · 重启后重置</span
+        >
+      </footer>
+    </main>
+
+    <dialog
+      id="take-return-dialog"
+      class="modal take-return-modal"
+      aria-labelledby="take-return-title"
+    >
+      <button class="close-button" data-close aria-label="取消拿取">×</button>
+      <p class="eyebrow">A COMPLETE TURN</p>
+      <h2 id="take-return-title">拿取并归还宝石</h2>
+      <div id="take-return-detail"></div>
+    </dialog>
+    <dialog
+      id="card-dialog"
+      class="modal card-modal"
+      aria-labelledby="card-modal-title"
+    >
+      <button class="close-button" data-close aria-label="关闭">×</button>
+      <div id="card-detail"></div>
+    </dialog>
+    <dialog
+      id="rules-dialog"
+      class="modal rules-modal"
+      aria-labelledby="rules-title"
+    >
+      <button class="close-button" data-close aria-label="关闭">×</button>
+      <p class="eyebrow">A LITTLE GUIDE</p>
+      <h2 id="rules-title">从一颗宝石开始</h2>
+      <p class="modal-intro">每回合选择一种行动，建立你的宝石帝国。</p>
+      <div class="rules-grid">
+        <article>
+          <span>01</span>
+          <h3>拿取宝石</h3>
+          <p>
+            拿取三种不同颜色各一枚；或拿取同色两枚，但该颜色库存须至少四枚。只剩两种普通颜色时，可各取一枚、共两枚；只剩一种时，可取一枚，无需凑满三枚。黄金不能直接拿取。
+          </p>
+        </article>
+        <article>
+          <span>02</span>
+          <h3>购买发展卡</h3>
+          <p>
+            购买市场或自己预留的卡牌。每张卡提供一个永久颜色折扣，并可能获得声望。黄金可以代替任意颜色，支付时也可主动用黄金替换普通宝石。
+          </p>
+        </article>
+        <article>
+          <span>03</span>
+          <h3>预留一张卡</h3>
+          <p>
+            预留公开卡牌，或从任意等级的牌堆盲抽，同时领取一枚黄金。无黄金时仍可预留；手上最多三张，必须购买才能移出。
+          </p>
+        </article>
+        <article>
+          <span>04</span>
+          <h3>迎接贵族</h3>
+          <p>
+            回合结束时，永久加成满足贵族要求即可免费获得其三点声望。同时满足多位贵族时，必须选择其中一位。
+          </p>
+        </article>
+        <article>
+          <span>05</span>
+          <h3>留意持有上限</h3>
+          <p>
+            回合结束时至多持有十枚宝石（含黄金）。超出时由你选择归还，刚拿到的宝石也可以归还。市场卡牌移走后自动补充。
+          </p>
+        </article>
+        <article>
+          <span>06</span>
+          <h3>争夺十五点声望</h3>
+          <p>
+            任一玩家达到十五分，完成本轮，确保双方回合数相同。分数较高者获胜；同分时已购买发展卡较少者获胜，仍相同则共享胜利。
+          </p>
+        </article>
+      </div>
+      <p class="rules-footnote">
+        双人配置：每色普通宝石 4 枚，黄金 5 枚，贵族 3 位。<br />基础版共 90
+        张发展卡，不含扩展。<a
+          href="https://cdn.svc.asmodee.net/production-asmodeeca/uploads/2022/01/SCSPL01EN_SPLENDOR_RULES_LIGHT.pdf"
+          target="_blank"
+          rel="noreferrer"
+          >查看官方规则 ↗</a
+        >
+      </p>
+    </dialog>
+    <dialog
+      id="new-game-dialog"
+      class="modal new-game-modal"
+      aria-labelledby="new-game-title"
+    >
+      <button class="close-button" data-close aria-label="关闭">×</button>
+      <p class="eyebrow">A NEW BEGINNING</p>
+      <h2 id="new-game-title">开启一场新的对弈</h2>
+      <p class="modal-intro">选择对战方式，牌堆与贵族将重新洗牌。</p>
+      <form id="new-game-form">
+        <label
+          >对战方式<select id="game-mode">
+            <option value="human_human">人人对战 · 同屏轮流</option>
+            <option value="human_ai">人机对战 · 挑战 AI</option>
+            <option value="ai_ai">AI 自战 · 观战与分析</option>
+          </select></label
+        >
+        <label id="human-seat-field" hidden
+          >你的座位<select id="human-seat">
+            <option value="0">我先手，AI 后手</option>
+            <option value="1">AI 先手，我后手</option>
+          </select></label
+        >
+        <label id="ai-level-field-0" hidden
+          >先手 AI 思考强度<select id="ai-level-0">
+            <option value="extreme">极限思考 · 4 层全量 · 不限时</option>
+            <option value="strong" selected>
+              深度思考 · 3 层全量 · 不限时
+            </option>
+            <option value="standard">标准思考 · 2 层全量 · 不限时</option>
+            <option value="fast">快速思考 · 1 层全量 · 不限时</option>
+          </select></label
+        >
+        <label id="ai-level-field-1" hidden
+          >后手 AI 思考强度<select id="ai-level-1">
+            <option value="extreme">极限思考 · 4 层全量 · 不限时</option>
+            <option value="strong" selected>
+              深度思考 · 3 层全量 · 不限时
+            </option>
+            <option value="standard">标准思考 · 2 层全量 · 不限时</option>
+            <option value="fast">快速思考 · 1 层全量 · 不限时</option>
+          </select></label
+        >
+        <label
+          >先手玩家<input
+            id="name-0"
+            name="first"
+            maxlength="20"
+            required
+            value="玩家一"
+            autocomplete="off"
+        /></label>
+        <label
+          >后手玩家<input
+            id="name-1"
+            name="second"
+            maxlength="20"
+            required
+            value="玩家二"
+            autocomplete="off"
+        /></label>
+        <button type="submit" class="button primary wide">
+          入席，开始对局
+          <svg>
+            <use href="#i-arrow" />
+          </svg>
+        </button>
+      </form>
+    </dialog>
+    <dialog
+      id="handoff-dialog"
+      class="modal handoff-modal"
+      aria-labelledby="handoff-title"
+    >
+      <div class="handoff-gem">
+        <svg>
+          <use href="#i-gem" />
+        </svg>
+      </div>
+      <p class="eyebrow">YOUR NEXT MOVE</p>
+      <h2 id="handoff-title"></h2>
+      <p id="handoff-description"></p>
+      <button id="handoff-button" class="button primary wide">
+        开始我的回合
+        <svg>
+          <use href="#i-arrow" />
+        </svg>
+      </button>
+    </dialog>
+    <dialog
+      id="collection-dialog"
+      class="modal collection-modal"
+      aria-labelledby="collection-title"
+    >
+      <button class="close-button" data-close aria-label="关闭">×</button>
+      <p class="eyebrow">THE COLLECTION</p>
+      <h2 id="collection-title"></h2>
+      <div id="collection-cards" class="collection-cards"></div>
+    </dialog>
+    <dialog
+      id="public-reserved-dialog"
+      class="modal public-reserved-modal"
+      aria-labelledby="public-reserved-title"
+    >
+      <button class="close-button" data-close aria-label="关闭">×</button>
+      <p class="eyebrow">PUBLIC RESERVATIONS</p>
+      <h2 id="public-reserved-title"></h2>
+      <p class="modal-intro">从市场预留的卡牌对双方公开。点击卡牌查看详情。</p>
+      <div id="public-reserved-cards" class="public-reserved-cards"></div>
+      <p id="public-reserved-private" class="blind-reserve-note" hidden></p>
+    </dialog>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <noscript>
+      <p class="noscript">
+        请启用 JavaScript 以操作牌桌。局面数据也可以通过 /api/state 获取。
+      </p>
+    </noscript>
+  </body>
+</html>

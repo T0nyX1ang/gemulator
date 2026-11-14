@@ -1,0 +1,146 @@
+"""HTTP integration checks using only Python's standard library."""
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Thread
+from threading import Event
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+from main import create_server
+from scripts.http_client import Client
+from gemulator.ai import Decision
+from gemulator.api import API_ERRORS, error_response
+
+
+class APITests(unittest.TestCase):
+    def setUp(self):
+        self.server = create_server(port=0, quiet=True)
+        self.thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        self.thread.start()
+        self.client = Client(f"http://127.0.0.1:{self.server.server_port}")
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def test_state_and_static_routes(self):
+        response = self.client.get("/api/state")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json()["current_player"], 0)
+        self.assertEqual(response.json()["bank"]["gold"], 5)
+        self.assertNotIn("decks", response.json())
+        for path, content_type in (("/", "text/html"), ("/static/app.js", "text/javascript"), ("/static/styles.css", "text/css")):
+            with self.subTest(path=path):
+                result = self.client.get(path)
+                self.assertEqual(result.status_code, 200)
+                self.assertTrue(result.headers["content-type"].startswith(content_type))
+        for path in ("/docs", "/static/api.html"):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 404)
+
+
+    def test_json_shapes_and_malformed_payloads_are_rejected_without_mutation(self):
+        before = self.client.get("/api/state").json()
+        for raw, status in ((b"null", 422), (b"[]", 422), (b'"text"', 422), (b"{}", 422), (b"{bad", 400), (b"\xff", 400), (b"NaN", 400), (b"Infinity", 400), (b"", 400)):
+            with self.subTest(raw=raw):
+                response = self.client.post("/api/actions", body=raw, headers={"Content-Type": "application/json"})
+                self.assertEqual(response.status_code, status)
+                self.assertIn("detail", response.json())
+        self.assertEqual(self.client.get("/api/state").json(), before)
+
+    def test_http_and_worker_requests_share_routes_validation_and_errors(self):
+        cases = [("GET", path, 200) for path in (
+            "/api/state?viewer=0", "/api/state?viewer=1", "/api/replay?step=0", "/api/ai-params")]
+        cases += [("GET", path, 422) for path in (
+            "/api/state?viewer=2", "/api/state?viewer=0&viewer=1", "/api/replay?step=",
+            "/api/replay?step=1&step=2", "/api/replay?step=%EF%BC%90", "/api/replay?unknown=1",
+            "/api/replay?game_id=", "/api/replay-analysis?level=nope", "/api/replay-analysis?request_id=")]
+        cases += [("POST", path, 405) for path in (
+            "/api/state", "/api/replay", "/api/replay-analysis", "/api/ai-params")]
+        cases += [("GET", path, 405) for path in (
+            "/api/actions", "/api/new-game", "/api/ai-step", "/api/ai-control", "/api/replay-analysis-cancel")]
+        cases += [("POST", path, 422) for path in (
+            "/api/actions", "/api/new-game", "/api/ai-step", "/api/ai-control", "/api/replay-analysis-cancel")]
+        cases += [(method, "/api/missing", 404) for method in ("GET", "POST", "DELETE")]
+        cases += [("GET", "/api/replay?step=999", 400), ("GET", "/api/replay?game_id=old", 409)]
+        before = self.server.store.read()
+        for method, target, status in cases:
+            with self.subTest(method=method, target=target):
+                response = self.client.request(method, target, json={} if method == "POST" else None)
+                self.assertEqual(response.status_code, status, response.text)
+                url = urlsplit(target)
+                try:
+                    direct = self.server.application.request(
+                        url.path, method, parse_qs(url.query, keep_blank_values=True), {})
+                except API_ERRORS as error:
+                    actual_status, direct = error_response(error)
+                    self.assertEqual(actual_status, status)
+                self.assertEqual(response.json(), direct)
+        # An unsupported route/method must be rejected before parsing its body.
+        for path, status in (("/api/missing", 404), ("/api/state", 405)):
+            self.assertEqual(self.client.post(path, body=b"{bad", headers={"Content-Type": "application/json"}).status_code, status)
+        head = self.client.request("HEAD", "/api/state")
+        self.assertEqual(head.status_code, 200)
+        self.assertEqual(head.content, b"")
+        self.assertEqual(self.server.store.read(), before)
+
+
+    def create_ai_game(self, controllers):
+        before = self.client.get("/api/state").json()
+        response = self.client.post("/api/new-game", json={"revision": before["revision"], "controllers": controllers, "ai_level": "fast", "seed": 42})
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def test_human_vs_ai_works_in_both_seats_and_keeps_human_view(self):
+        for human in (0, 1):
+            with self.subTest(human=human):
+                state = self.create_ai_game(["human" if i == human else "ai" for i in (0, 1)])
+                self.assertTrue(state["ai_running"])
+                self.assertEqual(state["viewer"], human)
+                if human == 0:
+                    state = self.client.post("/api/actions", json={"action": "take", "tokens": {"white": 1, "blue": 1, "green": 1}, "player_id": 0, "revision": state["revision"]}).json()
+                rejected = self.client.post("/api/actions", json={"action": "take", "tokens": {"black": 2}, "player_id": 1 - human, "revision": state["revision"]})
+                self.assertEqual(rejected.status_code, 400)
+                response = self.client.post("/api/ai-step", json={"revision": state["revision"], "automatic": True})
+                self.assertEqual(response.status_code, 200)
+                after = response.json()
+                self.assertEqual(after["current_player"], human)
+                self.assertEqual(after["viewer"], human)
+                self.assertFalse(after["ai_thinking"])
+                self.assertIsNotNone(after["last_ai"][1 - human])
+                self.assertGreater(after["last_ai"][1 - human]["stats"]["nodes"], 0)
+
+
+    def test_pause_cancels_inflight_ai_and_keeps_state_readable(self):
+        state = self.create_ai_game(["ai", "ai"])
+        entered, release = Event(), Event()
+
+        def delayed(*args, **kwargs):
+            entered.set()
+            release.wait(timeout=3)
+            return Decision({"action": "take", "tokens": {"white": 2}, "player_id": 0}, "test", {"nodes": 1, "elapsed_ms": 0})
+
+        with patch("gemulator.storage.choose_action", side_effect=delayed), ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(self.client.post, "/api/ai-step", json={"revision": state["revision"]})
+            try:
+                self.assertTrue(entered.wait(timeout=2))
+                thinking = self.client.get("/api/state").json()
+                self.assertTrue(thinking["ai_thinking"])
+                self.assertEqual(self.client.post("/api/ai-step", json={"revision": state["revision"]}).status_code, 409)
+                paused = self.client.post("/api/ai-control", json={"revision": state["revision"], "running": False}).json()
+                self.assertFalse(paused["ai_thinking"])
+            finally:
+                release.set()
+            self.assertEqual(future.result(timeout=3).status_code, 409)
+        after = self.client.get("/api/state").json()
+        self.assertEqual(after["turn"], 1)
+        self.assertEqual(after["bank"], state["bank"])
+        self.assertFalse(after["ai_thinking"])
+        self.assertEqual(after["history_length"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
