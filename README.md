@@ -11,7 +11,7 @@ uv sync
 uv run python main.py
 ```
 
-打开 `http://127.0.0.1:8000`。接口用法见本文的“API 参数”，局域网访问可改用：
+启动后自动打开浏览器，也可访问 `http://127.0.0.1:8000`。接口用法见本文的“API 参数”，局域网访问可改用：
 
 ```powershell
 uv run python main.py --host 0.0.0.0 --port 8000 --ai-params config/ai_params_best.json
@@ -22,10 +22,9 @@ uv run python main.py --host 0.0.0.0 --port 8000 --ai-params config/ai_params_be
 | `--host` | `127.0.0.1` | 监听地址，也可用环境变量 `HOST` 设置 |
 | `--port` | `8000` | 监听端口，也可用环境变量 `PORT` 设置 |
 | `--ai-params` | 源码为 best，EXE 为打包指定的参数 | 覆盖本次运行的 AI 参数 JSON 文件 |
-| `--open-browser` | 源码关闭，EXE 开启 | 启动后自动打开浏览器 |
-| `--no-browser` | — | 只启动服务，关闭自动打开浏览器 |
+| `--no-browser` | 不启用 | 添加后只启动服务，不自动打开浏览器；无需附加值 |
 
-运行 `uv run python main.py --open-browser` 可使用桌面启动方式。源码默认加载 `config/ai_params_best.json`；例如添加 `--ai-params config/ai_params_runtime.json` 可改用对照参数。端口占用时会自动选择空闲端口，以控制台打印的地址为准。
+源码和 EXE 默认均自动打开浏览器；例如运行 `uv run python main.py --no-browser` 可只启动服务。源码默认加载 `config/ai_params_best.json`；例如添加 `--ai-params config/ai_params_runtime.json` 可改用对照参数。端口占用时会自动选择空闲端口，以控制台打印的地址为准。
 
 网页中点击“新对局”选择对战模式、人类座位及双方 AI 强度。AI 自战可单步推进或开始自动对局，自动推进需要保持网页打开。对局结束后可点击记事序号跳转复盘，并调整复盘思考强度查看卡牌、拿取组合及实际操作的评分。
 

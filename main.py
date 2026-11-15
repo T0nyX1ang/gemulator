@@ -198,10 +198,8 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=os.environ.get("PORT", "8000"))
     parser.add_argument("--ai-params", type=Path, default=default_params_path(),
                         help="AI parameters JSON: shared object or [first, second]; defaults to best/bundled policies")
-    browser = parser.add_mutually_exclusive_group()
-    browser.add_argument("--open-browser", dest="open_browser", action="store_true", help="Open the game in a browser")
-    browser.add_argument("--no-browser", dest="open_browser", action="store_false", help="Start without opening a browser")
-    parser.set_defaults(open_browser=bool(getattr(sys, "frozen", False)))
+    parser.add_argument("--no-browser", dest="open_browser", action="store_false",
+                        help="Start without opening a browser (opens by default)")
     args = parser.parse_args(argv)
     try:
         launch(args.host, args.port, params_path=args.ai_params, open_browser=args.open_browser)

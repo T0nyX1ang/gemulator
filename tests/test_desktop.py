@@ -60,15 +60,15 @@ class DesktopTests(unittest.TestCase):
                     patch.object(main, "create_server", side_effect=serve), \
                     patch.object(main, "Timer", ImmediateTimer), \
                     patch.object(main.webbrowser, "open") as browser, patch("builtins.print"):
-                main.main(["--open-browser"])
+                main.main([])
             self.assertEqual(len(created), 1)
             self.assertNotEqual(existing.server_port, created[0].server_port)
             browser.assert_called_once_with(f"http://127.0.0.1:{created[0].server_port}")
             self.assertEqual(existing.store.read(), original)
 
-    def test_source_and_frozen_browser_defaults_allow_explicit_overrides(self):
+    def test_source_and_frozen_open_browser_unless_disabled(self):
         for frozen in (False, True):
-            for arguments, opened in (([], frozen), (["--open-browser"], True), (["--no-browser"], False)):
+            for arguments, opened in (([], True), (["--no-browser"], False)):
                 with self.subTest(frozen=frozen, arguments=arguments), \
                         patch.object(main.sys, "frozen", frozen, create=True), patch.object(main, "launch") as launch:
                     main.main(["--host", "127.0.0.1", "--port", "0", *arguments])
