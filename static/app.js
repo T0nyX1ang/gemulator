@@ -50,6 +50,8 @@ let toastTimeout;
 let fetching = false;
 let aiTimer;
 let aiInFlight = false;
+let aiControlInFlight = false;
+let aiRestart = null;
 const AI_LEVEL_NAMES = {
   fast: "快速思考",
   standard: "标准思考",
@@ -84,8 +86,16 @@ function renderAIControls() {
       : [],
   );
   $("#ai-mode-label").textContent = `${mode} · ${levels.join(" · ")}`;
+  controllers.forEach((controller, player) => {
+    $(`#ai-level-field-${player}`).hidden = controller !== "ai";
+    const select = $(`#ai-level-${player}`);
+    if (!aiControlInFlight) select.value = aiLevel(player);
+    select.disabled = aiControlInFlight || Boolean(replay) || state.phase === "finished";
+  });
   $("#ai-status").textContent =
-    state.phase === "finished"
+    aiControlInFlight
+      ? "正在更新 AI 设置…"
+      : state.phase === "finished"
       ? "对局已结束"
       : aiInFlight || state.ai_thinking
         ? "AI 正在分析局面，可随时暂停"
@@ -97,12 +107,13 @@ function renderAIControls() {
   $("#ai-toggle-button").textContent = state.ai_running
     ? "暂停 AI"
     : "开始自动对局";
-  $("#ai-toggle-button").disabled = state.phase === "finished";
+  $("#ai-toggle-button").disabled = state.phase === "finished" || aiControlInFlight;
   $("#ai-step-button").disabled =
     state.phase === "finished" ||
     !isAITurn() ||
     aiInFlight ||
     state.ai_thinking ||
+    aiControlInFlight ||
     state.ai_running;
   const recent = (state.last_ai || [])
     .map((decision, player) => ({ decision, player }))
@@ -116,17 +127,25 @@ function renderAIControls() {
 
 function scheduleAI() {
   clearTimeout(aiTimer);
+  if (aiRestart && (!state || state.id !== aiRestart.gameId ||
+      state.session_id !== aiRestart.sessionId || state.turn !== aiRestart.turn ||
+      state.current_player !== aiRestart.player)) aiRestart = null;
+  const automatic = state?.ai_running;
   if (
     !replay &&
     state &&
     state.phase !== "finished" &&
-    state.ai_running &&
+    (automatic || aiRestart) &&
     isAITurn() &&
     !aiInFlight &&
+    !aiControlInFlight &&
     !state.ai_thinking &&
     !busy
   ) {
-    aiTimer = setTimeout(() => playAIStep(true), 400);
+    aiTimer = setTimeout(() => {
+      aiRestart = null;
+      playAIStep(Boolean(automatic));
+    }, 400);
   }
 }
 
@@ -1288,6 +1307,7 @@ async function playAIStep(automatic = false) {
     !state ||
     !isAITurn() ||
     aiInFlight ||
+    aiControlInFlight ||
     state.phase === "finished" ||
     (automatic && !state.ai_running)
   )
@@ -1324,22 +1344,61 @@ async function playAIStep(automatic = false) {
   }
 }
 
-async function setAIAutoplay(running) {
+async function updateAIControl(change, restartThinking = false) {
+  if (!liveState || replay || busy || aiControlInFlight) {
+    if (state) renderAIControls();
+    return;
+  }
   clearTimeout(aiTimer);
+  aiControlInFlight = true;
+  renderAIControls();
+  const gameId = liveState.id;
+  const sessionId = liveState.session_id;
+  const restart = restartThinking && !liveState.ai_running &&
+    (aiInFlight || liveState.ai_thinking)
+      ? { gameId, sessionId, turn: liveState.turn, player: liveState.current_player }
+      : null;
   try {
-    const updated = await api("/api/ai-control", {
-      method: "POST",
-      body: JSON.stringify({
-        revision: state.revision,
-        session_id: state.session_id,
-        running,
-      }),
-    });
-    acceptState(updated);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const current = liveState;
+      if (current.id !== gameId || current.session_id !== sessionId)
+        throw new Error("对局已更换，请重新调整 AI 设置。");
+      try {
+        const updated = await api("/api/ai-control", {
+          method: "POST",
+          body: JSON.stringify({
+            ...change(current),
+            revision: current.revision,
+            session_id: current.session_id,
+          }),
+        });
+        if (restart) aiRestart = restart;
+        acceptState(updated);
+        break;
+      } catch (error) {
+        if (error.status !== 409 || attempt === 1) throw error;
+        acceptState(await api("/api/state"));
+      }
+    }
   } catch (error) {
     toast(error.message, true);
     await refresh();
+  } finally {
+    aiControlInFlight = false;
+    if (state) renderAIControls();
+    scheduleAI();
   }
+}
+
+function setAIAutoplay(running) {
+  aiRestart = null;
+  return updateAIControl(() => ({ running }));
+}
+
+function setAILevel(player, level) {
+  return updateAIControl((current) => ({
+    ai_levels: current.ai_levels.map((value, seat) => seat === player ? level : value),
+  }), true);
 }
 
 function findCard(cardId) {
@@ -1545,21 +1604,13 @@ async function openNewGame() {
       ? "human_ai"
       : "human_human";
   $("#human-seat").value = Math.max(0, state.controllers.indexOf("human"));
-  [0, 1].forEach((player) => {
-    $(`#ai-level-${player}`).value = aiLevel(player);
-  });
   updateModeFields();
   showDialog("#new-game-dialog");
 }
 
 function updateModeFields() {
   const mode = $("#game-mode").value;
-  const humanSeat = Number($("#human-seat").value);
   $("#human-seat-field").hidden = mode !== "human_ai";
-  [0, 1].forEach((player) => {
-    $(`#ai-level-field-${player}`).hidden =
-      mode === "human_human" || (mode === "human_ai" && player === humanSeat);
-  });
 }
 
 document.addEventListener("click", (event) => {
@@ -1786,6 +1837,11 @@ $("#replay-ai-level").addEventListener("change", (event) => {
   scheduleReplayAnalysis();
   renderReplayAnalysis();
 });
+[0, 1].forEach((player) => {
+  $(`#ai-level-${player}`).addEventListener("change", (event) =>
+    setAILevel(player, event.target.value),
+  );
+});
 $("#replay-range").addEventListener("change", (event) =>
   seekReplay(Number(event.target.value)),
 );
@@ -1808,13 +1864,11 @@ $("#new-game-form").addEventListener("submit", async (event) => {
         : mode === "human_ai"
           ? [0, 1].map((i) => (i === humanSeat ? "human" : "ai"))
           : ["human", "human"];
-    const aiLevels = [0, 1].map((player) => $(`#ai-level-${player}`).value);
     const updated = await api("/api/new-game", {
       method: "POST",
       body: JSON.stringify({
         names,
         controllers,
-        ai_levels: aiLevels,
         revision: state.revision,
         session_id: state.session_id,
       }),

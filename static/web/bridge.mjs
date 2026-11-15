@@ -208,7 +208,7 @@ async function request(url, options = {}) {
     cancel("analysis");
   if (
     path === "/api/new-game" || path === "/api/record/import" ||
-    (path === "/api/ai-control" && body.running === false)
+    (path === "/api/ai-control" && !result.ai_thinking)
   ) {
     cancel("turn");
     if (path === "/api/new-game" || path === "/api/record/import") cancel("analysis");

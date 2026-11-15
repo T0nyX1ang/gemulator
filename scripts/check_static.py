@@ -185,23 +185,57 @@ def main():
             report["checks"].append("full_hand_reserve_gold_and_return_is_one_ui_action")
             profile_ids = json.loads((site / "build-manifest.json").read_text(encoding="utf-8"))["params_ids"]
             for ai_seat in (0, 1):
-                result = page.evaluate("""async (aiSeat) => {
+                page.locator("#new-game-button").click()
+                page.locator("#game-mode").select_option("human_ai")
+                page.locator("#human-seat").select_option(str(1 - ai_seat))
+                page.locator('#new-game-form button[type="submit"]').click()
+                page.wait_for_function("seat => !busy && state.history_length===0 && state.controllers[seat]==='ai'", arg=ai_seat)
+                page.wait_for_timeout(650)
+                assert not page.evaluate("state.ai_running || state.ai_thinking || aiInFlight")
+                assert page.evaluate("state.history_length") == 0
+                assert page.locator("#ai-toggle-button").inner_text() == "开始自动对局"
+                page.locator(f"#ai-level-{ai_seat}").select_option("fast")
+                page.wait_for_function("seat => !aiControlInFlight && state.ai_levels[seat]==='fast'", arg=ai_seat)
+                before_ai = page.evaluate("""async (aiSeat) => {
                     let s = await Gemulator.getState();
-                    s = await Gemulator.request('/api/new-game',{method:'POST',body:JSON.stringify({
-                      revision:s.revision,session_id:s.session_id,seed:42,
-                      controllers:[0,1].map(p=>p===aiSeat?'ai':'human'),ai_levels:['fast','fast']})});
-                    s = await Gemulator.request('/api/ai-control',{method:'POST',body:JSON.stringify({
-                      revision:s.revision,session_id:s.session_id,running:false})});
                     if(s.current_player!==aiSeat) s = await Gemulator.request('/api/actions',{method:'POST',body:JSON.stringify({
                       revision:s.revision,session_id:s.session_id,player_id:s.current_player,action:'take',tokens:{white:2}})});
-                    s = await Gemulator.request('/api/ai-step',{method:'POST',body:JSON.stringify({
-                      revision:s.revision,session_id:s.session_id})});
                     acceptState(s,{handoff:false});
-                    return s.last_ai[aiSeat].stats;
+                    return s.history_length;
                 }""", ai_seat)
+                page.wait_for_timeout(650)
+                assert not page.evaluate("state.ai_running || state.ai_thinking || aiInFlight")
+                assert page.evaluate("state.history_length") == before_ai
+                page.locator("#ai-step-button").click()
+                page.wait_for_function("history => !aiInFlight && state.history_length===history+1", arg=before_ai)
+                result = page.evaluate("seat => state.last_ai[seat].stats", ai_seat)
                 assert result["params_id"] == profile_ids[ai_seat]
                 assert result["depth"] == 1 and result["full_width"] and result["budget_seconds"] is None
+                assert page.locator(f"#ai-level-field-{1 - ai_seat}").is_hidden()
+                assert page.locator(f"#ai-level-field-{ai_seat}").is_visible()
+                history = page.evaluate("state.history_length")
+                page.locator(f"#ai-level-{ai_seat}").select_option("standard")
+                page.wait_for_function("seat => !aiControlInFlight && state.ai_levels[seat] === 'standard'", arg=ai_seat)
+                assert page.evaluate("state.history_length") == history
+                select = page.locator(f"#ai-level-{ai_seat}").bounding_box()
+                buttons = page.locator(".ai-toolbar-actions").bounding_box()
+                assert select["width"] <= 132
+                assert 0 <= buttons["x"] - select["x"] - select["width"] <= 16
+                assert abs(buttons["y"] + buttons["height"] - select["y"] - select["height"]) <= 1
+                page.locator("#ai-toolbar").screenshot(path=str(output / f"human-ai-controls-{ai_seat}.png"))
             report["checks"].append("human_ai_both_seats_use_bundled_best_profiles")
+            report["checks"].append("live_strength_controls_follow_ai_seats_without_adding_moves")
+            report["checks"].append("human_ai_both_seats_start_paused_and_wait_after_human_move")
+            page.set_viewport_size({"width": 375, "height": 900})
+            mobile = page.locator("#ai-toolbar").bounding_box()
+            assert mobile["x"] >= 0 and mobile["x"] + mobile["width"] <= 375
+            assert page.locator("#ai-level-1").bounding_box()["width"] <= 112
+            page.locator("#ai-toolbar").screenshot(path=str(output / "human-ai-controls-mobile.png"))
+            page.set_viewport_size({"width": 1440, "height": 1050})
+            report["checks"].append("compact_strength_controls_sit_next_to_buttons_and_fit_mobile")
+            page.locator("#new-game-button").click()
+            assert page.locator("#new-game-dialog select[id^='ai-level-']").count() == 0
+            page.locator("#new-game-dialog [data-close]").click()
             parallel = page.evaluate("""async()=> {
                 let s=await Gemulator.getState();
                 s=await Gemulator.request('/api/new-game',{method:'POST',body:JSON.stringify({revision:s.revision,
@@ -235,6 +269,36 @@ def main():
             assert paused["history_length"] == 0 and not paused["ai_thinking"]
             assert page.evaluate("Gemulator.parallel.live_workers") == 0
             report["checks"].append("pause_terminates_extreme_worker_without_committing_partial_turn")
+            page.locator("#ai-step-button").click()
+            page.wait_for_function("async()=> (await Gemulator.getState()).ai_thinking")
+            page.wait_for_function("Gemulator.parallel.target_workers===1 || Gemulator.parallel.busy_workers>0", timeout=90000)
+            page.locator("#ai-level-0").select_option("fast")
+            page.wait_for_function("!aiControlInFlight && !aiInFlight && state.history_length===1", timeout=90000)
+            assert page.evaluate("state.last_ai[0].level") == "fast"
+            assert not page.evaluate("state.ai_running")
+            page.locator("#ai-level-0").select_option("standard")
+            page.wait_for_function("!aiControlInFlight && state.ai_levels[0]==='standard'")
+            saved = page.evaluate("async()=> Gemulator.exportSession()")
+            assert saved["ai_decisions"]["1"]["level"] == "fast"
+            page.reload()
+            page.wait_for_function("typeof state!=='undefined' && state?.history_length===1 && state.ai_levels[0]==='standard'")
+            assert page.locator("#ai-level-0").input_value() == "standard"
+            assert page.evaluate("state.last_ai[0].level") == "fast"
+            report["checks"].append("inflight_manual_strength_change_restarts_once_and_refresh_preserves_past_level")
+            page.evaluate("""async () => {
+                const s=await Gemulator.getState();
+                acceptState(await Gemulator.request('/api/new-game',{method:'POST',body:JSON.stringify({
+                  revision:s.revision,seed:203,controllers:['ai','ai'],ai_levels:['extreme','extreme']})}),{handoff:false});
+            }""")
+            page.locator("#ai-toggle-button").click()
+            page.wait_for_function("async()=> (await Gemulator.getState()).ai_thinking")
+            page.locator("#ai-level-0").select_option("fast")
+            page.wait_for_function("!aiControlInFlight && state.history_length===1 && state.last_ai[0]?.level==='fast'", timeout=90000)
+            assert page.evaluate("state.ai_running")
+            page.locator("#ai-toggle-button").click()
+            page.wait_for_function("!aiControlInFlight && !aiInFlight && !state.ai_running")
+            assert page.evaluate("state.history_length") == 1
+            report["checks"].append("inflight_autoplay_strength_change_keeps_running_without_committing_old_search")
             print("interactions passed", flush=True)
             full = page.evaluate("""async()=> {
                 let s=await Gemulator.getState();

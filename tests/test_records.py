@@ -129,6 +129,34 @@ class GameRecordTests(unittest.TestCase):
         self.assertEqual(response.json()["history_length"], 0)
         self.assertEqual(self.client.get("/api/replay?step=0").status_code, 200)
 
+    def test_strength_changes_keep_historical_decisions_and_compact_roundtrips(self):
+        source = self.source
+        state = source.request("/api/new-game", "POST", body={"revision": source.store.read()["revision"],
+                               "seed": 42, "controllers": ["ai", "ai"], "ai_levels": ["fast", "fast"]})
+        for _ in range(2):
+            state = source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
+        decisions = {step: source.store._decision(step) for step in (1, 2)}
+        for levels in (["standard", "strong"], ["fast", "extreme"]):
+            state = source.request("/api/ai-control", "POST", body={"revision": state["revision"], "ai_levels": levels})
+            for step, metadata in decisions.items():
+                self.assertEqual(source.store._decision(step), metadata)
+            if levels[0] == "standard":
+                state = source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
+                decisions[3] = source.store._decision(3)
+                self.assertEqual(decisions[3]["level"], "standard")
+        for resume in (False, True):
+            record = json.loads(json.dumps(source.export_session(resume=resume)))
+            self.assertEqual(record["ai_levels"], ["fast", "extreme"])
+            self.assertNotIn("level", record["ai_decisions"]["1"])
+            self.assertEqual(record["ai_decisions"]["2"]["level"], "fast")
+            self.assertEqual(record["ai_decisions"]["3"]["level"], "standard")
+            restored = Application()
+            after = restored.restore_session(record)
+            self.assertEqual(after["ai_levels"], state["ai_levels"])
+            self.assertEqual(after["history_length"], 3)
+            for step, metadata in decisions.items():
+                self.assertEqual(restored.store._decision(step), metadata)
+
     def test_ai_controls_between_operations_and_after_last_move_preserve_import(self):
         source = Application()
         state = source.request("/api/new-game", "POST", body={"revision": 1, "seed": 42,

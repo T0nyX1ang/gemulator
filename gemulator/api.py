@@ -70,6 +70,12 @@ def validate_action(body):
     return {key: value for key, value in body.items() if value is not None}
 
 
+def _ai_levels(levels):
+    if not isinstance(levels, list) or len(levels) != 2 or any(not isinstance(item, str) or item not in LEVELS for item in levels):
+        raise RequestError("ai_levels 必须是两个 fast、standard、strong 或 extreme 组成的列表，按先手、后手排列。")
+    return levels
+
+
 def validate_new_game(body):
     _fields(body, {"revision", "names", "seed", "session_id", "controllers", "ai_level", "ai_levels", "ai_params"}, {"revision"})
     _integer(body["revision"], "revision", 1)
@@ -88,9 +94,7 @@ def validate_new_game(body):
     level = body.get("ai_level", "strong")
     if not isinstance(level, str) or level not in LEVELS:
         raise RequestError("ai_level 必须为 fast、standard、strong 或 extreme。")
-    levels = body.get("ai_levels", [level, level])
-    if not isinstance(levels, list) or len(levels) != 2 or any(not isinstance(item, str) or item not in LEVELS for item in levels):
-        raise RequestError("ai_levels 必须是两个 fast、standard、strong 或 extreme 组成的列表，按先手、后手排列。")
+    levels = _ai_levels(body.get("ai_levels", [level, level]))
     if "ai_params" in body:
         try:
             player_params(body["ai_params"])
@@ -100,13 +104,17 @@ def validate_new_game(body):
 
 
 def validate_ai_command(body, control=False):
-    allowed = {"revision", "session_id", "running" if control else "automatic"}
-    _fields(body, allowed, {"revision", "running"} if control else {"revision"})
+    allowed = {"revision", "session_id"} | ({"running", "ai_levels"} if control else {"automatic"})
+    _fields(body, allowed, {"revision"})
+    if control and not {"running", "ai_levels"}.intersection(body):
+        raise RequestError("请提供 running 或 ai_levels。")
     _integer(body["revision"], "revision", 1)
     _session(body)
     key = "running" if control else "automatic"
     if key in body and type(body[key]) is not bool:
         raise RequestError(f"{key} 必须是布尔值。")
+    if control and "ai_levels" in body:
+        _ai_levels(body["ai_levels"])
     return body
 
 
@@ -258,7 +266,8 @@ class Application:
             control = path == "/api/ai-control"
             value = validate_ai_command(body, control=control)
             if control:
-                return store.ai_control(value["revision"], value["running"], value.get("session_id"))
+                return store.ai_control(value["revision"], value.get("running"), value.get("session_id"),
+                                        ai_levels=value.get("ai_levels"))
             return store.ai_step(value["revision"], value.get("session_id"), value.get("automatic", False))
         return store.cancel_analysis(**validate_analysis_cancel(body))
 

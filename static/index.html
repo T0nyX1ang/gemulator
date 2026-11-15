@@ -217,11 +217,35 @@
           <strong id="ai-mode-label">人机对战</strong
           ><span id="ai-status" role="status" aria-live="polite"></span>
         </div>
-        <div class="ai-toolbar-actions">
-          <button id="ai-step-button" class="button outline">AI 走一步</button
-          ><button id="ai-toggle-button" class="button primary">
-            开始自动对局
-          </button>
+        <div class="ai-toolbar-controls">
+          <div
+            class="ai-level-controls"
+            aria-label="对局思考强度"
+            title="可随时调整，正在思考时会重新计算。"
+          >
+            <label id="ai-level-field-0" hidden
+              >先手 AI 思考强度<select id="ai-level-0">
+                <option value="extreme">极限思考 · 4 层</option>
+                <option value="strong" selected>深度思考 · 3 层</option>
+                <option value="standard">标准思考 · 2 层</option>
+                <option value="fast">快速思考 · 1 层</option>
+              </select></label
+            >
+            <label id="ai-level-field-1" hidden
+              >后手 AI 思考强度<select id="ai-level-1">
+                <option value="extreme">极限思考 · 4 层</option>
+                <option value="strong" selected>深度思考 · 3 层</option>
+                <option value="standard">标准思考 · 2 层</option>
+                <option value="fast">快速思考 · 1 层</option>
+              </select></label
+            >
+          </div>
+          <div class="ai-toolbar-actions">
+            <button id="ai-step-button" class="button outline">AI 走一步</button
+            ><button id="ai-toggle-button" class="button primary">
+              开始自动对局
+            </button>
+          </div>
         </div>
         <details id="ai-analysis" class="ai-analysis" hidden>
           <summary>最近一手的思路</summary>
@@ -400,26 +424,6 @@
           >你的座位<select id="human-seat">
             <option value="0">我先手，AI 后手</option>
             <option value="1">AI 先手，我后手</option>
-          </select></label
-        >
-        <label id="ai-level-field-0" hidden
-          >先手 AI 思考强度<select id="ai-level-0">
-            <option value="extreme">极限思考 · 4 层全量 · 不限时</option>
-            <option value="strong" selected>
-              深度思考 · 3 层全量 · 不限时
-            </option>
-            <option value="standard">标准思考 · 2 层全量 · 不限时</option>
-            <option value="fast">快速思考 · 1 层全量 · 不限时</option>
-          </select></label
-        >
-        <label id="ai-level-field-1" hidden
-          >后手 AI 思考强度<select id="ai-level-1">
-            <option value="extreme">极限思考 · 4 层全量 · 不限时</option>
-            <option value="strong" selected>
-              深度思考 · 3 层全量 · 不限时
-            </option>
-            <option value="standard">标准思考 · 2 层全量 · 不限时</option>
-            <option value="fast">快速思考 · 1 层全量 · 不限时</option>
           </select></label
         >
         <label

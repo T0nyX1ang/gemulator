@@ -98,12 +98,15 @@ class APITests(unittest.TestCase):
         for human in (0, 1):
             with self.subTest(human=human):
                 state = self.create_ai_game(["human" if i == human else "ai" for i in (0, 1)])
-                self.assertTrue(state["ai_running"])
+                self.assertFalse(state["ai_running"])
+                self.assertFalse(state["ai_thinking"])
                 self.assertEqual(state["viewer"], human)
                 if human == 0:
                     state = self.client.post("/api/actions", json={"action": "take", "tokens": {"white": 1, "blue": 1, "green": 1}, "player_id": 0, "revision": state["revision"]}).json()
                 rejected = self.client.post("/api/actions", json={"action": "take", "tokens": {"black": 2}, "player_id": 1 - human, "revision": state["revision"]})
                 self.assertEqual(rejected.status_code, 400)
+                self.assertEqual(self.client.post("/api/ai-step", json={"revision": state["revision"], "automatic": True}).status_code, 409)
+                state = self.client.post("/api/ai-control", json={"revision": state["revision"], "running": True}).json()
                 response = self.client.post("/api/ai-step", json={"revision": state["revision"], "automatic": True})
                 self.assertEqual(response.status_code, 200)
                 after = response.json()
@@ -140,6 +143,61 @@ class APITests(unittest.TestCase):
         self.assertEqual(after["bank"], state["bank"])
         self.assertFalse(after["ai_thinking"])
         self.assertEqual(after["history_length"], 0)
+
+    def test_live_strength_change_cancels_old_search_and_preserves_autoplay(self):
+        state = self.create_ai_game(["ai", "ai"])
+        state = self.client.post("/api/ai-control", json={"revision": state["revision"], "running": True}).json()
+        entered, release = Event(), Event()
+
+        def delayed(*args, **kwargs):
+            entered.set()
+            release.wait(timeout=3)
+            self.assertTrue(kwargs["cancelled"]())
+            return Decision({"action": "take", "tokens": {"white": 2}, "player_id": 0}, "old search", {"nodes": 1, "elapsed_ms": 0})
+
+        with patch("gemulator.storage.choose_action", side_effect=delayed), ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(self.client.post, "/api/ai-step", json={"revision": state["revision"], "automatic": True})
+            try:
+                self.assertTrue(entered.wait(timeout=2))
+                changed = self.client.post("/api/ai-control", json={
+                    "revision": state["revision"], "session_id": state["session_id"],
+                    "ai_levels": ["standard", "extreme"]})
+                self.assertEqual(changed.status_code, 200, changed.text)
+                after = changed.json()
+                self.assertEqual(after["ai_levels"], ["standard", "extreme"])
+                self.assertTrue(after["ai_running"])
+                self.assertFalse(after["ai_thinking"])
+                for field in ("id", "turn", "bank", "players", "history_length", "ai_params"):
+                    self.assertEqual(after[field], state[field])
+            finally:
+                release.set()
+            self.assertEqual(future.result(timeout=3).status_code, 409)
+        response = self.client.post("/api/ai-step", json={"revision": after["revision"], "automatic": True})
+        self.assertEqual(response.status_code, 200, response.text)
+        after = response.json()
+        self.assertEqual(after["last_ai"][0]["level"], "standard")
+        self.assertEqual(after["history_length"], 1)
+        job = self.server.store.begin_ai_step(after["revision"], automatic=True)
+        self.assertEqual(job["level"], "extreme")
+
+    def test_live_strength_validation_and_unchanged_settings_do_not_cancel_work(self):
+        state = self.create_ai_game(["ai", "human"])
+        job = self.server.store.begin_ai_step(state["revision"])
+        for values in ({}, {"ai_levels": None}, {"ai_levels": ["fast"]},
+                       {"ai_levels": ["fast", "unknown"]}, {"ai_levels": [True, "fast"]},
+                       {"ai_levels": ["fast", "strong"], "running": 1}):
+            with self.subTest(values=values):
+                response = self.client.post("/api/ai-control", json=dict(values, revision=state["revision"]))
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertIs(self.server.store._ai_job, job)
+        before = self.client.get("/api/state").json()
+        same = self.client.post("/api/ai-control", json={"revision": before["revision"], "ai_levels": before["ai_levels"]})
+        self.assertEqual(same.json(), before)
+        self.assertIs(self.server.store._ai_job, job)
+        stale = self.client.post("/api/ai-control", json={"revision": before["revision"] - 1,
+                                                          "ai_levels": ["standard", "strong"]})
+        self.assertEqual(stale.status_code, 409)
+        self.assertIs(self.server.store._ai_job, job)
 
 
 if __name__ == "__main__":

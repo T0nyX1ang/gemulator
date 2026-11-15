@@ -26,7 +26,9 @@ uv run python main.py --host 0.0.0.0 --port 8000 --ai-params config/ai_params_be
 
 源码和 EXE 默认均自动打开浏览器；例如运行 `uv run python main.py --no-browser` 可只启动服务。源码默认加载 `config/ai_params_best.json`；例如添加 `--ai-params config/ai_params_runtime.json` 可改用对照参数。端口占用时会自动选择空闲端口，以控制台打印的地址为准。
 
-网页中点击“新对局”选择对战模式、人类座位及双方 AI 强度。AI 自战可单步推进或开始自动对局，自动推进需要保持网页打开。对局结束后可点击记事序号跳转复盘，并调整复盘思考强度查看卡牌、拿取组合及实际操作的评分。
+网页中点击“新对局”选择对战模式和人类座位。人机对战和 AI 自战默认均暂停，点击“开始自动对局”后 AI 才会自动思考，也可点击“AI 走一步”单步执行。在牌桌右侧控制按钮旁分别调整先手、后手 AI 的思考强度，人类席位不显示此选项。切换立即生效：正在思考的旧任务会取消并按新强度重新计算，自动对局保持原有启停状态；已完成操作的实战强度和评分保持不变。强度会随刷新存档和导出记录保存。
+
+AI 自战可单步推进或开始自动对局，自动推进需要保持网页打开。对局结束后可点击记事序号跳转复盘，并调整复盘思考强度查看卡牌、拿取组合及实际操作的评分。
 
 顶栏的“导出记录”可下载增量 JSON，静态版和 EXE 可互相导入：开局状态与牌序仅保存一次，后续只存 action，记事在导入时由规则重建，并保留 AI 的实战评分和耗时摘要。参数 ID、默认思考配置和重复候选数在读取时补全。仅支持新版 `schema: 2`。当前对局未结束时需确认覆盖，成功后暂停 AI 并立即从开局进入复盘；取消或文件无效时保留原局。记录含盲抽信息，文件大小上限为 16 MiB。
 
@@ -297,7 +299,7 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 | `POST /api/new-game` | `revision` 必填；可选 `names`、`controllers`、`ai_levels`、`ai_params`、`seed`、`session_id` |
 | `POST /api/actions` | `revision`、`player_id`、`action` 必填，其余按行动类型提供 |
 | `POST /api/ai-step` | `revision` 必填；可选 `session_id`、`automatic`（默认 `false`），执行当前 AI 完整回合 |
-| `POST /api/ai-control` | `revision`、`running` 必填；可选 `session_id`，开启或暂停自动对局 |
+| `POST /api/ai-control` | `revision` 必填；`running`、`ai_levels` 至少传一个；可选 `session_id`，调整自动对局开关或两席思考强度 |
 | `POST /api/replay-analysis-cancel` | `step`、`viewer`、`level`、`game_id`、`session_id` 必填，可选 `request_id` |
 | `GET /api/record/export` | 导出增量 JSON（`schema: 2`）：`initial` 开局、`actions` 操作、两席配置和可选的 `ai_decisions` 摘要 |
 | `POST /api/record/import` | `revision`、`record` 必填，可选 `session_id`；`record` 为导出的完整 JSON 对象，校验后覆盖对局并暂停 AI |
@@ -343,4 +345,4 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 
 `take` 和 `reserve` 可携带 `return_tokens`，一次性完成获得与归还；归还数必须恰好等于超过十枚的数量，可以包含刚获得的币。`payment`、`tokens`、`return_tokens` 均为颜色到数量的对象，如 `{"blue": 2, "gold": 1}`。
 
-`/api/ai-step` 的 `automatic=true` 要求已开启自动对局；`false` 允许暂停时单步执行。`/api/ai-control` 的 `running=true/false` 分别表示开始或暂停。
+`/api/ai-step` 的 `automatic=true` 要求已开启自动对局；`false` 允许暂停时单步执行。`/api/ai-control` 的 `running=true/false` 分别表示开始或暂停，`ai_levels` 按 `[先手, 后手]` 传入，例如 `["fast", "extreme"]`。仅调整强度时可省略 `running`，保留自动对局开关；更新会取消当前 AI 搜索，旧结果不能落子。接口返回最新局面及 `revision`，不增加操作记录。`ai_params` 策略系数不受强度切换影响。

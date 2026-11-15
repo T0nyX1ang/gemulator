@@ -42,8 +42,10 @@ class BrowserTransportTests(unittest.TestCase):
     def test_cancelled_calculation_cannot_commit_or_cancel_its_replacement(self):
         first = self.app.begin_ai({"revision": self.state["revision"]})
         result = calculate(first)
-        self.app.cancel_ai(first["id"])
-        second = self.app.begin_ai({"revision": self.state["revision"]})
+        state = self.app.request("/api/ai-control", "POST", body={"revision": self.state["revision"],
+                                 "ai_levels": ["standard", "strong"]})
+        second = self.app.begin_ai({"revision": state["revision"]})
+        self.assertEqual(second["level"], "standard")
         with self.assertRaises(StaleStateError):
             self.app.complete_ai(first["id"], result)
         self.app.cancel_ai(first["id"])

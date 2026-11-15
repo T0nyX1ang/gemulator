@@ -305,20 +305,31 @@ class GameStore:
             self._controllers = list(controllers or ("human", "human"))
             self._ai_levels = list(ai_levels) if ai_levels is not None else [ai_level, ai_level]
             self._ai_params = policies
-            self._ai_running = "ai" in self._controllers and "human" in self._controllers
+            self._ai_running = False
             self._ai_job = None
             self._last_ai = [None, None]
             self._start_history()
             return self._view()
 
-    def ai_control(self, revision, running, session_id=None):
+    def ai_control(self, revision, running=None, session_id=None, *, ai_levels=None):
         with self._lock:
             self._check_revision(revision, session_id)
             if "ai" not in self._controllers:
                 raise RuleError("当前对局没有 AI 玩家。")
-            self._ai_running = running
-            if not running:
-                self._ai_job = None
+            changed = ai_levels is not None and list(ai_levels) != self._ai_levels
+            if not changed and running is None:
+                return self._view()
+            if changed:
+                # Compact records derive omitted levels from the game header.
+                # Rebase those defaults without changing past decision metadata.
+                decisions = {step: self._decision(step) for step in self._ai_decisions}
+                self._ai_levels = list(ai_levels)
+                self._ai_decisions = {
+                    step: self._compact_decision(self._history[step - 1]["current_player"], metadata)
+                    for step, metadata in decisions.items()}
+            if running is not None:
+                self._ai_running = running
+            self._ai_job = None
             self._game["revision"] += 1
             return self._view()
 
