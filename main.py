@@ -85,7 +85,8 @@ class GameRequestHandler(BaseHTTPRequestHandler):
             raise RequestError("Content-Length 格式不正确。", 400) from None
         if length < 0:
             raise RequestError("Content-Length 不能为负数。", 400)
-        if length > MAX_BODY_BYTES:
+        limit = 16 * MAX_BODY_BYTES + 1024 if urlsplit(self.path).path == "/api/record/import" else MAX_BODY_BYTES
+        if length > limit:
             raise RequestError("请求内容过大。", 413)
         try:
             raw = self.rfile.read(length)

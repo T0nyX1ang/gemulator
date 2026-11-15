@@ -29,6 +29,8 @@ uv run python main.py --host 0.0.0.0 --port 8000 --ai-params config/ai_params_be
 
 网页中点击“新对局”选择对战模式、人类座位及双方 AI 强度。AI 自战可单步推进或开始自动对局，自动推进需要保持网页打开。对局结束后可点击记事序号跳转复盘，并调整复盘思考强度查看卡牌、拿取组合及实际操作的评分。
 
+顶栏的“导出记录”可下载增量 JSON，静态版和 EXE 可互相导入：开局状态与牌序仅保存一次，后续只存 action，记事在导入时由规则重建，并保留 AI 的实战评分和耗时摘要。参数 ID、默认思考配置和重复候选数在读取时补全。仅支持新版 `schema: 2`。当前对局未结束时需确认覆盖，成功后暂停 AI 并立即从开局进入复盘；取消或文件无效时保留原局。记录含盲抽信息，文件大小上限为 16 MiB。
+
 原生服务在内存中保存对局，刷新网页可继续，退出服务后清空。静态版在当前标签页保存对局，刷新可继续，关闭标签页通常清空。
 
 ## 文件简介
@@ -158,6 +160,8 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 | `POST /api/ai-step` | `revision` 必填；可选 `session_id`、`automatic`（默认 `false`），执行当前 AI 完整回合 |
 | `POST /api/ai-control` | `revision`、`running` 必填；可选 `session_id`，开启或暂停自动对局 |
 | `POST /api/replay-analysis-cancel` | `step`、`viewer`、`level`、`game_id`、`session_id` 必填，可选 `request_id` |
+| `GET /api/record/export` | 导出增量 JSON（`schema: 2`）：`initial` 开局、`actions` 操作、两席配置和可选的 `ai_decisions` 摘要 |
+| `POST /api/record/import` | `revision`、`record` 必填，可选 `session_id`；`record` 为导出的完整 JSON 对象，校验后覆盖对局并暂停 AI |
 
 `/api/state` 返回 `bank`、`market`、`players`、`nobles`、`legal_actions`、`phase`、`log`、`revision` 等字段，隐藏对手盲抽预留和牌堆顺序。卡牌包含 `id`、`level`、`bonus`、`points`、`cost`。省略 `viewer` 时，人机对局默认使用人类视角，其余使用当前行动玩家视角；复盘默认使用历史行动方。
 

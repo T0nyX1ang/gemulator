@@ -2,7 +2,8 @@
 
 from .ai import ANALYSIS_LEVEL, LEVELS, Decision
 from .ai.params import DEFAULT_AI_PARAMS, player_params
-from .compat import deepcopy
+from .catalog import CARDS, NOBLES, TOKEN_COLORS
+from .compat import deepcopy, uuid4
 from .engine import RuleError, apply_action
 from .storage import GameStore, StaleStateError
 
@@ -11,6 +12,7 @@ _METHODS = {
     "/api/state": "GET", "/api/replay": "GET", "/api/ai-params": "GET",
     "/api/replay-analysis": "GET", "/api/actions": "POST", "/api/new-game": "POST",
     "/api/ai-step": "POST", "/api/ai-control": "POST", "/api/replay-analysis-cancel": "POST",
+    "/api/record/export": "GET", "/api/record/import": "POST",
 }
 
 
@@ -172,6 +174,49 @@ def _reject_constant(value):
     raise ValueError(f"Invalid JSON constant: {value}")
 
 
+def _saved_board(board):
+    """Validate private board fields and the two-player component inventory."""
+    def require(condition):
+        if not condition:
+            raise ValueError("Invalid saved board")
+
+    require(isinstance(board, dict))
+    require(isinstance(board["id"], str) and 0 < len(board["id"]) <= 100)
+    for name in ("revision", "turn"):
+        require(type(board[name]) is int and board[name] >= 1)
+    require(type(board["current_player"]) is int and board["current_player"] in (0, 1))
+    require(board["phase"] in ("action", "return_tokens", "choose_noble", "finished"))
+    require(type(board["final_round"]) is bool and isinstance(board["winners"], list))
+    require(all(type(p) is int and p in (0, 1) for p in board["winners"]))
+    require(len(set(board["winners"])) == len(board["winners"]))
+    cards, nobles = [], list(board["nobles"])
+    for name in ("market", "decks"):
+        require(set(board[name]) == {"1", "2", "3"})
+        for level, row in board[name].items():
+            require(isinstance(row, list) and all(c in CARDS and CARDS[c]["level"] == int(level) for c in row))
+            require(name != "market" or len(row) <= 4)
+            cards.extend(row)
+    require(isinstance(board["players"], list) and len(board["players"]) == 2)
+    holdings = [board["bank"]]
+    for index, player in enumerate(board["players"]):
+        require(type(player["id"]) is int and player["id"] == index)
+        require(isinstance(player["name"], str) and 1 <= len(player["name"]) <= 20)
+        require(type(player["turns"]) is int and player["turns"] >= 0)
+        for name in ("cards", "reserved", "nobles", "public_reserved"):
+            require(isinstance(player.get(name, []), list))
+        require(len(player["reserved"]) <= 3 and set(player.get("public_reserved", [])) <= set(player["reserved"]))
+        cards.extend(player["cards"])
+        cards.extend(player["reserved"])
+        nobles.extend(player["nobles"])
+        holdings.append(player["tokens"])
+    require(len(cards) == len(CARDS) and set(cards) == set(CARDS))
+    require(len(nobles) == 3 and len(set(nobles)) == 3 and all(n in NOBLES for n in nobles))
+    for tokens in holdings:
+        require(isinstance(tokens, dict) and set(tokens) == set(TOKEN_COLORS))
+        require(all(type(n) is int and n >= 0 for n in tokens.values()))
+    require(all(sum(tokens[c] for tokens in holdings) == (5 if c == "gold" else 4) for c in TOKEN_COLORS))
+
+
 class Application:
     def __init__(self, params=None, *, store=None):
         self.store = GameStore(ai_params=params) if store is None else store
@@ -195,6 +240,13 @@ class Application:
             return store.analysis(**validate_position(query, analysis=True))
         if path == "/api/ai-params":
             return DEFAULT_AI_PARAMS.to_dict()
+        if path == "/api/record/export":
+            return self.export_session(resume=False)
+        if path == "/api/record/import":
+            _fields(body, {"record", "revision", "session_id"}, {"record", "revision"})
+            _integer(body["revision"], "revision", 1)
+            _session(body)
+            return self.restore_session(body["record"], revision=body["revision"], session_id=body.get("session_id"))
         if path == "/api/actions":
             return store.action(validate_action(body))
         if path == "/api/new-game":
@@ -252,21 +304,129 @@ class Application:
     def complete_analysis(self, identifier, result):
         return self.store.complete_analysis(identifier, result)
 
-    def export_session(self):
-        names = ("_game", "_controllers", "_ai_levels", "_ai_running", "_last_ai", "_session_id", "_history", "_entries", "_ai_decisions")
-        return {"schema": 1, "state": {name: deepcopy(getattr(self.store, name)) for name in names},
-                "ai_params": [params.to_dict() for params in self.store._ai_params]}
+    def export_session(self, *, resume=True):
+        """Store one opening and action deltas; runtime-only state is optional."""
+        with self.store._lock:
+            store = self.store
+            initial = deepcopy(store._history[0])
+            if not resume:
+                initial.pop("id", None)
+                initial.pop("revision", None)
+            policies = [params.to_dict() for params in store._ai_params]
+            result = {"schema": 2, "initial": initial,
+                      "actions": [deepcopy({key: value for key, value in entry["action"].items() if key != "player_id"})
+                                  for entry in store._entries[1:]],
+                      "controllers": store._controllers.copy(), "ai_levels": store._ai_levels.copy(),
+                      "ai_params": policies[0] if policies[0] == policies[1] else policies}
+            if store._ai_decisions:
+                result["ai_decisions"] = deepcopy(store._ai_decisions)
+            if resume:
+                last = deepcopy(store._last_ai)
+                for decision in last:
+                    if decision is not None and isinstance(decision.get("stats"), dict):
+                        decision["stats"].pop("params_id", None)
+                result["resume"] = {"session_id": store._session_id, "revision": store._game["revision"],
+                                    "ai_running": store._ai_running, "last_ai": last}
+            return result
 
-    def restore_session(self, value):
-        if not isinstance(value, dict) or value.get("schema") != 1:
-            raise ValueError("Unknown saved game format")
-        state = value["state"]
-        if not isinstance(state["_history"], list) or len(state["_history"]) != len(state["_entries"]):
-            raise ValueError("Saved history is inconsistent")
-        policies = player_params(value["ai_params"])
-        for name in ("_game", "_controllers", "_ai_levels", "_ai_running", "_last_ai", "_session_id", "_history", "_entries"):
-            setattr(self.store, name, state[name])
-        self.store._ai_decisions = {int(key): item for key, item in state["_ai_decisions"].items()}
-        self.store._ai_params = policies
-        self.store._ai_job = self.store._analysis_job = None
-        return self.store.read()
+    @staticmethod
+    def _restore_incremental(value):
+        initial = deepcopy(value["initial"])
+        if not isinstance(initial, dict) or not isinstance(value["actions"], list):
+            raise ValueError("Invalid incremental game record")
+        initial.setdefault("id", uuid4().hex)
+        initial.setdefault("revision", 1)
+        _saved_board(initial)
+        settings = validate_new_game({"revision": 1, "names": [p["name"] for p in initial["players"]],
+                                      "controllers": value["controllers"], "ai_levels": value["ai_levels"],
+                                      "ai_params": value["ai_params"]})
+        prepared = GameStore(ai_params=settings["ai_params"])
+        initial["log"] = [{"turn": 1, "player_id": None,
+                           "message": f"对局开始，{initial['players'][0]['name']}先手。"}]
+        prepared._game = initial
+        prepared._controllers = settings["controllers"]
+        prepared._ai_levels = settings["ai_levels"]
+        prepared._start_history()
+        decisions = {int(key): deepcopy(item) for key, item in value.get("ai_decisions", {}).items()}
+        if any(not 1 <= key <= len(value["actions"]) or not isinstance(item, dict) for key, item in decisions.items()):
+            raise ValueError("Invalid AI decision history")
+        for step, command in enumerate(value["actions"], 1):
+            if not isinstance(command, dict):
+                raise ValueError("Invalid recorded action")
+            command = dict(command)
+            command.setdefault("player_id", prepared._game["current_player"])
+            command["revision"] = prepared._game["revision"]
+            command = validate_action(command)
+            before = prepared._game
+            after = apply_action(before, command)
+            prepared._record(before, after, command, ai_decision=decisions.get(step))
+            prepared._game = after
+        # Portable records retain compact decision metrics. Descriptions and
+        # followups come from the reconstructed rule log, never saved messages.
+        for step in sorted(decisions):
+            metadata = prepared._decision(step)
+            if metadata.get("evaluation_source") == "turn_plan":
+                continue
+            entry = prepared._entries[step]
+            actor = entry["player_id"]
+            actual = prepared._actual_operation(step - 1)
+            prepared._last_ai[actor] = {
+                "action": deepcopy(entry["action"]), "turn": entry["turn"],
+                "explanation": "\n".join(prepared._entries[i]["message"] for i in range(step, actual["through_step"] + 1)),
+                "level": metadata.get("level", prepared._ai_levels[actor]),
+                "stats": dict(deepcopy(metadata), value=metadata.get("score")),
+                "followups": actual["followups"],
+            }
+        resume = value.get("resume", {})
+        if not isinstance(resume, dict):
+            raise ValueError("Invalid session continuation")
+        current_revision = resume.get("revision", prepared._game["revision"])
+        _integer(current_revision, "revision", prepared._game["revision"])
+        prepared._game["revision"] = current_revision
+        prepared._session_id = resume.get("session_id", prepared._session_id)
+        if not isinstance(prepared._session_id, str) or not prepared._session_id:
+            raise ValueError("Invalid saved session")
+        prepared._ai_running = resume.get("ai_running", False)
+        if type(prepared._ai_running) is not bool:
+            raise ValueError("Invalid saved AI control")
+        if "last_ai" in resume:
+            last = resume["last_ai"]
+            if not isinstance(last, list) or len(last) != 2 or any(item is not None and not isinstance(item, dict) for item in last):
+                raise ValueError("Invalid last AI decision")
+            prepared._last_ai = deepcopy(last)
+            for actor, decision in enumerate(prepared._last_ai):
+                if decision is not None and isinstance(decision.get("stats"), dict):
+                    decision["stats"]["params_id"] = prepared._ai_params[actor].fingerprint
+        return prepared
+
+    def restore_session(self, value, *, revision=None, session_id=None):
+        # Prepare and validate off the current table; commit only after success.
+        names = ("_game", "_controllers", "_ai_levels", "_ai_running", "_last_ai", "_session_id", "_history", "_entries")
+        try:
+            if not isinstance(value, dict) or type(value.get("schema")) is not int or value["schema"] != 2:
+                raise ValueError("Unknown saved game format")
+            prepared = self._restore_incremental(value)
+            prepared.read()
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
+            raise RequestError("游玩记录无效：文件格式不受支持、内容不完整，或历史操作与局面不一致。") from None
+        store = self.store
+        with store._lock:
+            if revision is not None:
+                store._check_revision(revision, session_id)
+                # A fresh identity rejects old replay/search results, while a
+                # uniform revision shift preserves the replayable operation chain.
+                identity = uuid4().hex
+                offset = max(1, store._game["revision"] + 1 - prepared._game["revision"])
+                for board in [prepared._game] + prepared._history:
+                    board["id"] = identity
+                    board["revision"] += offset
+                prepared._session_id = store._session_id
+                prepared._ai_running = False
+            if store._analysis_job is not None:
+                store._analysis_job["event"].set()
+            for name in names + ("_ai_decisions", "_ai_params"):
+                setattr(store, name, getattr(prepared, name))
+            store._ai_job = store._analysis_job = None
+            store._analysis_cache.clear()
+            store._analysis_cancelled.clear()
+            return store._view()

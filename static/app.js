@@ -38,6 +38,7 @@ let replayAILevel = "extreme";
 let replayTakeMode = "different";
 let replaySelectedTokens = {};
 let busy = false;
+let recordInFlight = false;
 let takeMode = "different";
 let selectedTokens = {};
 let returnTokens = {};
@@ -1074,6 +1075,7 @@ async function enterReplay(step = 0) {
 }
 
 function render() {
+  renderRecordControls();
   renderPlayers();
   renderBoard();
   renderTurnHeading();
@@ -1282,6 +1284,7 @@ async function act(command) {
 async function playAIStep(automatic = false) {
   if (
     replay ||
+    busy ||
     !state ||
     !isAITurn() ||
     aiInFlight ||
@@ -1436,6 +1439,99 @@ function updatePayment(input) {
   $("#payment-note").className = `payment-note${valid ? "" : " invalid"}`;
 }
 
+function renderRecordControls() {
+  const disabled = !liveState || busy || recordInFlight;
+  $("#record-import-button").disabled = disabled;
+  $("#record-export-button").disabled = disabled;
+}
+
+async function exportRecord() {
+  if (busy || recordInFlight || !liveState) return;
+  busy = recordInFlight = true;
+  clearTimeout(aiTimer);
+  renderRecordControls();
+  try {
+    const record = await api("/api/record/export");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(record) + "\n"], {
+      type: "application/json;charset=utf-8",
+    }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `gemulator-record-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast("游玩记录已导出。");
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    busy = recordInFlight = false;
+    renderRecordControls();
+    scheduleAI();
+  }
+}
+
+async function importRecord(file) {
+  if (busy || recordInFlight || !liveState) return;
+  busy = recordInFlight = true;
+  clearTimeout(aiTimer);
+  renderRecordControls();
+  try {
+    if (file.size > 16 * 1024 * 1024)
+      throw new Error("记录文件不能超过 16 MiB。");
+    let record;
+    try {
+      record = JSON.parse((await file.text()).replace(/^\uFEFF/, ""));
+    } catch (_) {
+      throw new Error("无法读取记录，请选择导出的 JSON 文件。");
+    }
+    const incremental = record?.schema === 2 && record.initial && !Array.isArray(record.initial)
+      && typeof record.initial === "object" && Array.isArray(record.actions);
+    if (!incremental)
+      throw new Error("记录格式不受支持，请选择宝石模拟器导出的 JSON 文件。");
+    let current = await api("/api/state");
+    acceptState(current, { handoff: false });
+    if (current.phase !== "finished" && !window.confirm(
+      "当前对局尚未结束。导入记录将覆盖当前对局并进入复盘，是否继续？",
+    )) return;
+    const gameId = current.id, sessionId = current.session_id;
+    let updated;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        updated = await api("/api/record/import", {
+          method: "POST",
+          body: JSON.stringify({ record, revision: current.revision, session_id: current.session_id }),
+        });
+        break;
+      } catch (error) {
+        if (error.status !== 409 || attempt === 1) throw error;
+        current = await api("/api/state");
+        acceptState(current, { handoff: false });
+        if (current.id !== gameId || current.session_id !== sessionId)
+          throw new Error("牌桌已更换，请重新导入并确认覆盖。");
+      }
+    }
+    invalidateReplayAnalysis();
+    pauseReplay();
+    replayRequest++;
+    replay = null;
+    closeDialogs();
+    focusedCard = pendingAction = null;
+    payment = plannedReturns = {};
+    acceptState(updated, { handoff: false });
+    busy = false;
+    await enterReplay(0);
+    toast(`已导入 ${updated.history_length} 次操作，进入复盘。`);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    busy = recordInFlight = false;
+    renderRecordControls();
+    scheduleAI();
+  }
+}
+
 async function openNewGame() {
   if (!state || replay) return;
   if (state.ai_running) await setAIAutoplay(false);
@@ -1475,6 +1571,15 @@ document.addEventListener("click", (event) => {
   }
   if (button.id === "rules-button") {
     showDialog("#rules-dialog");
+    return;
+  }
+  if (button.id === "record-import-button") {
+    $("#record-file").value = "";
+    $("#record-file").click();
+    return;
+  }
+  if (button.id === "record-export-button") {
+    exportRecord();
     return;
   }
   if (button.id === "new-game-button" || button.hasAttribute("data-new-game")) {
@@ -1664,6 +1769,11 @@ document.addEventListener("input", (event) => {
 });
 $("#game-mode").addEventListener("change", updateModeFields);
 $("#human-seat").addEventListener("change", updateModeFields);
+$("#record-file").addEventListener("change", (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (file) importRecord(file);
+});
 $("#replay-scores-toggle").addEventListener("change", (event) => {
   showReplayScores = event.target.checked;
   invalidateReplayAnalysis();

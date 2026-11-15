@@ -2065,9 +2065,11 @@ h1 {
 
 @media (max-width: 760px) {
   .site-header {
-    height: 74px;
-    padding: 0 18px;
+    min-height: 74px;
+    height: auto;
+    padding: 12px 18px;
     gap: 12px;
+    flex-wrap: wrap;
   }
 
   .brand {
@@ -2097,6 +2099,10 @@ h1 {
 
   .site-header nav {
     gap: 7px;
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+    flex-wrap: wrap;
   }
 
   .site-header .button {
@@ -2107,8 +2113,7 @@ h1 {
   }
 
   .site-header .button svg {
-    width: 14px;
-    height: 14px;
+    display: none;
   }
 
   .page {
@@ -2617,7 +2622,7 @@ h1 {
   }
 
   .site-header {
-    padding: 0 12px;
+    padding: 12px;
   }
 
   .site-header .button {

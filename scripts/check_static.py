@@ -123,19 +123,19 @@ def main():
             assert page.evaluate("({id:state.id,revision:state.revision,history:state.history_length})") == before
             report["checks"].append("refresh_restores_private_game_and_full_history")
             page.evaluate("""() => {
-                const suffix = `:${location.pathname.replace(/index\\.html$/, '')}:v1`;
+                const suffix = `:${location.pathname.replace(/index\\.html$/, '')}:v2`;
                 const key = `gemulator${suffix}`;
                 const saved = sessionStorage.getItem(key);
                 if (!saved) throw new Error('Missing canonical saved session');
                 sessionStorage.setItem(`archived${suffix}`, saved);
-                sessionStorage.setItem(`unrelated${suffix}`, '{"schema":1,"state":{}}');
+                sessionStorage.setItem(`unrelated${suffix}`, '{"schema":2,"initial":null,"actions":[]}');
                 sessionStorage.removeItem(key);
             }""")
             page.reload()
             page.wait_for_function("typeof state !== 'undefined' && state?.history_length === 2")
             assert page.evaluate("({id:state.id,revision:state.revision,history:state.history_length})") == before
             assert page.evaluate("""() => {
-                const suffix = `:${location.pathname.replace(/index\\.html$/, '')}:v1`;
+                const suffix = `:${location.pathname.replace(/index\\.html$/, '')}:v2`;
                 return !!sessionStorage.getItem(`gemulator${suffix}`) &&
                   sessionStorage.getItem(`archived${suffix}`) === null &&
                   sessionStorage.getItem(`unrelated${suffix}`) !== null;
@@ -249,8 +249,8 @@ def main():
                 }
                 acceptState(s,{handoff:false});
                 const saved=await Gemulator.exportSession();
-                const trace=saved.state._entries.slice(1).map(entry=>({
-                  action:entry.action,score:saved.state._ai_decisions[entry.step].score}));
+                const trace=s.log.slice(1).map(entry=>({
+                  action:entry.action,score:saved.ai_decisions[entry.step].score}));
                 return {phase:s.phase,winners:s.winners,turns,history:s.history_length,
                   scores:s.players.map(p=>p.score),trace,log:s.log};
             }""")

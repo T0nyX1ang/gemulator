@@ -69,7 +69,7 @@ class GameStore:
         })
         self._history.append(self._board(after))
         if ai_decision is not None:
-            self._ai_decisions[len(self._entries) - 1] = deepcopy(ai_decision)
+            self._ai_decisions[len(self._entries) - 1] = self._compact_decision(before["current_player"], ai_decision)
         # The last position may already be cached without a subsequent action.
         # A recorded return/noble also completes earlier operations in this turn.
         affected = set()
@@ -154,13 +154,49 @@ class GameStore:
         return {"step": step + 1, "through_step": through,
                 "action": deepcopy(self._entries[step + 1]["action"]),
                 "followups": [deepcopy(self._entries[i]["action"]) for i in range(step + 2, through + 1)],
-                "decision": deepcopy(self._ai_decisions.get(step + 1)),
+                "decision": self._decision(step + 1),
                 "complete": after["phase"] == "finished" or after["current_player"] != before["current_player"]}
+
+    def _decision_defaults(self, actor, level):
+        policy = self._ai_params[actor]
+        settings = level_settings(level, policy)
+        return {"level": level, "budget_seconds": settings["seconds"], "params_id": policy.fingerprint,
+                "search_scope": "all_actions" if settings["beam"] is None else "candidates", "private": False}
+
+    def _compact_decision(self, actor, metadata):
+        """Record measured values and overrides, deriving policy data on read."""
+        result = deepcopy(metadata)
+        level = result.get("level", self._ai_levels[actor])
+        defaults = self._decision_defaults(actor, level)
+        result.pop("params_id", None)
+        for name in ("budget_seconds", "search_scope", "private"):
+            if result.get(name) == defaults[name]:
+                result.pop(name, None)
+        if level == self._ai_levels[actor]:
+            result.pop("level", None)
+        if "candidate_actions" in result and result["candidate_actions"] == result.get("root_candidates"):
+            result.pop("candidate_actions")
+        for name in ("score", "depth", "samples", "elapsed_ms", "root_candidates"):
+            if result.get(name) is None:
+                result.pop(name, None)
+        return result
+
+    def _decision(self, step):
+        metadata = self._ai_decisions.get(step)
+        if metadata is None:
+            return None
+        actor = self._history[step - 1]["current_player"]
+        level = metadata.get("level", self._ai_levels[actor])
+        result = self._decision_defaults(actor, level)
+        result.update({name: None for name in ("score", "depth", "samples", "elapsed_ms", "root_candidates")})
+        result.update(deepcopy(metadata))
+        result.setdefault("candidate_actions", result["root_candidates"])
+        return result
 
     @staticmethod
     def _decision_metadata(decision, level, budget):
         stats = decision.stats
-        return _merge_maps({'level': level, 'budget_seconds': budget, 'score': stats.get('value'), 'params_id': stats.get('params_id')}, {key: stats.get(key) for key in ('depth', 'samples', 'elapsed_ms', 'root_candidates', 'candidate_actions')}, {'search_scope': 'all_actions' if stats.get('full_width') else 'candidates', 'private': False})
+        return _merge_maps({'level': level, 'budget_seconds': budget, 'score': stats.get('value')}, {key: stats.get(key) for key in ('depth', 'samples', 'elapsed_ms', 'root_candidates', 'candidate_actions')}, {'search_scope': 'all_actions' if stats.get('full_width') else 'candidates', 'private': False})
 
     def cancel_analysis(self, step, viewer, game_id, session_id, level, request_id=None):
         with self._lock:

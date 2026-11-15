@@ -98,6 +98,8 @@
             <use href="#i-book" /></svg
           ><span>游戏规则</span></button
         ><button id="replay-button" class="button ghost">复盘</button
+        ><button id="record-import-button" class="button ghost" disabled>导入记录</button
+        ><button id="record-export-button" class="button ghost" title="下载完整对局，包含牌序和盲抽信息" disabled>导出记录</button
         ><button id="new-game-button" class="button outline">
           <svg>
             <use href="#i-reset" /></svg
@@ -105,6 +107,7 @@
         </button>
       </nav>
     </header>
+    <input id="record-file" type="file" accept=".json,application/json" aria-label="导入游玩记录" hidden />
 
     <main class="page">
       <section class="table-heading">

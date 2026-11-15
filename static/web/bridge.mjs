@@ -5,7 +5,7 @@ await customElements.whenDefined("mpy-script");
 const runtimeURL = new URL("./micropython-loader.mjs", import.meta.url).href;
 const workerURL = new URL("./worker.py", import.meta.url).href;
 const configURL = new URL("./pyscript.json", import.meta.url).href;
-const storageSuffix = `:${new URL(".", import.meta.url).pathname}:v1`;
+const storageSuffix = `:${new URL(".", import.meta.url).pathname}:v2`;
 const storageKey = `gemulator${storageSuffix}`;
 const workers = { turn: null, analysis: null };
 const active = { turn: null, analysis: null };
@@ -111,13 +111,9 @@ function readSavedSession() {
   const read = (key) => {
     try {
       const session = JSON.parse(sessionStorage.getItem(key) || "null");
-      if (
-        session?.schema === 1 &&
-        session.state?._game &&
-        Array.isArray(session.state._history) &&
-        Array.isArray(session.state._entries) &&
-        Array.isArray(session.ai_params)
-      )
+      const incremental = session?.schema === 2 && session.initial &&
+        !Array.isArray(session.initial) && typeof session.initial === "object" && Array.isArray(session.actions);
+      if (incremental && session.ai_params && typeof session.ai_params === "object")
         return session;
     } catch (_) {
       /* Ignore unrelated or invalid session data. */
@@ -211,11 +207,11 @@ async function request(url, options = {}) {
   if (path === "/api/replay-analysis-cancel" && result.cancelled)
     cancel("analysis");
   if (
-    path === "/api/new-game" ||
+    path === "/api/new-game" || path === "/api/record/import" ||
     (path === "/api/ai-control" && body.running === false)
   ) {
     cancel("turn");
-    if (path === "/api/new-game") cancel("analysis");
+    if (path === "/api/new-game" || path === "/api/record/import") cancel("analysis");
   }
   if (method === "POST" && path !== "/api/replay-analysis-cancel")
     await persist();
