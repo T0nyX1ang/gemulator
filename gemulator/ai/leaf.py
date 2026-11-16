@@ -5,6 +5,7 @@ possible forcing purchases retain the ordinary transition/frontier path.
 Strategic features and purchase distances use the shared evaluation helpers.
 """
 from ..catalog import CARDS, COLORS, TOKEN_COLORS
+from ..compat import compact_cache
 
 _TOKEN_INDEX = {color: index for index, color in enumerate(TOKEN_COLORS)}
 
@@ -28,8 +29,14 @@ def prepared_value(search, holdings, other_holdings, market, reserved, nobles):
     base, features = _strategic_features(owned, points, other_holdings[0], other_holdings[1], market + reserved, nobles, params)
     costs = _discount_table(owned)
     rows = tuple((_CARD_INDEX[card], utility, future, costs[_CARD_INDEX[card]]) for card, utility, future in features)
-    distances = search.leaf_distances.setdefault(owned, {})
+    fifo = getattr(search, "compact_caches", False)
+    if fifo:
+        distance_context = search.leaf_distances.setdefault(owned, [{}, [], 0])
+        distances, distance_order = distance_context[:2]
+    else:
+        distances = search.leaf_distances.setdefault(owned, {})
     values = {}
+    value_order, value_cursor = [], 0
     power, weights = params.target_eta_power, params.target_rank_weights
     token_cap, token_value, excess_value = params.token_soft_cap, params.token_value, params.excess_token_value
     gold_value = params.gold_value
@@ -43,6 +50,7 @@ def prepared_value(search, holdings, other_holdings, market, reserved, nobles):
         search.leaf_token_values = token_values
 
     def evaluate(tokens, bank):
+        nonlocal value_cursor
         narrow = True
         try:
             resource = bytes(tokens + bank)
@@ -53,7 +61,17 @@ def prepared_value(search, holdings, other_holdings, market, reserved, nobles):
             return values[resource]
         if resource not in distances:
             if len(distances) >= 1024:
-                distances.clear()
+                if fifo:
+                    cursor = distance_context[2]
+                    del distances[distance_order[cursor]]
+                    distance_order[cursor] = resource
+                    distance_context[2] = (cursor + 1) % 1024
+                    if distance_context[2] == 0:
+                        compact_cache(distances)
+                else:
+                    distances.clear()
+            elif fifo:
+                distance_order.append(resource)
             distances[resource] = ([None] * len(CARDS), _collection_rate(bank, params))
         eta_values, rate = distances[resource]
         targets, etas = [], []
@@ -85,7 +103,16 @@ def prepared_value(search, holdings, other_holdings, market, reserved, nobles):
         elif best_future >= near_min:
             value += (best_future - near_base) * near_value
         if len(values) >= 256:
-            values.clear()
+            if fifo:
+                del values[value_order[value_cursor]]
+                value_order[value_cursor] = resource
+                value_cursor = (value_cursor + 1) % 256
+                if value_cursor == 0:
+                    compact_cache(values)
+            else:
+                values.clear()
+        elif fifo:
+            value_order.append(resource)
         values[resource] = value
         return value
 

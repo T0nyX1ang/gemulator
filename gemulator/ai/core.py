@@ -26,7 +26,7 @@ from ..compat import merge_maps as _merge_maps
 from ..engine import RuleError, apply_action, default_payment, legal_actions, legal_takes
 from .parallel import WorkerError, counters, position_context, run_worlds, should_parallel
 from .params import DEFAULT_AI_PARAMS, normalize_params
-from .runtime import BATCH_PLAYER_EVALUATION, cache_key, cache_key_value, root_moves, sort_by
+from .runtime import BATCH_PLAYER_EVALUATION, COMPACT_SEARCH_CACHES, cache_key, cache_key_value, root_moves, sort_by
 from .runtime import exchange_key as _exchange_key
 from .runtime import position_key as _position_key
 from .runtime import search_key as _search_key
@@ -502,6 +502,7 @@ class Search:
         self.deadline = None if seconds is None else perf_counter() + seconds
         self.full_width = settings["beam"] is None
         self.large_search = False
+        self.compact_caches = COMPACT_SEARCH_CACHES
         # Timed beam searches have path-dependent cycle truncation. Their
         # values must not enter a path-independent transposition table.
         self.use_transpositions = self.full_width
@@ -1119,7 +1120,10 @@ class Search:
         children = self.retain_defenses(game, children, self.settings["beam"])
         # Retain only searched branches, and bound per-decision memory. Keeping
         # upper levels from earlier iterations avoids rebuilding them at depth N.
-        if len(self.children_cache) < 512 and self.cached_children + len(children) <= 12000:
+        compact = self.compact_caches and self.large_search
+        position_limit = 64 if compact else 512
+        child_limit = 1024 if compact else 12000
+        if len(self.children_cache) < position_limit and self.cached_children + len(children) <= child_limit:
             self.children_cache[_search_key(game)] = children
             self.cached_children += len(children)
         return children

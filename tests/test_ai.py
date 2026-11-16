@@ -102,6 +102,7 @@ class AITests(unittest.TestCase):
         rng = random.Random(94)
         for params in (DEFAULT_AI_PARAMS,) + tuple(player_params(best)):
             search = Search(0, LEVELS["extreme"], None, params=params)
+            search.compact_caches = True
             game = crowded_game(0, nobles=False)
             market = tuple(card for row in game["market"].values() for card in row)
             for reserved in ((), (market[-1],), market[-2:]):
@@ -110,11 +111,14 @@ class AITests(unittest.TestCase):
                 prepared = prepared_value(search, holdings, other, market, reserved, ("n01", "n03"))
                 self.assertIs(prepared, prepared_value(search, holdings, other, market, reserved, ("n01", "n03")))
                 samples = [(tuple(rng.randrange(5) for _ in range(5)) + (rng.randrange(6),),
-                            tuple(rng.randrange(5) for _ in range(5))) for _ in range(300)]
+                            tuple(rng.randrange(5) for _ in range(5))) for _ in range(400)]
                 samples.extend([((256, 1, 2, 0, 0, 0), (0, 4, 0, 1, 0)), ((-1, 1, 2, 0, 0, 0), (0, 4, 0, 1, 0)), ((13, 0, 0, 0, 0, 0), (1, 1, 1, 1, 1)), ((14, 0, 0, 0, 0, 0), (1, 1, 1, 1, 1)), samples[0]])
                 for tokens, bank in samples:
                     expected = core._player_value_cached(holdings, other, market, reserved, ("n01", "n03"), tokens, bank, params)
                     self.assertEqual(prepared(tokens, bank), expected)
+            distances, order, _ = search.leaf_distances[holdings[0]]
+            self.assertLessEqual(len(distances), 1024)
+            self.assertEqual(set(order), set(distances))
             changed = params.to_dict()
             changed["gold_value"] += 1.75
             second = Search(0, LEVELS["extreme"], None, params=changed)

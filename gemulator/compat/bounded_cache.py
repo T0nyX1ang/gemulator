@@ -31,6 +31,19 @@ def _micro_key_value(key):
     return key[1]
 
 
+def compact_cache(cache):
+    """Rebuild live entries after sustained MicroPython map deletion churn.
+
+    Keep the dictionary's identity and every cached value. Reusing only its
+    live entries removes accumulated deleted slots without a cold-cache flush.
+    Native dictionaries already handle this themselves.
+    """
+    if _MICRO:
+        entries = list(cache.items())
+        cache.clear()
+        cache.update(entries)
+
+
 class _CallableCache:
     def __init__(self, call, clear, info):
         self._call, self.cache_clear, self.cache_info = call, clear, info
@@ -109,6 +122,8 @@ def _micro_cache(maxsize, typed):
                     queue[cursor] = (text, key)
                     cursor = (cursor + 1) % maxsize
                 cache[text] = (key, value, cache.get(text))
+                if maxsize is not None and len(queue) == maxsize and cursor == 0:
+                    compact_cache(cache)
             return value
 
         def clear():

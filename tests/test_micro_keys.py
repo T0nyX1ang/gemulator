@@ -19,7 +19,7 @@ def micro_runtime():
     with patch.multiple(ai, cache_key=micro.cache_key, cache_key_value=micro.cache_key_value,
                         _position_key=micro.position_key, _search_key=micro.search_key,
                         _exchange_key=micro.exchange_key, root_moves=micro.root_moves,
-                        sort_by=micro.sort_by, BATCH_PLAYER_EVALUATION=True):
+                        sort_by=micro.sort_by, BATCH_PLAYER_EVALUATION=True, COMPACT_SEARCH_CACHES=True):
         yield
 
 
@@ -56,6 +56,23 @@ class MicroKeyTests(unittest.TestCase):
             self.assertEqual(score.cache_info().hits, 2)
             self.assertEqual(score(Value(1)), 3)
             self.assertEqual(calls, [1, 2, 3, 1])
+            for number in range(4, 16):
+                self.assertEqual(score(Value(number)), number * 3)
+                self.assertEqual(score(Value(number)), number * 3)
+            self.assertEqual(calls, [1, 2, 3, 1] + list(range(4, 16)))
+            self.assertEqual(score.cache_info().currsize, 2)
+
+            @bounded_cache.lru_cache(maxsize=2)
+            def buffer(number):
+                return [number]
+
+            previous = buffer(0)
+            for number in range(1, 16):
+                current = buffer(number)
+                # Rehashing must retain mutable ETA buffers, not recompute or
+                # copy them when the queue wraps around.
+                self.assertIs(buffer(number - 1), previous)
+                previous = current
             score.cache_clear()
             self.assertEqual(score.cache_info().currsize, 0)
 
