@@ -91,6 +91,19 @@ class AITests(unittest.TestCase):
             self.assertIs(search.candidates(game), all_commands)
             self.assertIs(search.candidates(game, distinct=True), distinct)
             self.assertGreater(search.deduplicated_moves, 0)
+            changed = deepcopy(game)
+            changed["market"]["1"].reverse()
+            expected_changed = Search(actor, LEVELS["extreme"], None).candidates(changed, distinct=True)
+            self.assertEqual(search.candidates(changed, distinct=True), expected_changed)
+            self.assertGreater(search.take_cache_hits, 0)
+            # Cached coin plans still acquire the current noble choices and
+            # may never carry a previous material's mandatory followup.
+            changed["nobles"] = []
+            expected_changed = Search(actor, LEVELS["extreme"], None).candidates(changed, distinct=True)
+            self.assertEqual(search.candidates(changed, distinct=True), expected_changed)
+            self.assertLessEqual(search.cached_take_moves, 6000)
+            changed["phase"] = "finished"
+            self.assertEqual(search.candidates(changed, distinct=True), [])
 
     def test_prepared_values_preserve_policy_resources_and_cache_eviction(self):
         from pathlib import Path

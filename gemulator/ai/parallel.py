@@ -16,6 +16,7 @@ def counters(search, baseline=None):
               "probed_children": search.probed_children, "probe_cutoffs": search.probe_cutoffs,
               "root_cutoffs": search.root_cutoffs, "root_samples_skipped": search.root_samples_skipped,
               "direct_leaf_nodes": getattr(search, "direct_leaf_nodes", 0),
+              "take_cache_hits": getattr(search, "take_cache_hits", 0),
               "deduplicated_moves": getattr(search, "deduplicated_moves", 0),
               "deferred_children": getattr(search, "deferred_children", 0),
               "materialized_children": getattr(search, "materialized_children", 0)}

@@ -132,6 +132,8 @@ def direct_leaf(search, game, *, frontier=True):
     actor = game["current_player"]
     holdings = tuple(_player_stats(player) for player in game["players"])
     params = search.params
+    opponent_weight = params.opponent_value_weight
+    no_progress_penalty, repetition_penalty = params.no_progress_penalty, params.repetition_penalty
     nobles = tuple(game["nobles"])
     if holdings[actor][1] >= 15 or _eligible_noble_count(holdings[actor][0], nobles):
         return None
@@ -247,10 +249,10 @@ def direct_leaf(search, game, *, frontier=True):
         tokens, bank = tuple(tokens), tuple(bank)
         players = (tokens, held[1]) if actor == 0 else (held[0], tokens)
         ordinary_bank = bank[:len(COLORS)]
-        value = own_value(players[root], ordinary_bank) - params.opponent_value_weight * other_value(players[other], ordinary_bank)
-        charge = params.no_progress_penalty * (kind == "take" and tokens == held[actor])
+        value = own_value(players[root], ordinary_bank) - opponent_weight * other_value(players[other], ordinary_bank)
+        charge = no_progress_penalty * (kind == "take" and tokens == held[actor])
         if repeated:
-            charge += params.repetition_penalty * repeated.get((bank, players[0], players[1]), 0)
+            charge += repetition_penalty * repeated.get((bank, players[0], players[1]), 0)
         return value - sign * charge
 
     return evaluate

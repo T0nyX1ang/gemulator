@@ -100,7 +100,9 @@ class MicroKeyTests(unittest.TestCase):
         for root, policy, game in product((0, 1), policies, games):
             with self.subTest(root=root, policy=policy.fingerprint, turn=game["turn"]):
                 expected = ai.Search(root, ai.LEVELS["extreme"], None, params=policy).evaluate(game)
-                with micro_runtime(), patch.object(ai, "_player_value_cached", side_effect=AssertionError("Use batch distances")):
+                with micro_runtime(), \
+                        patch.object(ai, "_player_value_cached", side_effect=AssertionError("Use shared prepared values")), \
+                        patch.object(ai, "_player_value_fast_cached", side_effect=AssertionError("Use shared prepared values")):
                     search = ai.Search(root, ai.LEVELS["extreme"], None, params=policy)
                     search.configure_workload(20, game)
                     self.assertFalse(search.large_search)
@@ -163,6 +165,66 @@ class MicroKeyTests(unittest.TestCase):
             self.assertEqual(ai._position_key(first), ai._position_key(second))
             self.assertNotEqual(ai._search_key(first), ai._search_key(second))
             self.assertEqual(micro.cache_key_value(ai._search_key(first))[0], keys.position_key(first))
+
+    def test_interned_futures_survive_transitions_eviction_and_stamp_collisions(self):
+        first = engine.new_game(seed=42)
+        other_future = deepcopy(first)
+        deck = other_future["decks"]["1"]
+        deck[-1], deck[-2] = deck[-2], deck[-1]
+        micro._deck_keys.clear()
+        try:
+            before = micro.search_key(first)
+            take = {"action": "take", "player_id": 0, "tokens": {"white": 1, "blue": 1, "green": 1}}
+            quiet = engine.apply_action(first, take, simulate=True, record_log=False)
+            self.assertIs(micro.search_key(quiet)[1][1], before[1][1])
+            self.assertIs(quiet["_ai_material"], first["_ai_material"])
+            reserve = {"action": "reserve", "player_id": 0, "card_id": first["market"]["1"][0]}
+            refilled = engine.apply_action(first, reserve, simulate=True, record_log=False)
+            self.assertNotEqual(micro.search_key(refilled)[1][1], before[1][1])
+            self.assertIsNot(refilled["_ai_material"], first["_ai_material"])
+            self.assertEqual(micro.cache_key_value(micro.search_key(refilled)), keys.search_key(refilled))
+            # Eviction changes reuse, never the identity of an equal future.
+            for index in range(140):
+                micro._deck_key(((f"c{index:03}",), (), ()))
+            self.assertLessEqual(len(micro._deck_keys), 128)
+            first.pop("_ai_keys")
+            self.assertEqual(micro.search_key(first), before)
+
+            micro._deck_keys.clear()
+            first.pop("_ai_keys")
+            quiet.pop("_ai_keys")
+            refilled.pop("_ai_keys")
+            # All hash stamps can collide; full states still remain separate.
+            with patch.object(micro, "hash", return_value=0, create=True), \
+                    patch.object(micro, "cache_key", side_effect=lambda value: (0, value)):
+                encoded = [micro.search_key(game) for game in (first, quiet, refilled, other_future)]
+                self.assertTrue(all(key[0] == 0 for key in encoded))
+                self.assertEqual(len(dict.fromkeys(encoded)), 4)
+                for key, game in zip(encoded, (first, quiet, refilled, other_future)):
+                    self.assertEqual(micro.cache_key_value(key), keys.search_key(game))
+            for amount in (-1, 256):
+                artificial = engine.new_game(seed=42)
+                artificial["bank"]["white"] = amount
+                self.assertEqual(micro.cache_key_value(micro.search_key(artificial)), keys.search_key(artificial))
+        finally:
+            micro._deck_keys.clear()
+
+        # A quiet move can still claim a noble. Its inherited material stamp
+        # must then change, just like a fresh reconstruction of the same node.
+        for actor in (0, 1):
+            game = crowded_game(actor, nobles=True)
+            game["nobles"] = engine.eligible_nobles(game)[:1]
+            self.assertEqual(len(game["nobles"]), 1)
+            micro.search_key(game)
+            move = next(move for move in ai.Search(actor, ai.LEVELS["extreme"], None).candidates(game)
+                        if move["action"] == "take")
+            after = engine.apply_action(game, move, simulate=True, record_log=False)
+            self.assertEqual(after["nobles"], [])
+            rebuilt = deepcopy(after)
+            for name in ("_ai_keys", "_ai_material", "_ai_decks"):
+                rebuilt.pop(name, None)
+            self.assertEqual(micro.search_key(after), micro.search_key(rebuilt))
+            self.assertIsNot(after["_ai_material"], game["_ai_material"])
 
     def test_micro_key_paths_preserve_every_replay_action_score(self):
         view = engine.snapshot(engine.new_game(seed=42), 0)

@@ -247,6 +247,11 @@ def apply_action(original, action, *, simulate=False, record_log=True):
     # Search keys belong to one immutable simulated node. A child must build
     # its own keys after the normal rules have applied the entire operation.
     game.pop("_ai_keys", None)
+    # Quiet simulations share unchanged decks and their immutable search
+    # descriptor. Copies that can consume cards must rebuild that descriptor.
+    if ("_ai_decks" in game or "_ai_material" in game) and game["decks"] is not original["decks"]:
+        game.pop("_ai_decks", None)
+        game.pop("_ai_material", None)
     if game["phase"] == "finished":
         raise RuleError("对局已经结束，请开始新对局。")
     if action.get("player_id") != game["current_player"]:

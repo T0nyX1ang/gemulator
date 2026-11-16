@@ -4,9 +4,41 @@ from ..compat.bounded_cache import _micro_key as cache_key
 from ..compat.bounded_cache import _micro_key_value as cache_key_value
 from .keys import exchange_key as logical_exchange
 from .keys import position_key as logical_position
-from .keys import search_key as logical_search
 
 __all__ = ("cache_key", "cache_key_value", "position_key", "search_key", "exchange_key", "root_moves", "parallel_candidate", "sort_by")
+
+# A sampled future usually survives thousands of quiet exchanges unchanged.
+# Intern immutable deck tuples, not mutable game/list identities: copying,
+# mutation and object-ID reuse cannot leave a stale search identity behind.
+_deck_keys = {}
+
+
+def _deck_key(decks):
+    entry = _deck_keys.get(decks)
+    if entry is None:
+        entry = decks, hash(repr(decks))
+        if len(_deck_keys) >= 128:
+            _deck_keys.clear()
+        _deck_keys[decks] = entry
+    return entry
+
+
+def _position_stamp(game, position):
+    # Quiet children inherit the material hash directly. A global dict keyed
+    # by nested card tuples would collide when purchases merely redistribute
+    # the same cards between market and hands on MicroPython.
+    players = position[6]
+    entry = game.get("_ai_material")
+    if entry is None or entry[0] != position[3]:
+        material = position[3:5] + tuple(player[:3] for player in players)
+        entry = game["_ai_material"] = position[3], hash(repr(material))
+    # Real resource counts are tiny; preserve the general identity fallback
+    # for artificial inputs outside the byte range as well.
+    try:
+        resources = bytes(position[5] + players[0][3] + players[1][3])
+    except ValueError:
+        return position
+    return position[:3], entry[1], resources
 
 
 def sort_by(values, *, key, reverse=False):
@@ -33,7 +65,16 @@ def search_key(game):
     position = position_key(game)
     cached = game["_ai_keys"]
     if cached[1] is None:
-        cached[1] = cache_key(logical_search(game, position))
+        future = game.get("_ai_decks")
+        if future is None:
+            decks = tuple(tuple(deck) for deck in game["decks"].values())
+            future = game["_ai_decks"] = _deck_key(decks)
+        decks, stamp = future
+        public = tuple(tuple(player.get("public_reserved", ())) for player in game["players"])
+        # Only the distribution stamp omits the long deck text. Equality still
+        # compares the full ordered private future, including on stamp clashes.
+        stamp = cache_key((_position_stamp(game, position), stamp, public, game["turn"]))[0]
+        cached[1] = stamp, (position, decks, public, game["turn"])
     return cached[1]
 
 

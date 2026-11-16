@@ -541,6 +541,9 @@ class Search:
         self.cache = {}
         self.move_cache = {}
         self.cached_moves = 0
+        self.take_cache = {}
+        self.cached_take_moves = 0
+        self.take_cache_hits = 0
         self.children_cache = {}
         self.principal = {}
         self.child_cache_hits = 0
@@ -767,9 +770,17 @@ class Search:
             holdings = tuple(_holdings(player[0], len(player[2])) for player in players)
             # Batch distances also avoid costly per-card cache wrappers in the
             # browser, even when few root moves hide a large interior search.
-            value_for = _player_value_fast_cached if self.large_search or BATCH_PLAYER_EVALUATION else _player_value_cached
-            values = [value_for(holdings[i], holdings[1 - i], market, players[i][1], nobles,
-                                players[i][3], bank[:len(COLORS)], self.params) for i in (self.root, 1 - self.root)]
+            if self.compact_caches:
+                # Validated probes and directly evaluated leaves frequently
+                # reach the same resources/material. Share the exact evaluator
+                # instead of maintaining a second text-keyed ETA/value cache.
+                from .leaf import prepared_value
+                values = [prepared_value(self, holdings[i], holdings[1 - i], market, players[i][1], nobles)(
+                    players[i][3], bank[:len(COLORS)]) for i in (self.root, 1 - self.root)]
+            else:
+                value_for = _player_value_fast_cached if self.large_search or BATCH_PLAYER_EVALUATION else _player_value_cached
+                values = [value_for(holdings[i], holdings[1 - i], market, players[i][1], nobles,
+                                    players[i][3], bank[:len(COLORS)], self.params) for i in (self.root, 1 - self.root)]
             self.cache[storage_key] = values[0] - self.params.opponent_value_weight * values[1]
         return self.cache[storage_key]
 
@@ -780,14 +791,39 @@ class Search:
             moves = self.mandatory_options(game)
             return [complete for move in moves for complete in self.complete_moves(game, move)] if self.full_width else moves
         key = cache_key(_position_key(game))
-        merging = distinct and self.full_width and sum(player["tokens"].values()) >= 8
+        merging = distinct and self.full_width and game["phase"] == "action" and sum(player["tokens"].values()) >= 8
         if merging:
             key = key, True
         if key in self.move_cache:
             return self.move_cache[key]
         legal = legal_actions(game)
-        exchanges = set() if merging else None
-        moves = [move for tokens in legal["take"] for move in self.take_plans(game, tokens, seen=exchanges)]
+        take_key, take_entry = None, None
+        # Extra retained move dictionaries did not improve the MicroPython
+        # full-move corpus consistently. Keep its existing position cache;
+        # native searches also reuse coin plans across different materials.
+        caching_takes = merging and not self.compact_caches
+        if caching_takes:
+            resources = ((player_id,) + tuple(player["tokens"][c] for c in TOKEN_COLORS)
+                         + tuple(game["bank"][c] for c in COLORS))
+            try:
+                take_key = bytes(resources)
+            except ValueError:
+                take_key = cache_key(resources)
+            take_entry = self.take_cache.get(take_key)
+        if take_entry is not None:
+            # Complete coin exchanges depend on resources, not market cards,
+            # discounts or nobles. Noble choices are still expanded below.
+            moves, duplicates = take_entry
+            moves = list(moves)
+            self.deduplicated_moves += duplicates
+            self.take_cache_hits += 1
+        else:
+            exchanges = set() if merging else None
+            before = self.deduplicated_moves
+            moves = [move for tokens in legal["take"] for move in self.take_plans(game, tokens, seen=exchanges)]
+            if caching_takes and len(self.take_cache) < 256 and self.cached_take_moves + len(moves) <= 6000:
+                self.take_cache[take_key] = tuple(moves), self.deduplicated_moves - before
+                self.cached_take_moves += len(moves)
         if self.full_width and legal["buy"]:
             owned = _player_stats(player)[0]
             tokens = tuple(player["tokens"][c] for c in TOKEN_COLORS)
@@ -997,8 +1033,9 @@ class Search:
 
         seen = set() if exchanges is None else exchanges
         merging = sum(player["tokens"].values()) >= 8
+        check = self.check
         for move in sort_by(moves, key=hint, reverse=True):
-            self.check()
+            check()
             if merging and move["action"] == "take":
                 exchange = _exchange_key(move)
                 if exchange in seen:
@@ -1008,7 +1045,7 @@ class Search:
             value = evaluate_move(move) if evaluate_move is not None else None
             if value is not None:
                 self.nodes += 1
-                self.check()
+                check()
                 self.lazy_children += 1
                 self.direct_leaf_nodes += 1
                 yield value, move, None
