@@ -19,7 +19,8 @@ class GameRecordTests(unittest.TestCase):
         self.client = Client(f"http://127.0.0.1:{self.server.server_port}")
         params = json.loads((Path(__file__).resolve().parents[1] / "config/ai_params_best.json").read_text(encoding="utf-8"))
         self.source = Application(params)
-        state = self.source.request("/api/new-game", "POST", body={"revision": 1, "seed": 42})
+        state = self.source.request("/api/new-game", "POST", body={"revision": 1, "seed": 42,
+                                    "controllers": ["human", "human"]})
         for command in ({"action": "take", "tokens": {"white": 2}},
                         {"action": "reserve", "level": 2},
                         {"action": "reserve", "card_id": state["market"]["1"][0]["id"]}):

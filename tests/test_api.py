@@ -30,6 +30,9 @@ class APITests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["cache-control"], "no-store")
         self.assertEqual(response.json()["current_player"], 0)
+        self.assertEqual(response.json()["viewer"], 0)
+        self.assertEqual(response.json()["controllers"], ["human", "ai"])
+        self.assertFalse(response.json()["ai_running"])
         self.assertEqual(response.json()["bank"]["gold"], 5)
         self.assertNotIn("decks", response.json())
         for path, content_type in (("/", "text/html"), ("/static/app.js", "text/javascript"), ("/static/styles.css", "text/css")):
@@ -40,6 +43,10 @@ class APITests(unittest.TestCase):
         for path in ("/docs", "/static/api.html"):
             with self.subTest(path=path):
                 self.assertEqual(self.client.get(path).status_code, 404)
+        created = self.client.post("/api/new-game", json={"revision": response.json()["revision"]}).json()
+        self.assertEqual(created["controllers"], ["human", "ai"])
+        self.assertEqual(created["viewer"], 0)
+        self.assertFalse(created["ai_running"])
 
 
     def test_json_shapes_and_malformed_payloads_are_rejected_without_mutation(self):

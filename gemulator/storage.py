@@ -19,6 +19,9 @@ class StaleStateError(ValueError):
     pass
 
 
+DEFAULT_CONTROLLERS = ("human", "ai")
+
+
 class GameStore:
     def __init__(self, *, ai_params=None):
         self._default_ai_params = player_params(ai_params)
@@ -26,7 +29,7 @@ class GameStore:
         self._lock = Lock()
         self._game = new_game()
         self._session_id = uuid4().hex
-        self._controllers = ["human", "human"]
+        self._controllers = list(DEFAULT_CONTROLLERS)
         self._ai_levels = ["strong", "strong"]
         self._ai_running = False
         self._ai_job = None
@@ -302,7 +305,7 @@ class GameStore:
         with self._lock:
             self._check_revision(revision, session_id)
             self._game = new_game(names, seed=seed, revision=self._game["revision"] + 1)
-            self._controllers = list(controllers or ("human", "human"))
+            self._controllers = list(DEFAULT_CONTROLLERS if controllers is None else controllers)
             self._ai_levels = list(ai_levels) if ai_levels is not None else [ai_level, ai_level]
             self._ai_params = policies
             self._ai_running = False

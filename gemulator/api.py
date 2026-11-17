@@ -5,7 +5,7 @@ from .ai.params import DEFAULT_AI_PARAMS, player_params
 from .catalog import CARDS, NOBLES, TOKEN_COLORS
 from .compat import deepcopy, uuid4
 from .engine import RuleError, apply_action
-from .storage import GameStore, StaleStateError
+from .storage import DEFAULT_CONTROLLERS, GameStore, StaleStateError
 
 ACTIONS = {"take", "buy", "reserve", "return_tokens", "choose_noble", "pass"}
 _METHODS = {
@@ -88,7 +88,7 @@ def validate_new_game(body):
         raise RequestError("玩家名称须为 1 至 20 个字符。")
     if body.get("seed") is not None:
         _integer(body["seed"], "seed")
-    controllers = body.get("controllers", ["human", "human"])
+    controllers = body.get("controllers", list(DEFAULT_CONTROLLERS))
     if not isinstance(controllers, list) or len(controllers) != 2 or any(c not in ("human", "ai") for c in controllers):
         raise RequestError("controllers 必须是两个 human 或 ai 组成的列表。")
     level = body.get("ai_level", "strong")

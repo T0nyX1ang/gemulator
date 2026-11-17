@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="only light" />
     <meta name="theme-color" content="#174d40" />
     <meta
       name="description"
@@ -30,6 +31,60 @@
             stroke-opacity=".25"
             stroke-width="1.2"
           />
+        </symbol>
+        <symbol id="i-gem-white" viewBox="0 0 32 32">
+          <path d="M8 5h16l6 9-14 15L2 14Z" fill="#ffffff" stroke="#9aa8b2" stroke-width="1.2" stroke-linejoin="round" />
+          <path d="M8 5 16 29 24 5M2 14h28L16 5Z" fill="#e3edf3" fill-opacity=".55" />
+          <path d="m8 5 8 24 8-24M2 14h28" fill="none" stroke="#afbdc8" stroke-width="1" />
+        </symbol>
+        <symbol id="i-gem-blue" viewBox="0 0 32 32">
+          <g transform="rotate(-32 16 16)">
+            <ellipse cx="16" cy="16" rx="13" ry="9" fill="#326baf" stroke="#255487" stroke-width="1" />
+            <path d="m5 16 7-7 12 2 3 5-8 7-10-2Z" fill="#5e98d4" />
+            <path d="m10 13 11-2 4 5-7 5-8-3Z" fill="#397ec0" />
+            <path d="m5 16 5-3 2-4 9 2-3 10 1 2-10-2Z" fill="#c4e3fc" opacity=".35" />
+            <path d="m10 13 8 8 7-5-4-5Z" fill="none" stroke="#b2dcfa" stroke-opacity=".65" stroke-width=".8" />
+          </g>
+        </symbol>
+        <symbol id="i-gem-red" viewBox="0 0 32 32">
+          <path d="m16 3 13 13-13 13L3 16Z" fill="#ae3f51" stroke="#8e3042" stroke-width="1" stroke-linejoin="round" />
+          <path d="m16 3 7 13-7 7L3 16Z" fill="#df7b87" />
+          <path d="m16 9 7 7-7 7-7-7Z" fill="#bd4f65" />
+          <path d="m16 3 0 6-7 7-6 0Z" fill="#f6b6bc" opacity=".7" />
+          <path d="m23 16 6 0-13 13 0-6Z" fill="#7b293e" />
+          <path d="m16 9 7 7-7 7-7-7Z" fill="none" stroke="#ed9aa7" stroke-width=".8" />
+        </symbol>
+        <symbol id="i-gem-green" viewBox="0 0 32 32">
+          <rect x="3" y="7" width="26" height="18" rx="4" fill="#2f7956" stroke="#256245" stroke-width="1" />
+          <path d="m7 8 18 0-3 4H10Z" fill="#a2d4af" />
+          <path d="m4 11 6 1v8l-6 2Z" fill="#68ad87" />
+          <path d="m10 12h12v8H10Z" fill="#4c9a70" />
+          <path d="m22 12 6-2v12l-6-2Z" fill="#245c43" />
+          <path d="m10 20 12 0 3 4H7Z" fill="#367452" />
+          <path d="M10 12h12v8H10Z" fill="none" stroke="#b7e2c1" stroke-opacity=".65" stroke-width=".8" />
+        </symbol>
+        <symbol id="i-gem-black" viewBox="0 0 32 32">
+          <rect x="7" y="3" width="18" height="26" rx="4" fill="#111518" stroke="#424b52" stroke-width="1" />
+          <path d="m11 4 10 0-2 5h-6Z" fill="#69747d" />
+          <path d="m8 8 5 1v14l-5 2Z" fill="#414d56" />
+          <path d="m13 9h6v14h-6Z" fill="#20292f" />
+          <path d="m19 9 5-1v17l-5-2Z" fill="#0a0d10" />
+          <path d="m13 23 6 0 2 5H11Z" fill="#333d46" />
+          <path d="m13 10 0 11M11 5h7" fill="none" stroke="#9eabb4" stroke-opacity=".8" stroke-width="1" stroke-linecap="round" />
+        </symbol>
+        <radialGradient id="gold-shading">
+          <stop offset="0" stop-color="#926328" />
+          <stop offset=".5" stop-color="#bd8c36" />
+          <stop offset="1" stop-color="#f2d779" />
+        </radialGradient>
+        <symbol id="i-gem-gold" viewBox="0 0 32 32">
+          <circle cx="16" cy="16" r="13" fill="#dfbd64" stroke="#a77c32" stroke-width="1" />
+          <circle cx="16" cy="16" r="10" fill="url(#gold-shading)" stroke="#ffe7a1" stroke-width=".8" />
+          <path d="m16 8 8 8-8 8-8-8Z" fill="#e8bb56" />
+          <path d="m16 8 0 16-8-8Z" fill="#f7d989" />
+          <path d="m16 12 4 4-4 4-4-4Z" fill="#a9782c" />
+          <path d="m16 12 4 4-4 4" fill="none" stroke="#f8dfa1" stroke-width=".8" />
+          <path d="M7 12a10 10 0 0 1 7-6" fill="none" stroke="#fff3c4" stroke-width="1.3" stroke-linecap="round" />
         </symbol>
         <symbol id="i-crown" viewBox="0 0 24 24">
           <path
@@ -87,10 +142,10 @@
         ><span class="brand-mark"
           ><svg>
             <use href="#i-gem" /></svg></span
-        ><span><strong>宝石模拟器</strong></span></a
+        ><span><strong>宝石模拟器</strong><small>GEMULATOR</small></span></a
       >
       <div class="edition">
-        <span></span> 基础版 <i> / </i> <span id="game-edition">人人对战</span>
+        <span></span> 基础版 <i> / </i> <span id="game-edition">人机对战</span>
       </div>
       <nav aria-label="牌桌工具">
         <button id="rules-button" class="button ghost">
@@ -248,7 +303,9 @@
           </div>
         </div>
         <details id="ai-analysis" class="ai-analysis" hidden>
-          <summary>最近一手的思路</summary>
+          <summary>
+            <span>最近一手的思路</span><small id="ai-last-stats"></small>
+          </summary>
           <p id="ai-last-decision"></p>
         </details>
       </section>
@@ -260,19 +317,13 @@
           <div id="players" class="players-list">
             <div class="loading-panel">正在布置牌桌…</div>
           </div>
-          <div class="table-note">
-            <svg>
-              <use href="#i-gem" />
-            </svg>
-            <p>积累宝石，发展产业。<br />让每一次选择更有价值。</p>
-          </div>
         </aside>
 
         <section class="board" aria-label="公共牌桌">
-          <div class="section-label">
-            <span>贵族来访</span><span>满足条件 · 获得 3 声望</span>
-          </div>
-          <div id="nobles" class="nobles"></div>
+          <section class="action-panel" aria-label="宝石选择与回合操作">
+            <div id="turn-heading" class="turn-heading"></div>
+            <div id="action-body"></div>
+          </section>
           <div class="market-heading section-label">
             <span>发展卡市场</span
             ><span
@@ -284,21 +335,13 @@
             <span>卡牌左上为声望 · 右上为永久加成 · 底部为购买费用</span
             ><span class="legend-colors" id="legend-colors"></span>
           </div>
+          <div class="nobles-heading section-label">
+            <span>贵族来访</span><span>满足条件 · 获得 3 声望</span>
+          </div>
+          <div id="nobles" class="nobles"></div>
         </section>
 
-        <aside class="action-column" aria-label="回合操作">
-          <section class="action-panel">
-            <div id="turn-heading" class="turn-heading"></div>
-            <div id="action-body"></div>
-          </section>
-          <section class="reserve-panel">
-            <div class="section-label">
-              <span id="reserve-title">我的预留</span
-              ><span id="reserve-count">0 / 3</span>
-            </div>
-            <div id="reserved-cards" class="reserved-cards"></div>
-            <p class="panel-caption">预留可获得 1 枚黄金，最多 3 张</p>
-          </section>
+        <aside class="action-column" aria-label="牌桌记事">
           <section class="activity-panel">
             <div class="section-label">
               <span>牌桌记事</span
@@ -416,11 +459,11 @@
         <label
           >对战方式<select id="game-mode">
             <option value="human_human">人人对战 · 同屏轮流</option>
-            <option value="human_ai">人机对战 · 挑战 AI</option>
+            <option value="human_ai" selected>人机对战 · 挑战 AI</option>
             <option value="ai_ai">AI 自战 · 观战与分析</option>
           </select></label
         >
-        <label id="human-seat-field" hidden
+        <label id="human-seat-field"
           >你的座位<select id="human-seat">
             <option value="0">我先手，AI 后手</option>
             <option value="1">AI 先手，我后手</option>
@@ -482,18 +525,7 @@
       <h2 id="collection-title"></h2>
       <div id="collection-cards" class="collection-cards"></div>
     </dialog>
-    <dialog
-      id="public-reserved-dialog"
-      class="modal public-reserved-modal"
-      aria-labelledby="public-reserved-title"
-    >
-      <button class="close-button" data-close aria-label="关闭">×</button>
-      <p class="eyebrow">PUBLIC RESERVATIONS</p>
-      <h2 id="public-reserved-title"></h2>
-      <p class="modal-intro">从市场预留的卡牌对双方公开。点击卡牌查看详情。</p>
-      <div id="public-reserved-cards" class="public-reserved-cards"></div>
-      <p id="public-reserved-private" class="blind-reserve-note" hidden></p>
-    </dialog>
+    <div id="bonus-cards-popover" class="bonus-cards-popover" role="region" aria-labelledby="bonus-cards-title" tabindex="0" hidden></div>
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
     <noscript>
       <p class="noscript">

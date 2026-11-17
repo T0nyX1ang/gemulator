@@ -20,6 +20,7 @@ def quick_analysis(view, **kwargs):
 class ReplayTests(unittest.TestCase):
     def setUp(self):
         self.server = create_server(port=0, quiet=True)
+        self.server.store._controllers = ["human", "human"]
         self.thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
         self.client = Client(f"http://127.0.0.1:{self.server.server_port}")
@@ -102,7 +103,7 @@ class ReplayTests(unittest.TestCase):
 
 
     def test_complete_game_replays_every_operation_and_reports_actual_payments(self):
-        state = self.server.store.reset(["甲", "乙"], 1, seed=42)
+        state = self.server.store.reset(["甲", "乙"], 1, seed=42, controllers=["human", "human"])
         rng = random.Random(4)
         boards = [self.server.store.read(0)]
         purchases = returns = nobles = 0
