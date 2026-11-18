@@ -3919,11 +3919,19 @@ h1 {
 }
 
 .market .gem-card .card-cost {
-  --chip-size: clamp(12px, 22cqw, 36px);
+  --chip-size: clamp(12px, 27cqw, 44px);
+  --chip-gap: clamp(1px, 1cqw, 3px);
+}
+
+.market .gem-card .card-cost:has(> .cost-chip:only-child) {
+  grid-template-columns: var(--chip-size);
 }
 
 .market .gem-card .card-cost .cost-chip[data-color] {
-  font-size: clamp(10px, 16cqw, 23px);
+  font-size: clamp(10px, 21.5cqw, 31px);
+  font-variant-numeric: lining-nums tabular-nums;
+  /* Optical correction for the lining numerals. */
+  padding-top: 0.09em;
 }
 
 .gem-card > .ai-card-rating {
@@ -3960,6 +3968,10 @@ h1 {
   font-size: clamp(6px, 12cqw, 17px);
   line-height: 1;
   font-variant-numeric: tabular-nums;
+}
+
+.market .gem-card > .ai-card-rating {
+  padding: clamp(1px, 1cqw, 2px);
 }
 
 .collection-modal .collection-cards {
@@ -4015,12 +4027,22 @@ h1 {
     background: transparent;
   }
 
+  .market .gem-card > .ai-card-rating {
+    padding: 0;
+  }
+
   .market .gem-card .card-cost {
-    --chip-size: clamp(8px, 22cqw, 36px);
+    --chip-size: clamp(8px, 24cqw, 44px);
   }
 
   .market .gem-card .card-cost .cost-chip[data-color] {
-    font-size: clamp(8px, 16cqw, 23px);
+    font-size: clamp(8px, 21.5cqw, 31px);
+  }
+}
+
+@container (max-width: 48px) {
+  .market .gem-card .card-cost {
+    --chip-size: clamp(8px, 23cqw, 44px);
   }
 }
 
