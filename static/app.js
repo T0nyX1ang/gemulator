@@ -261,12 +261,16 @@ function refreshRatingBadges() {
   }
 }
 
+function buyableMarker(cardId) {
+  return state?.phase === "action" && state.legal_actions.buy.includes(cardId)
+    ? '<span class="buyable-marker" title="可购买">可购买</span>'
+    : "";
+}
+
 function cardMarkup(
   card,
   { interactive = true, publicView = false } = {},
 ) {
-  const canBuy =
-    state?.legal_actions.buy.includes(card.id) && state.phase === "action";
   const description = `${card.level}级${GEMS[card.bonus].name}卡牌，${card.points}声望；费用：${COLORS.filter(
     (c) => card.cost[c],
   )
@@ -276,7 +280,7 @@ function cardMarkup(
   const costRows = COLORS.filter((color) => card.cost[color] > 0).length > 2;
   return `<${tag} class="gem-card" data-card-id="${card.id}" data-bonus="${card.bonus}" style="${gemStyle(card.bonus)}" ${interactive ? `${publicView ? "data-public-card" : "data-card"}="${card.id}" aria-label="${description}"` : ""}>
     <span class="card-top"><span class="card-points"><strong>${card.points}</strong><small>声望</small></span><span class="card-bonus" title="${GEMS[card.bonus].name}永久加成">${gemIcon(card.bonus)}</span></span>
-    <span class="card-center"><span class="card-level">LEVEL ${["", "Ⅰ", "Ⅱ", "Ⅲ"][card.level]}</span>${canBuy ? '<span class="buyable-marker">可购买</span>' : ""}</span>
+    <span class="card-center"><span class="card-level">LEVEL ${["", "Ⅰ", "Ⅱ", "Ⅲ"][card.level]}</span>${buyableMarker(card.id)}</span>
     <span class="card-cost${costRows ? " two-rows" : ""}">${costChips(card.cost)}</span>
     ${ratingMarkup(card.id)}
   </${tag}>`;
@@ -315,7 +319,7 @@ function reservedMarkup(player) {
   const backs = blind.map((card) => {
     const viewable = own && !card.hidden;
     const tag = viewable ? "button" : "div";
-    return `<${tag} class="reserve-slot reservation-back" data-level="${card.level}" ${viewable ? `data-card="${card.id}" data-card-id="${card.id}"` : 'role="img"'} aria-label="${card.level} 级盲预留，${viewable ? "点击查看自己的卡牌" : "牌面保密"}"><span class="reserve-back-mark" aria-hidden="true">${["", "Ⅰ", "Ⅱ", "Ⅲ"][card.level]}</span><span>${card.level} 级盲预留</span>${viewable ? '<small>点击查看</small>' : ""}${viewable ? ratingMarkup(card.id) : ""}</${tag}>`;
+    return `<${tag} class="reserve-slot reservation-back" data-level="${card.level}" ${viewable ? `data-card="${card.id}" data-card-id="${card.id}"` : 'role="img"'} aria-label="${card.level} 级盲预留，${viewable ? "点击查看自己的卡牌" : "牌面保密"}">${viewable ? buyableMarker(card.id) : ""}<span class="reserve-back-mark" aria-hidden="true">${["", "Ⅰ", "Ⅱ", "Ⅲ"][card.level]}</span><span>${card.level} 级盲预留</span>${viewable ? '<small>点击查看</small>' : ""}${viewable ? ratingMarkup(card.id) : ""}</${tag}>`;
   });
   const empty = Array.from({ length: Math.max(0, 3 - player.reserved.length) },
     () => '<div class="reserve-slot reserve-empty" aria-label="空预留席"><span>空席</span></div>');

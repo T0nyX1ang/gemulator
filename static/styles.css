@@ -4010,7 +4010,7 @@ h1 {
     font-size: clamp(12px, 40cqw, 20px);
   }
 
-  .player-reserved-cards .reservation-back > span:not(.reserve-back-mark, .ai-card-rating),
+  .player-reserved-cards .reservation-back > span:not(.reserve-back-mark, .ai-card-rating, .buyable-marker),
   .player-reserved-cards .reservation-back > small {
     display: none;
   }
@@ -4018,8 +4018,30 @@ h1 {
 
 @container (max-width: 50px) {
   .player-reserved-cards .card-center {
+    display: flex;
+  }
+
+  .player-reserved-cards .card-level {
     display: none;
   }
+}
+
+.player-reserved-cards .reservation-back > .buyable-marker {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: inline-flex;
+  width: 6px;
+  height: 6px;
+  gap: 0;
+  padding: 0;
+  font-size: 0;
+  line-height: 0;
+}
+
+.reservation-back > .buyable-marker:before {
+  width: 6px;
+  height: 6px;
 }
 
 /* Keep reserve score names visible even on compact thumbnails. */
