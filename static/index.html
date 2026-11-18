@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="only light" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#174d40" />
     <meta
       name="description"
@@ -14,6 +14,7 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath fill='%23174d40' d='M10 6h20l8 12-18 20L2 18z'/%3E%3Cpath fill='%23d4b878' d='m10 6 10 32L30 6 2 18h36z' opacity='.5'/%3E%3C/svg%3E"
     />
+    <script src="/static/theme.js"></script>
     <link rel="stylesheet" href="/static/styles.css" />
     <script src="/static/app.js" defer></script>
   </head>
@@ -147,6 +148,10 @@
       <div class="edition">
         <span></span> 基础版 <i> / </i> <span id="game-edition">人机对战</span>
       </div>
+      <button id="theme-toggle" class="theme-control" type="button" aria-label="深色模式" aria-pressed="false" title="切换深色与浅色">
+        <span class="theme-icon-light" aria-hidden="true">☀️</span>
+        <span class="theme-icon-dark" aria-hidden="true">🌙</span>
+      </button>
       <nav aria-label="牌桌工具">
         <button id="rules-button" class="button ghost">
           <svg>
@@ -168,7 +173,7 @@
       <section class="table-heading">
         <div>
           <p class="eyebrow">THE MERCHANT’S TABLE</p>
-          <h1>宝石之间，胜负在握<span class="heading-dot">。</span></h1>
+          <h1>宝石之间，胜负在握</h1>
         </div>
         <div class="game-meta">
           <span class="round-indicator" id="round-indicator">第 1 轮</span

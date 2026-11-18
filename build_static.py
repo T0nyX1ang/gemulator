@@ -108,7 +108,7 @@ def render(output, params_path):
         files["./python/gemulator/" + relative] = "./gemulator/" + relative
     files["./params.json"] = "./params.json"
     write(output / "pyscript.json", json.dumps({"files": files, "sync_main_only": True}, indent=2))
-    for name in ("app.js", "styles.css"):
+    for name in ("app.js", "styles.css", "theme.js"):
         source = ROOT / "static" / name
         destination = output / "static" / name
         if not destination.parent.is_dir():

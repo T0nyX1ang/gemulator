@@ -24,6 +24,7 @@ a = Analysis(
         (str(ROOT / 'static/index.html'), 'static'),
         (str(ROOT / 'static/app.js'), 'static'),
         (str(ROOT / 'static/styles.css'), 'static'),
+        (str(ROOT / 'static/theme.js'), 'static'),
         (str(PARAMS), 'config'),
     ],
     hiddenimports=[],
