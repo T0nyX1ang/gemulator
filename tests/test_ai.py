@@ -12,6 +12,91 @@ from gemulator.engine import apply_action, new_game, score, snapshot
 
 
 class AITests(unittest.TestCase):
+    def test_prepared_reservation_cost_uses_its_search_core_helper(self):
+        from gemulator.ai import core
+        from gemulator.ai.leaf import prepared_value
+        from gemulator.ai.params import AIParams
+
+        holdings = ((0, 0, 0, 0, 0), 0)
+        reserved = ('c001', 'c071', 'c072')
+        tokens, bank = (0, 0, 0, 0, 0, 0), (4, 4, 4, 4, 4)
+        base = core._player_value_cached(holdings, holdings, (), reserved, (), tokens, bank, AIParams())
+        with patch.object(core, 'full_reserve_cost', return_value=3.25) as cost:
+            search = Search(0, LEVELS['fast'], None, params=AIParams(reserve_full_penalty=8))
+        self.assertIs(search.leaf_helpers['reserve_cost'], cost)
+        evaluator = prepared_value(search, holdings, holdings, (), reserved, ())
+        self.assertAlmostEqual(evaluator(tokens, bank), base - 3.25)
+        cost.assert_called_once()
+
+    def test_full_reservation_exemption_spends_at_most_one_held_gold(self):
+        from gemulator.ai import core
+        from gemulator.ai.leaf import prepared_value
+        from gemulator.ai.params import AIParams
+
+        base, pressured = AIParams(), AIParams(reserve_full_penalty=8)
+        reserved = ('c001', 'c071', 'c072')
+        bank = (4,) * 5
+        for needed, held in ((0, 0), (1, 1), (2, 2), (3, 3), (1, 0)):
+            owned = ((0, 0, 0, 0, 0), 0)
+            ordinary = [CARDS['c001']['cost'][c] for c in COLORS]
+            for index in [i for i, n in enumerate(ordinary) if n][:needed]:
+                ordinary[index] -= 1
+            tokens = tuple(ordinary) + (held,)
+            args = (owned, owned, (), reserved, (), tokens, bank)
+            actual = core._player_value_cached(*args, pressured)
+            cost = core._player_value_cached(*args, base) - actual
+            with self.subTest(needed=needed, held=held):
+                if needed <= 1 and held >= needed:
+                    self.assertAlmostEqual(cost, 0)
+                elif needed >= 2:
+                    self.assertAlmostEqual(cost, 4)
+                else:
+                    self.assertGreater(cost, 0)
+                self.assertAlmostEqual(core._player_value_fast_cached(*args, pressured), actual)
+                search = Search(0, LEVELS['fast'], None, params=pressured)
+                search.compact_caches = True
+                self.assertAlmostEqual(prepared_value(search, owned, owned, (), reserved, ())(tokens, bank), actual)
+        owned = ((1, 1, 1, 1, 1), 0)
+        args = (owned, owned, (), reserved, (), (0, 0, 0, 0, 0, 3), bank)
+        self.assertAlmostEqual(core._player_value_cached(*args, base), core._player_value_cached(*args, pressured))
+
+    def test_full_reservation_pressure_matches_every_evaluation_path(self):
+        from gemulator.ai import core
+        from gemulator.ai.leaf import prepared_value
+        from gemulator.ai.params import AIParams
+
+        base, pressured = AIParams(), AIParams(reserve_full_penalty=8)
+        self.assertEqual(AIParams.from_dict(pressured.to_dict()), pressured)
+        for invalid in (-1, float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                AIParams(reserve_full_penalty=invalid)
+        game = new_game(seed=42)
+        cards = tuple(game['decks']['1'][-3:])
+        market = tuple(c for row in game['market'].values() for c in row)
+        nobles = tuple(game['nobles'])
+        holdings = ((0, 0, 0, 0, 0), 0)
+        bank = (4,) * 5
+        for count, ready in ((2, False), (3, False), (3, True)):
+            with self.subTest(count=count, ready=ready):
+                reserved = cards[:count]
+                tokens = tuple(CARDS[cards[0]]['cost'][c] if ready else 0 for c in COLORS) + (0,)
+                etas = [core._eta_cached(holdings[0], tokens, card, bank, pressured) for card in reserved]
+                expected = 8 * (1 - 1 / min(etas)) if count == 3 else 0
+                if count == 3 and not ready:
+                    self.assertGreater(expected, 0)
+                else:
+                    self.assertEqual(expected, 0)
+                args = (holdings, holdings, market, reserved, nobles, tokens, bank)
+                reference = core._player_value_cached(*args, base)
+                value = core._player_value_cached(*args, pressured)
+                self.assertAlmostEqual(reference - value, expected)
+                self.assertAlmostEqual(core._player_value_fast_cached(*args, pressured), value)
+                for compact in (False, True):
+                    search = Search(0, LEVELS['fast'], None, params=pressured)
+                    search.compact_caches = compact
+                    evaluator = prepared_value(search, holdings, holdings, market, reserved, nobles)
+                    self.assertAlmostEqual(evaluator(tokens, bank), value)
+
     def test_deferred_ordering_materializes_exact_boards_without_double_counting(self):
         from tests.scenarios import crowded_game
         for actor, root in product((0, 1), (0, 1)):

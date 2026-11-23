@@ -111,6 +111,7 @@ EXE 支持与源码相同的启动参数，例如 `./dist/Gemulator.exe --no-bro
 | 文件 | 内容 |
 | --- | --- |
 | `config/ai_params_best.json` | 当前保存的最佳先后手参数，源码、静态构建及默认 spec 使用 |
+| `config/ai_params_reserve_pressure.json` | 满预留成本专项配置，先手 4、后手 0.55，当前与 best 一致 |
 | `config/ai_params_runtime.json` | 保留的历史对照参数 |
 | `config/ai_params.json` | 完整内置默认参数模板 |
 
@@ -124,14 +125,14 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 
 ### 完整参数说明
 
-以下覆盖 `AIParams` 的全部 70 个顶层字段，以及每个思考档位的 5 个搜索字段。“代码默认值”与 `config/ai_params.json`、`GET /api/ai-params` 一致；“发布先手值”和“发布后手值”为当前 EXE、静态网页版实际打包的两席参数。
+以下覆盖 `AIParams` 的全部 71 个顶层字段，以及每个思考档位的 5 个搜索字段。“代码默认值”与 `config/ai_params.json`、`GET /api/ai-params` 一致；“发布先手值”和“发布后手值”为当前 best 配置在重新构建 EXE、静态网页版时采用的两席参数。
 
 | 版本 | 参数加载入口 | 当前参数来源与打包位置 |
 | --- | --- | --- |
 | EXE | `gemulator.spec` 的 `AI_CONFIG` | `config/ai_params_best.json` → EXE 内的 `config/ai_params_bundle.json` |
 | 静态网页版 | `build_static.py --params` | `config/ai_params_best.json` → `dist/static/params.json` |
 
-已核对现有 `dist/Gemulator.exe`、`dist/static/params.json` 和 `dist/static.zip`，两席配置均与当前 [best 参数文件](config/ai_params_best.json) 一致。发布参数的小数在表中最多显示六位，精确值以 JSON 为准。更换打包配置、运行时覆盖参数或导入其他对局记录后，以该局 `/api/state` 返回的 `ai_params[0]`（先手）和 `ai_params[1]`（后手）为准；静态版可通过 `await Gemulator.getState()` 读取同样信息。
+发布参数的小数在表中最多显示六位，精确值以 [best 参数文件](config/ai_params_best.json) 为准。源码重启后加载更新的 best；已有 EXE、静态站点的内置参数需要重新构建才会更新。更换打包配置、运行时覆盖参数或导入其他对局记录后，以该局 `/api/state` 返回的 `ai_params[0]`（先手）和 `ai_params[1]`（后手）为准；静态版可通过 `await Gemulator.getState()` 读取同样信息。
 
 除另有说明外，数值须为非负有限数，允许小数；标为整数的字段不接受小数或布尔值。排名权重须为非空的非负有限数数组，按目标价值降序逐项加权，数组以外的目标不计入该项；未知字段会被拒绝。下列参数只调整 AI 策略，15 分触发最后一轮、10 枚持币上限等游戏规则不随之改变。
 
@@ -220,6 +221,7 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 | `reserve_penalty_cap` | `3.5` | `4.317402` | `2.673332` | 每张预留卡的占位成本上限 |
 | `reserve_penalty_base` | `0.35` | `0.812626` | `0.469899` | 每张预留卡的基础占位成本 |
 | `reserve_penalty_eta` | `0.38` | `0.230371` | `0.133805` | 预留卡购牌距离对占位成本的系数，越大越惩罚遥远目标 |
+| `reserve_full_penalty` | `0` | `4` | `0.55` | 满三个预留槽时，在逐张占位成本之外额外惩罚 |
 
 #### 达标威胁与终局
 

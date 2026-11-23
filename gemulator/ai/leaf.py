@@ -21,6 +21,7 @@ def prepared_value(search, holdings, other_holdings, market, reserved, nobles):
     _CARD_INDEX, _collection_rate = helpers["index"], helpers["rate"]
     _discount_table, _eta_estimate = helpers["costs"], helpers["eta"]
     _strategic_features, cache_key = helpers["features"], helpers["key"]
+    full_reserve_cost = helpers["reserve_cost"]
     key = cache_key((holdings, other_holdings, market, reserved, nobles))
     if key in search.leaf_profiles:
         return search.leaf_profiles[key]
@@ -42,6 +43,8 @@ def prepared_value(search, holdings, other_holdings, market, reserved, nobles):
     gold_value = params.gold_value
     reserve_count = len(reserved)
     reserve_cap, reserve_base, reserve_eta = params.reserve_penalty_cap, params.reserve_penalty_base, params.reserve_penalty_eta
+    full_penalty = params.reserve_full_penalty
+    reserved_costs = tuple(row[3][0] for row in rows[-3:]) if reserve_count == 3 and full_penalty else ()
     win_bonus, win_surplus = params.winning_threat_bonus, params.winning_threat_surplus
     near_min, near_base, near_value = params.near_win_min_points, params.near_win_base_points, params.near_win_point_value
     token_values = getattr(search, "leaf_token_values", None)
@@ -98,6 +101,8 @@ def prepared_value(search, holdings, other_holdings, market, reserved, nobles):
             value += sum(min(token_cap, n) * token_value + max(0, n - token_cap) * excess_value for n in tokens[:5])
         value += tokens[5] * gold_value
         value -= sum(min(reserve_cap, reserve_base + eta * reserve_eta) for eta in etas[-reserve_count:]) if reserve_count else 0
+        if reserve_count == 3 and full_penalty:
+            value -= full_reserve_cost(reserved_costs, tokens, min(etas[-3:]), full_penalty)
         if best_future >= 15:
             value += win_bonus + win_surplus * (best_future - 15)
         elif best_future >= near_min:

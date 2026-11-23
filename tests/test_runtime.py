@@ -550,7 +550,7 @@ class RuntimePackagingTests(unittest.TestCase):
                 "__init__.py", "core.py", "params.py", "keys.py", "runtime.py", "micro.py", "parallel.py", "browser.py", "cooperative.py", "leaf.py")}.issubset(manifest["files"]))
             self.assertTrue(all("python/gemulator/" + name not in manifest["files"] for name in (
                 "ai.py", "ai_params.py", "parallel_search.py", "parallel_browser.py", "parallel_native.py",
-                "browser_api.py", "compat.py", "bounded_cache.py", "micro_stdlib.py", "records.py")))
+                "browser_api.py", "compat.py", "bounded_cache.py", "micro_stdlib.py", "records.py", "ai/reservations.py")))
             configuration = json.loads((site / "pyscript.json").read_text())
             self.assertEqual(configuration["files"]["./python/gemulator/compat/__init__.py"],
                              "./gemulator/compat/__init__.py")

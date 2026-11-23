@@ -40,6 +40,21 @@ _CARD_INDEX = {card_id: index for index, card_id in enumerate(CARDS)}
 _MAX_COST = max(max(card["cost"].values()) for card in CARDS.values())
 
 
+def full_reserve_cost(costs, tokens, nearest, weight):
+    """Exempt immediately payable cards only when at most one held gold is needed.
+
+    Costs are already reduced by permanent bonuses. A payable card requiring
+    more gold retains half the maximum pressure instead of being exempt.
+    Ordinary non-immediate ETA estimates keep their existing pressure curve.
+    """
+    if nearest == 1:
+        allowance = min(1, tokens[5])
+        if not any(sum(max(0, required - held) for required, held in zip(cost, tokens)) <= allowance
+                   for cost in costs):
+            nearest = 2
+    return weight * (1 - 1 / nearest)
+
+
 def level_settings(level, params=None):
     if not isinstance(level, str) or level not in LEVELS:
         raise ValueError("未知的 AI 思考级别。")
@@ -324,6 +339,10 @@ def _player_value_cached(holdings, other_holdings, market, reserved, nobles, tok
     value += sum(min(params.token_soft_cap, n) * params.token_value + max(0, n - params.token_soft_cap) * params.excess_token_value for n in tokens[:5])
     value += tokens[5] * params.gold_value
     value -= sum(min(params.reserve_penalty_cap, params.reserve_penalty_base + eta_for(owned, tokens, c, bank, params) * params.reserve_penalty_eta) for c in reserved)
+    if len(reserved) == 3 and params.reserve_full_penalty:
+        nearest = min(eta_for(owned, tokens, c, bank, params) for c in reserved)
+        costs = _discount_table(owned)
+        value -= full_reserve_cost((costs[_CARD_INDEX[c]][0] for c in reserved), tokens, nearest, params.reserve_full_penalty)
     if best_future_score >= 15:
         value += params.winning_threat_bonus + params.winning_threat_surplus * (best_future_score - 15)
     elif best_future_score >= params.near_win_min_points:
@@ -358,6 +377,8 @@ def _player_value_fast_cached(holdings, other_holdings, market, reserved, nobles
     value += sum(min(params.token_soft_cap, n) * params.token_value + max(0, n - params.token_soft_cap) * params.excess_token_value for n in tokens[:5])
     value += tokens[5] * params.gold_value
     value -= sum(min(params.reserve_penalty_cap, params.reserve_penalty_base + eta * params.reserve_penalty_eta) for eta in etas[-len(reserved):]) if reserved else 0
+    if len(reserved) == 3 and params.reserve_full_penalty:
+        value -= full_reserve_cost((costs[_CARD_INDEX[c]][0] for c in reserved), tokens, min(etas[-3:]), params.reserve_full_penalty)
     if best_future_score >= 15:
         value += params.winning_threat_bonus + params.winning_threat_surplus * (best_future_score - 15)
     elif best_future_score >= params.near_win_min_points:
@@ -523,7 +544,7 @@ class Search:
                              "costs": _discount_table, "eta": _eta_estimate,
                              "features": _strategic_features, "key": cache_key,
                              "eligible": _eligible_noble_count, "stats": _player_stats,
-                             "payment": default_payment}
+                             "payment": default_payment, "reserve_cost": full_reserve_cost}
         self.lazy_children = 0
         self.merged_exchanges = 0
         self.deduplicated_moves = 0
