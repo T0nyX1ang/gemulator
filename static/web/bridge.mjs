@@ -184,10 +184,12 @@ async function request(url, options = {}) {
         return rpc(table, { op: "complete-analysis", id: job.id, result });
       } catch (error) {
         const position = Object.fromEntries(
-          Object.entries(query).map(([key, values]) => [
-            key,
-            key === "step" || key === "viewer" ? Number(values[0]) : values[0],
-          ]),
+          Object.entries(query)
+            .filter(([key]) => key !== "mode")
+            .map(([key, values]) => [
+              key,
+              key === "step" || key === "viewer" ? Number(values[0]) : values[0],
+            ]),
         );
         await rpc(table, {
           op: "request",

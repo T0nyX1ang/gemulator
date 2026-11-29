@@ -782,15 +782,27 @@ function usesPublicAnalysis(analysis) {
 }
 
 function renderActualOperation() {
+  renderWinRate();
   const box = $("#replay-actual");
   const entry = replay && liveState.log[replay.step + 1];
-  box.hidden = !replay || !entry || !showReplayScores || replay.loading;
+  box.hidden = !replay || (!entry && !replay.analysis?.win_rate && state.phase !== "finished") || !showReplayScores || replay.loading;
   const score = $("#replay-actual-score");
   score.hidden = true;
   score.textContent = "";
   $("#replay-actual-note").textContent = "";
   $("#replay-decision-context").textContent = "";
   if (box.hidden) return;
+  if (!entry) {
+    $("#replay-actual-title").textContent = state.phase === "finished" ? "终局结果" : "当前局面";
+    $("#replay-actual-description").textContent = "";
+    $("#replay-actual-label").textContent = state.phase === "finished" ? "" : "复盘重算评分";
+    const value = replay.analysis?.recommendation?.score;
+    if (state.phase !== "finished" && Number.isFinite(value)) {
+      score.textContent = formatAIScore(value);
+      score.hidden = false;
+    }
+    return;
+  }
   $("#replay-actual-title").textContent = `实际下一步 · 操作 ${entry.step}`;
   $("#replay-actual-description").textContent =
     `${liveState.players[entry.player_id].name} · ${entry.message}`;
@@ -915,18 +927,6 @@ function renderReplayAnalysis() {
   $("#replay-score-best").textContent = analysis.recommendation
     ? `AI 建议：${analysis.recommendation.explanation} 评分 ${formatAIScore(analysis.recommendation.score)}`
     : "当前没有可按公开信息比较的具体行动。";
-  $("#replay-blind-scores").textContent = Object.entries(analysis.decks)
-    .map(
-      ([level, item]) =>
-        `${level} 级盲抽${item.available ? "期望" : "潜力"}：${item.score === null ? "牌堆已空" : formatAIScore(item.score)}${returnedTokensText(item.action) ? `（建议归还 ${returnedTokensText(item.action)}）` : ""}`,
-    )
-    .join("；");
-  $("#replay-hidden-scores").textContent = analysis.hidden_reserved
-    .map(
-      (item) =>
-        `${state.players[item.player_id].name}的 ${item.level} 级盲抽预留（${item.count} 张）：期望潜力 ${formatAIScore(item.score)}`,
-    )
-    .join("；");
 }
 
 function invalidateReplayAnalysis() {
@@ -1012,8 +1012,35 @@ function scheduleReplayAnalysis() {
       if (error.status === 409) await refresh();
     } finally {
       if (replayAnalysisJob === job) replayAnalysisJob = null;
+      renderWinRate();
     }
   }, 250);
+}
+
+function renderWinRate() {
+  const box = $("#win-rate-result");
+  box.hidden = true;
+  box.textContent = "";
+  if (!replay || !showReplayScores || replay.loading || replay.playing) return;
+  let rate = replay.analysis?.win_rate;
+  if (state.phase === "finished") {
+    rate = {
+      method: "terminal",
+      probabilities: [...[0, 1].map((p) =>
+        state.winners.length === 1 && state.winners[0] === p ? 1 : 0,
+      ), state.winners.length === 2 ? 1 : 0],
+    };
+  } else if (replay.analysisStatus !== "ready") {
+    return;
+  }
+  if (!rate) return;
+  const percent = (value) => {
+    if (rate.method !== "terminal" && value > 0.9995) return ">99.9%";
+    if (rate.method !== "terminal" && value < 0.0005) return "<0.1%";
+    return `${(value * 100).toFixed(1)}%`;
+  };
+  box.textContent = `${state.players[0].name}胜率 ${percent(rate.probabilities[0])} · ${state.players[1].name}胜率 ${percent(rate.probabilities[1])} · 平局概率 ${percent(rate.probabilities[2])}`;
+  box.hidden = false;
 }
 
 function pauseReplay() {

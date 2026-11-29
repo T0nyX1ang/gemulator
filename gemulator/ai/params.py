@@ -14,6 +14,8 @@ from ..compat import (
 )
 from ..compat import merge_maps as _merge_maps
 
+WIN_RATE_FIELDS = ("win_rate_advantage_weight", "win_rate_score_bias", "win_rate_draw_margin")
+
 
 def _finite_number(value):
     if type(value) not in (int, float):
@@ -81,8 +83,8 @@ def _known_fields(value, allowed, prefix="params"):
 @dataclass(frozen=True)
 class AIParams:
     # Search strength. None means no time / branch limit, as in the base AI.
-    __annotations__ = {'levels': AILevels, 'sampling_seed': object, 'max_nodes': object, 'score_weight_base': float, 'score_weight_growth': float, 'score_weight_growth_cap': float, 'phase_scale_floor': float, 'phase_score_scale': float, 'discount_value': float, 'discount_decay': float, 'discount_count_cap': int, 'opponent_value_weight': float, 'color_base_value': float, 'color_demand_weight': float, 'color_noble_weight': float, 'color_redundancy_start': int, 'color_redundancy_decay': float, 'demand_cost_cap': int, 'demand_point_weight': float, 'noble_ahead_multiplier': float, 'noble_behind_multiplier': float, 'noble_progress_value': float, 'noble_progress_power': float, 'noble_distance_value': float, 'noble_distance_offset': float, 'noble_rank_weights': tuple, 'noble_purchase_progress': float, 'collection_rate_cap': float, 'eta_shortage_penalty': float, 'eta_capacity_penalty': float, 'target_eta_power': float, 'target_rank_weights': tuple, 'token_soft_cap': int, 'token_value': float, 'excess_token_value': float, 'gold_value': float, 'reserve_penalty_cap': float, 'reserve_penalty_base': float, 'reserve_penalty_eta': float, 'reserve_full_penalty': float, 'winning_threat_bonus': float, 'winning_threat_surplus': float, 'near_win_min_points': int, 'near_win_base_points': int, 'near_win_point_value': float, 'tactical_min_points': int, 'terminal_value': float, 'terminal_threshold': float, 'terminal_point_value': float, 'world_value_scale': float, 'no_progress_penalty': float, 'repetition_penalty': float, 'path_cycle_penalty': float, 'recent_history_window': int, 'recent_position_limit': int, 'tie_action_order': tuple, 'ordering_token_offset': float, 'ordering_winning_buy': int, 'ordering_block_reserve': int, 'ordering_buy': int, 'ordering_take': int, 'ordering_reserve': int, 'ordering_other': int, 'killer_move_count': int, 'payment_color_candidates': int, 'defense_min_beam': int, 'defense_min_width': int, 'defense_max_eta': float, 'defense_wide_width': int, 'defense_wide_slots': int, 'defense_narrow_slots': int, '_hash': int, '_fingerprint': str}
-    _record_fields = ('levels', 'sampling_seed', 'max_nodes', 'score_weight_base', 'score_weight_growth', 'score_weight_growth_cap', 'phase_scale_floor', 'phase_score_scale', 'discount_value', 'discount_decay', 'discount_count_cap', 'opponent_value_weight', 'color_base_value', 'color_demand_weight', 'color_noble_weight', 'color_redundancy_start', 'color_redundancy_decay', 'demand_cost_cap', 'demand_point_weight', 'noble_ahead_multiplier', 'noble_behind_multiplier', 'noble_progress_value', 'noble_progress_power', 'noble_distance_value', 'noble_distance_offset', 'noble_rank_weights', 'noble_purchase_progress', 'collection_rate_cap', 'eta_shortage_penalty', 'eta_capacity_penalty', 'target_eta_power', 'target_rank_weights', 'token_soft_cap', 'token_value', 'excess_token_value', 'gold_value', 'reserve_penalty_cap', 'reserve_penalty_base', 'reserve_penalty_eta', 'reserve_full_penalty', 'winning_threat_bonus', 'winning_threat_surplus', 'near_win_min_points', 'near_win_base_points', 'near_win_point_value', 'tactical_min_points', 'terminal_value', 'terminal_threshold', 'terminal_point_value', 'world_value_scale', 'no_progress_penalty', 'repetition_penalty', 'path_cycle_penalty', 'recent_history_window', 'recent_position_limit', 'tie_action_order', 'ordering_token_offset', 'ordering_winning_buy', 'ordering_block_reserve', 'ordering_buy', 'ordering_take', 'ordering_reserve', 'ordering_other', 'killer_move_count', 'payment_color_candidates', 'defense_min_beam', 'defense_min_width', 'defense_max_eta', 'defense_wide_width', 'defense_wide_slots', 'defense_narrow_slots', '_hash', '_fingerprint')
+    __annotations__ = {'levels': AILevels, 'sampling_seed': object, 'max_nodes': object, 'score_weight_base': float, 'score_weight_growth': float, 'score_weight_growth_cap': float, 'phase_scale_floor': float, 'phase_score_scale': float, 'discount_value': float, 'discount_decay': float, 'discount_count_cap': int, 'opponent_value_weight': float, 'color_base_value': float, 'color_demand_weight': float, 'color_noble_weight': float, 'color_redundancy_start': int, 'color_redundancy_decay': float, 'demand_cost_cap': int, 'demand_point_weight': float, 'noble_ahead_multiplier': float, 'noble_behind_multiplier': float, 'noble_progress_value': float, 'noble_progress_power': float, 'noble_distance_value': float, 'noble_distance_offset': float, 'noble_rank_weights': tuple, 'noble_purchase_progress': float, 'collection_rate_cap': float, 'eta_shortage_penalty': float, 'eta_capacity_penalty': float, 'target_eta_power': float, 'target_rank_weights': tuple, 'token_soft_cap': int, 'token_value': float, 'excess_token_value': float, 'gold_value': float, 'reserve_penalty_cap': float, 'reserve_penalty_base': float, 'reserve_penalty_eta': float, 'reserve_full_penalty': float, 'winning_threat_bonus': float, 'winning_threat_surplus': float, 'near_win_min_points': int, 'near_win_base_points': int, 'near_win_point_value': float, 'tactical_min_points': int, 'terminal_value': float, 'terminal_threshold': float, 'terminal_point_value': float, 'world_value_scale': float, 'win_rate_advantage_weight': float, 'win_rate_score_bias': float, 'win_rate_draw_margin': float, 'no_progress_penalty': float, 'repetition_penalty': float, 'path_cycle_penalty': float, 'recent_history_window': int, 'recent_position_limit': int, 'tie_action_order': tuple, 'ordering_token_offset': float, 'ordering_winning_buy': int, 'ordering_block_reserve': int, 'ordering_buy': int, 'ordering_take': int, 'ordering_reserve': int, 'ordering_other': int, 'killer_move_count': int, 'payment_color_candidates': int, 'defense_min_beam': int, 'defense_min_width': int, 'defense_max_eta': float, 'defense_wide_width': int, 'defense_wide_slots': int, 'defense_narrow_slots': int, '_hash': int, '_fingerprint': str}
+    _record_fields = ('levels', 'sampling_seed', 'max_nodes', 'score_weight_base', 'score_weight_growth', 'score_weight_growth_cap', 'phase_scale_floor', 'phase_score_scale', 'discount_value', 'discount_decay', 'discount_count_cap', 'opponent_value_weight', 'color_base_value', 'color_demand_weight', 'color_noble_weight', 'color_redundancy_start', 'color_redundancy_decay', 'demand_cost_cap', 'demand_point_weight', 'noble_ahead_multiplier', 'noble_behind_multiplier', 'noble_progress_value', 'noble_progress_power', 'noble_distance_value', 'noble_distance_offset', 'noble_rank_weights', 'noble_purchase_progress', 'collection_rate_cap', 'eta_shortage_penalty', 'eta_capacity_penalty', 'target_eta_power', 'target_rank_weights', 'token_soft_cap', 'token_value', 'excess_token_value', 'gold_value', 'reserve_penalty_cap', 'reserve_penalty_base', 'reserve_penalty_eta', 'reserve_full_penalty', 'winning_threat_bonus', 'winning_threat_surplus', 'near_win_min_points', 'near_win_base_points', 'near_win_point_value', 'tactical_min_points', 'terminal_value', 'terminal_threshold', 'terminal_point_value', 'world_value_scale', 'win_rate_advantage_weight', 'win_rate_score_bias', 'win_rate_draw_margin', 'no_progress_penalty', 'repetition_penalty', 'path_cycle_penalty', 'recent_history_window', 'recent_position_limit', 'tie_action_order', 'ordering_token_offset', 'ordering_winning_buy', 'ordering_block_reserve', 'ordering_buy', 'ordering_take', 'ordering_reserve', 'ordering_other', 'killer_move_count', 'payment_color_candidates', 'defense_min_beam', 'defense_min_width', 'defense_max_eta', 'defense_wide_width', 'defense_wide_slots', 'defense_narrow_slots', '_hash', '_fingerprint')
     levels = AILevels()
     sampling_seed = None
     max_nodes = None
@@ -149,6 +151,11 @@ class AIParams:
     terminal_point_value = 30.0
     world_value_scale = 60.0
 
+    # Replay-only ordinal logistic calibration, independent of move selection.
+    win_rate_advantage_weight = 5.0
+    win_rate_score_bias = 0.0
+    win_rate_draw_margin = 0.01
+
     # Complete-action, public repetition and search-path cycle penalties.
     no_progress_penalty = 6.0
     repetition_penalty = 4.0
@@ -192,7 +199,9 @@ class AIParams:
         for item in fields(self):
             value = getattr(self, item.name, None)
             if item.type is float:
-                if not _finite_number(value) or value < 0:
+                if item.name == "win_rate_score_bias" and not _finite_number(value):
+                    raise ValueError(f"{item.name} 必须是有限数。")
+                if not _finite_number(value) or (value < 0 and item.name != "win_rate_score_bias"):
                     raise ValueError(f"{item.name} 必须是非负有限数。")
                 set_attribute(self, item.name, float(value))
             elif item.type is int and not item.name.startswith("_"):
@@ -211,7 +220,7 @@ class AIParams:
                 or set(self.tie_action_order) != set(actions)):
             raise ValueError("tie_action_order 必须恰好包含全部六种行动，按优先顺序排列。")
         set_attribute(self, "tie_action_order", tuple(self.tie_action_order))
-        for name in ("phase_score_scale", "noble_distance_offset", "world_value_scale", "ordering_token_offset",
+        for name in ("phase_score_scale", "noble_distance_offset", "world_value_scale", "win_rate_advantage_weight", "ordering_token_offset",
                      "recent_history_window", "recent_position_limit", "killer_move_count", "payment_color_candidates",
                      "defense_min_beam", "defense_min_width", "defense_wide_width", "defense_wide_slots", "defense_narrow_slots"):
             if getattr(self, name) <= 0:

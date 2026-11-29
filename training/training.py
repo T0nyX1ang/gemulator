@@ -16,7 +16,7 @@ import secrets
 import shutil
 import sys
 
-from gemulator.ai.params import DEFAULT_AI_PARAMS, _finite_number, normalize_params, player_params
+from gemulator.ai.params import DEFAULT_AI_PARAMS, WIN_RATE_FIELDS, _finite_number, normalize_params, player_params
 from .training_common import identity, read_json, write_json
 from .training_matches import MatchBatch, TrainingStopped, game_spec
 
@@ -111,7 +111,8 @@ class Gene:
         value = get_gene(DEFAULT_AI_PARAMS.to_dict(), self.path)
         if type(value) not in (int, float):
             raise ValueError("Only numeric strategy coefficients can evolve")
-        if any(not _finite_number(n) for n in (self.minimum, self.maximum)) or not 0 <= self.minimum < self.maximum:
+        if (any(not _finite_number(n) for n in (self.minimum, self.maximum)) or self.minimum >= self.maximum
+                or (self.minimum < 0 and root != "win_rate_score_bias")):
             raise ValueError("Gene bounds must be nonnegative finite numbers in increasing order")
         if type(value) is int:
             if any(int(n) != n for n in (self.minimum, self.maximum)):
@@ -288,6 +289,9 @@ def initialize(run, config=None, initial=None, space=None):
     if random_seed:
         config = replace(config, seed=secrets.randbits(256))
     space = DEFAULT_SPACE if space is None else tuple(space)
+    # Calibration coefficients cannot affect game wins. Fit them against
+    # outcome labels, rather than wasting strategy mutations on neutral genes.
+    space = tuple(gene for gene in space if gene.path not in WIN_RATE_FIELDS)
     if not space or len({gene.path for gene in space}) != len(space):
         raise ValueError("A nonempty search space with unique parameter paths is required")
     first = model(initial, {"kind": "shared_initial" if not isinstance(initial, (list, tuple)) else "seat_initial"})

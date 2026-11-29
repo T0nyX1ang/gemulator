@@ -3179,6 +3179,10 @@ h1 {
   color: var(--text-secondary, #8c947b);
 }
 
+#replay-actual-note:not(:empty) + #replay-decision-context:not(:empty)::before {
+  content: "；";
+}
+
 .replay-actual {
   margin-top: 12px;
   padding: 4px 13px 12px;
@@ -3204,10 +3208,6 @@ h1 {
     600 20px Georgia,
     serif;
   color: var(--text-strong, #365c45);
-}
-
-#replay-hidden-scores:empty {
-  display: none;
 }
 
 .replay-take-value {
@@ -4354,4 +4354,12 @@ h1 {
   .board .take-action > #pass-button {
     grid-row: 5;
   }
+}
+#win-rate-result {
+  color: var(--text-secondary, #58664e);
+}
+
+#replay-actual-score:not([hidden]) + #win-rate-result:not([hidden])::before {
+  content: "·";
+  margin-right: 10px;
 }

@@ -227,11 +227,11 @@
             <label class="replay-level-control"
               >复盘思考强度<select id="replay-ai-level">
                 <option value="extreme" selected>
-                  极限思考 · 4 层全量 · 不限时
+                  极限思考 · 4 层
                 </option>
-                <option value="strong">深度思考 · 3 层全量 · 不限时</option>
-                <option value="standard">标准思考 · 2 层全量 · 不限时</option>
-                <option value="fast">快速思考 · 1 层全量 · 不限时</option>
+                <option value="strong">深度思考 · 3 层</option>
+                <option value="standard">标准思考 · 2 层</option>
+                <option value="fast">快速思考 · 1 层</option>
               </select></label
             >
             <button id="replay-scores-retry" class="button outline" hidden>
@@ -251,17 +251,18 @@
             <p class="replay-actual-evaluation">
               <span id="replay-actual-label"></span
               ><strong id="replay-actual-score" hidden></strong>
+              <span id="win-rate-result" hidden></span>
             </p>
-            <p id="replay-actual-note" class="replay-score-note"></p>
-            <p id="replay-decision-context" class="replay-score-note"></p>
+            <p class="replay-score-note">
+              <span id="replay-actual-note"></span
+              ><span id="replay-decision-context"></span>
+            </p>
           </div>
           <div id="replay-score-result" hidden>
             <p id="replay-score-best"></p>
-            <p id="replay-blind-scores"></p>
-            <p id="replay-hidden-scores"></p>
           </div>
           <p class="replay-score-note">
-            评分越高越好，不等同于卡牌声望或胜率。盲抽显示期望分；无法直接操作的卡牌标注目标潜力。实际下一步与
+            评分越高越好，不等同于卡牌声望或胜率。无法直接操作的卡牌标注目标潜力。实际下一步与
             AI 建议均在当前局面重新评分，判断操作 N 时请查看操作 N−1
             后的局面。复盘比较全部可识别行动，与实战的候选范围、完成深度或已知手牌可能不同。
           </p>

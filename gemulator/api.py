@@ -1,7 +1,7 @@
 """Shared game API for HTTP and browser workers, without transport dependencies."""
 
 from .ai import ANALYSIS_LEVEL, LEVELS, Decision
-from .ai.params import DEFAULT_AI_PARAMS, player_params
+from .ai.params import DEFAULT_AI_PARAMS, WIN_RATE_FIELDS, player_params
 from .catalog import CARDS, NOBLES, TOKEN_COLORS
 from .compat import deepcopy, uuid4
 from .engine import RuleError, apply_action
@@ -152,7 +152,7 @@ def _viewer(query):
 def validate_position(query, analysis=False):
     allowed = {"step", "viewer", "game_id", "session_id"}
     if analysis:
-        allowed.update(("level", "request_id"))
+        allowed.update(("level", "request_id", "mode"))
     if set(query) - allowed:
         raise RequestError("请求包含未知参数。")
     step = _single(query, "step", "0")
@@ -170,6 +170,9 @@ def validate_position(query, analysis=False):
         if not isinstance(level, str) or level not in LEVELS:
             raise RequestError("level 必须为 fast、standard、strong 或 extreme。")
         arguments["level"] = level
+        mode = _single(query, "mode", "actions")
+        if mode != "actions":
+            raise RequestError("mode 仅支持 actions。")
         if "request_id" in query:
             value = _single(query, "request_id")
             if not isinstance(value, str) or not 1 <= len(value) <= 100:
@@ -339,7 +342,7 @@ class Application:
             return result
 
     @staticmethod
-    def _restore_incremental(value):
+    def _restore_incremental(value, calibration_defaults=None):
         initial = deepcopy(value["initial"])
         if not isinstance(initial, dict) or not isinstance(value["actions"], list):
             raise ValueError("Invalid incremental game record")
@@ -349,7 +352,15 @@ class Application:
         settings = validate_new_game({"revision": 1, "names": [p["name"] for p in initial["players"]],
                                       "controllers": value["controllers"], "ai_levels": value["ai_levels"],
                                       "ai_params": value["ai_params"]})
-        prepared = GameStore(ai_params=settings["ai_params"])
+        policies = settings["ai_params"]
+        if calibration_defaults is not None:
+            # Older records have strategy weights but no probability mapping.
+            # Fill only missing display coefficients from the configured seats.
+            raw = policies if isinstance(policies, list) else [policies, policies]
+            policies = [dict(policy, **{name: getattr(calibration_defaults[seat], name)
+                                       for name in WIN_RATE_FIELDS if name not in policy})
+                        for seat, policy in enumerate(raw)]
+        prepared = GameStore(ai_params=policies)
         initial["log"] = [{"turn": 1, "player_id": None,
                            "message": f"对局开始，{initial['players'][0]['name']}先手。"}]
         prepared._game = initial
@@ -414,7 +425,7 @@ class Application:
         try:
             if not isinstance(value, dict) or type(value.get("schema")) is not int or value["schema"] != 2:
                 raise ValueError("Unknown saved game format")
-            prepared = self._restore_incremental(value)
+            prepared = self._restore_incremental(value, self.store._default_ai_params)
             prepared.read()
         except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
             raise RequestError("游玩记录无效：文件格式不受支持、内容不完整，或历史操作与局面不一致。") from None

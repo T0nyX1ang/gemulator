@@ -1,6 +1,6 @@
 """Adversarial search over sampled public-information game states.
 
-No network, training weights, or third-party packages. The entry point receives
+No network, runtime training, or third-party packages. The entry point receives
 only a player's public snapshot, never the real deck order or hidden hand.
 """
 
@@ -1595,6 +1595,35 @@ def _analysis_belief(view):
     return belief
 
 
+def score_win_rate(score, actor, params=None, *, winners=None):
+    """Map the existing AI score into coherent win/draw/loss probabilities.
+
+    The score's existing bounded world signal is reused as the only feature.
+    Calibration never selects moves or performs additional world sampling.
+    """
+    policy = normalize_params(params)
+    if winners is not None:
+        return {"method": "terminal", "probabilities": [float(winners == [0]), float(winners == [1]), float(len(winners) == 2)],
+                "actor": actor, "score": None}
+    signal = math.tanh(score / policy.world_value_scale)
+    advantage = policy.win_rate_advantage_weight * signal + policy.win_rate_score_bias
+    margin = policy.win_rate_draw_margin
+
+    def logistic(value):
+        if value >= 0:
+            return 1 / (1 + math.exp(-value))
+        exponential = math.exp(value)
+        return exponential / (1 + exponential)
+
+    win, loss = logistic(advantage - margin), logistic(-advantage - margin)
+    probabilities = [0.0, 0.0, max(0.0, 1 - win - loss)]
+    probabilities[actor], probabilities[1 - actor] = win, loss
+    return {"method": "score_conversion", "probabilities": probabilities,
+            "actor": actor,
+            "score": score, "signal": signal, "params_id": policy.fingerprint,
+            "calibration_depth": 2}
+
+
 def analyze_position(view, level=ANALYSIS_LEVEL, *, time_limit=None, max_nodes=None, seed=None, cancelled=None, recent_positions=None, actual_operation=None, params=None):
     """Rate visible targets and blind-draw expectations at the requested level.
 
@@ -1616,6 +1645,7 @@ def analyze_position(view, level=ANALYSIS_LEVEL, *, time_limit=None, max_nodes=N
               "take_options": [], "actual_operation": None,
               "recommendation": None, "stats": {"params_id": policy.fingerprint, "depth": 0, "nodes": 0, "samples": 0, "elapsed_ms": 0}}
     if view["phase"] == "finished":
+        result["win_rate"] = score_win_rate(None, actor, policy, winners=view["winners"])
         return result
     belief = _analysis_belief(view)
     root_cards = {card["id"] for level in ("1", "2", "3") for card in belief["market"][level]}
@@ -1653,6 +1683,7 @@ def analyze_position(view, level=ANALYSIS_LEVEL, *, time_limit=None, max_nodes=N
         if decision.action.get("followups"):
             result["recommendation"]["followups"] = decision.action["followups"]
         result["stats"] = decision.stats
+        result["win_rate"] = score_win_rate(decision.stats["value"], actor, policy)
     except RuleError:
         # The actor may only be able to buy a private reserved card. Do not
         # invent an identifiable action for the observer's sampled hand.
@@ -1662,6 +1693,32 @@ def analyze_position(view, level=ANALYSIS_LEVEL, *, time_limit=None, max_nodes=N
         records = []
         result["status"] = "limited"
         result["stats"]["samples"] = len(worlds)
+        # The actor knows its own blind cards even when the observer does not.
+        # Search each belief's legal choices, but publish only their aggregate
+        # position value, never a sampled card identity or invented action.
+        search = Search(actor, settings, settings["seconds"] if time_limit is None else max(0.01, time_limit),
+                        policy.max_nodes if max_nodes is None else max_nodes, cancelled, recent_positions, params=policy)
+        roots, values = [], []
+        for world in worlds:
+            if cancelled is not None and cancelled():
+                raise SearchStopped()
+            children = [search.transition(world, move) for move in search.candidates(world)]
+            roots.append(children)
+            values.append(max(search.score_after(world, child, tactical=True) for child in children))
+        depth = 1
+        if settings["depth"] > 1:
+            try:
+                deeper = [max(search.root_value([world], [child], settings["depth"]) for child in children)
+                          for world, children in zip(worlds, roots)]
+            except SearchStopped:
+                if cancelled is not None and cancelled():
+                    raise
+            else:
+                values, depth = deeper, settings["depth"]
+        value = round(_combine_world_values(values, policy), 2)
+        result["stats"].update(counters(search), depth=depth, value=value, full_width=search.full_width)
+        result["win_rate"] = score_win_rate(value, actor, policy)
+        result["win_rate"]["evaluation_source"] = "hidden_action_expectation"
     actions = [_merge_maps({'action': {key: value for (key, value) in move.items() if key != 'followups'}}, {'followups': deepcopy(move['followups'])} if move.get('followups') else {}, {'score': round(value, 2), 'depth': result['stats']['depth']})
                for value, move, _ in records]
     result["actions"] = actions

@@ -210,7 +210,7 @@ class GameStore:
                 # Remember cancellation even if it overtakes the GET request.
                 self._analysis_cancelled[request_id] = True
                 if len(self._analysis_cancelled) > 128:
-                    self._analysis_cancelled.popitem(last=False)
+                    del self._analysis_cancelled[next(iter(self._analysis_cancelled))]
                 if matches:
                     job["requests"].discard(request_id)
                     matches = not job["requests"]
@@ -234,7 +234,7 @@ class GameStore:
                 self._analysis_job = None
                 previous["event"].set()
             if key in self._analysis_cache:
-                self._analysis_cache.move_to_end(key)
+                self._analysis_cache[key] = self._analysis_cache.pop(key)
                 return None, False, dict(deepcopy(self._analysis_cache[key]), cached=True)
             job = self._analysis_job
             follower = job is not None and job["key"] == key
@@ -259,7 +259,7 @@ class GameStore:
             job["result"] = result
             self._analysis_cache[job["key"]] = result
             if len(self._analysis_cache) > 128:
-                self._analysis_cache.popitem(last=False)
+                del self._analysis_cache[next(iter(self._analysis_cache))]
             self._analysis_job = None
             job["event"].set()
             return deepcopy(result)

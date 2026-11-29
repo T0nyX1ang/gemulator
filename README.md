@@ -30,6 +30,8 @@ uv run python main.py --host 0.0.0.0 --port 8000 --ai-params config/ai_params_be
 
 AI 自战可单步推进或开始自动对局，自动推进需要保持网页打开。对局结束后可点击记事序号跳转复盘，并调整复盘思考强度查看卡牌、拿取组合及实际操作的评分。
 
+复盘开启“显示 AI 评分”后，每次跳步完成评分时自动显示“双方胜率估计”。它使用当前行动方的策略参数，将同一次搜索的推荐操作评分换算为双方获胜和平局概率，无需额外模拟对局，也不读取录像的未来结果。终局直接显示真实结果，其他百分比是模型估计。
+
 顶栏点击 ☀️／🌙 切换浅色和深色；默认跟随系统，并在当前浏览器记住手动选择。
 
 顶栏的“导出记录”可下载增量 JSON，静态版和 EXE 可互相导入：开局状态与牌序仅保存一次，后续只存 action，记事在导入时由规则重建，并保留 AI 的实战评分和耗时摘要。参数 ID、默认思考配置和重复候选数在读取时补全。仅支持新版 `schema: 2`。当前对局未结束时需确认覆盖，成功后暂停 AI 并立即从开局进入复盘；取消或文件无效时保留原局。记录含盲抽信息，文件大小上限为 16 MiB。
@@ -50,6 +52,7 @@ AI 自战可单步推进或开始自动对局，自动推进需要保持网页�
 | `build_static.py`、`serve_static.py` | 生成静态包、本地预览静态网页 |
 | `gemulator.spec` | Windows 单文件 EXE 打包配置 |
 | `scripts/`、`tests/` | 辅助脚本和自动化检查 |
+| `scripts/calibrate_win_rate.py` | 离线生成两层自对弈数据、拟合并验证胜率换算系数，无第三方依赖 |
 | `training/` | 独立的离线训练、对战评估与参数灵敏度工具 |
 
 ## 打包方法
@@ -111,7 +114,6 @@ EXE 支持与源码相同的启动参数，例如 `./dist/Gemulator.exe --no-bro
 | 文件 | 内容 |
 | --- | --- |
 | `config/ai_params_best.json` | 当前保存的最佳先后手参数，源码、静态构建及默认 spec 使用 |
-| `config/ai_params_reserve_pressure.json` | 满预留成本专项配置，先手 4、后手 0.55，当前与 best 一致 |
 | `config/ai_params_runtime.json` | 保留的历史对照参数 |
 | `config/ai_params.json` | 完整内置默认参数模板 |
 
@@ -125,7 +127,7 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 
 ### 完整参数说明
 
-以下覆盖 `AIParams` 的全部 71 个顶层字段，以及每个思考档位的 5 个搜索字段。“代码默认值”与 `config/ai_params.json`、`GET /api/ai-params` 一致；“发布先手值”和“发布后手值”为当前 best 配置在重新构建 EXE、静态网页版时采用的两席参数。
+以下覆盖 `AIParams` 的全部 74 个顶层字段，以及每个思考档位的 5 个搜索字段。“代码默认值”与 `config/ai_params.json`、`GET /api/ai-params` 一致；“发布先手值”和“发布后手值”为当前 best 配置在重新构建 EXE、静态网页版时采用的两席参数。
 
 | 版本 | 参数加载入口 | 当前参数来源与打包位置 |
 | --- | --- | --- |
@@ -134,7 +136,7 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 
 发布参数的小数在表中最多显示六位，精确值以 [best 参数文件](config/ai_params_best.json) 为准。源码重启后加载更新的 best；已有 EXE、静态站点的内置参数需要重新构建才会更新。更换打包配置、运行时覆盖参数或导入其他对局记录后，以该局 `/api/state` 返回的 `ai_params[0]`（先手）和 `ai_params[1]`（后手）为准；静态版可通过 `await Gemulator.getState()` 读取同样信息。
 
-除另有说明外，数值须为非负有限数，允许小数；标为整数的字段不接受小数或布尔值。排名权重须为非空的非负有限数数组，按目标价值降序逐项加权，数组以外的目标不计入该项；未知字段会被拒绝。下列参数只调整 AI 策略，15 分触发最后一轮、10 枚持币上限等游戏规则不随之改变。
+除另有说明外，数值须为非负有限数，允许小数；标为整数的字段不接受小数或布尔值。排名权重须为非空的非负有限数数组，按目标价值降序逐项加权，数组以外的目标不计入该项；未知字段会被拒绝。参数不会改变 15 分触发最后一轮、10 枚持币上限等游戏规则；胜率换算字段只影响复盘显示。
 
 #### 搜索与采样
 
@@ -238,7 +240,17 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 | `terminal_value` | `100000.0` | `100000` | `100000` | 确定胜利取正、失败取负的终局基准值，必须大于 `terminal_threshold` |
 | `terminal_threshold` | `90000.0` | `90000` | `90000` | 将评分识别为确定胜负的界限，须大于零且小于 `terminal_value`；普通局面估值应保持在此界限以内 |
 | `terminal_point_value` | `30.0` | `30` | `30` | 终局时，自身与对手声望差对终局值的附加权重 |
-| `world_value_scale` | `60.0` | `37.938446` | `61.804999` | 多个隐藏局面用 `tanh` 压缩汇总的尺度，并用于根搜索窗口换算，必须大于零；该汇总评分不是胜率 |
+| `world_value_scale` | `60.0` | `37.938446` | `61.804999` | 多个隐藏局面用 `tanh` 压缩汇总的尺度，并用于根搜索窗口换算，必须大于零，胜率模型复用此尺度归一化 |
+
+#### 胜率换算
+
+以下三个字段仅将评分换算为概率，不参与落子选择。对当前行动方，先计算 `signal = tanh(推荐评分 / world_value_scale)`、`advantage = win_rate_advantage_weight × signal + win_rate_score_bias`，再计算 `获胜概率 = sigmoid(advantage − win_rate_draw_margin)`、`对手获胜概率 = sigmoid(−advantage − win_rate_draw_margin)`，剩余概率为平局。`sigmoid(x) = 1 / (1 + exp(−x))`。这里“先手值／后手值”按当前行动方所属席位选择，并非对双方分别计算两次。
+
+| 字段 | 代码默认值 | 发布先手值 | 发布后手值 | 含义与限制 |
+| --- | --- | --- | --- | --- |
+| `win_rate_advantage_weight` | `5.0` | `3.516110` | `3.459371` | 归一化评分对胜率的影响强度，须大于零；离线校准范围 `[0.05, 16]` |
+| `win_rate_score_bias` | `0.0` | `0.449082` | `-0.734692` | 修正本席评分的整体偏置，允许负有限数；离线校准范围 `[-8, 8]` |
+| `win_rate_draw_margin` | `0.01` | `0.013171` | `0.012622` | 平局区间宽度，非负有限数，零表示不预测平局；离线校准范围 `[0, 4]`。当前仅有 2 局平局，校准仍较粗略 |
 
 #### 无进展与重复局面
 
@@ -299,7 +311,7 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 | `GET /api/state` | 可选 `viewer=0/1`，获取当前可见局面 |
 | `GET /api/ai-params` | 无参数，获取完整内置默认 AI 配置 |
 | `GET /api/replay` | 可选 `step`（默认 0）、`viewer`、`game_id`、`session_id`，获取历史局面 |
-| `GET /api/replay-analysis` | 同复盘参数，另可传 `level`（默认 `extreme`）和 `request_id`，获取操作评分 |
+| `GET /api/replay-analysis` | 同复盘参数；返回操作评分及同步换算的胜率，`mode` 可省略或设为 `actions`；`level` 支持四个档位，默认 `extreme`；可传 `request_id` 用于取消 |
 | `POST /api/new-game` | `revision` 必填；可选 `names`、`controllers`、`ai_levels`、`ai_params`、`seed`、`session_id` |
 | `POST /api/actions` | `revision`、`player_id`、`action` 必填，其余按行动类型提供 |
 | `POST /api/ai-step` | `revision` 必填；可选 `session_id`、`automatic`（默认 `false`），执行当前 AI 完整回合 |
@@ -310,7 +322,9 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 
 `/api/state` 返回 `bank`、`market`、`players`、`nobles`、`legal_actions`、`phase`、`log`、`revision` 等字段，隐藏对手盲抽预留和牌堆顺序。卡牌包含 `id`、`level`、`bonus`、`points`、`cost`。省略 `viewer` 时，人机对局默认使用人类视角，其余使用当前行动玩家视角；复盘默认使用历史行动方。
 
-复盘评分中的 `actions` 是完整操作评分，`cards` 是卡牌评分，`decks` 是盲抽期望评分，`take_options` 是拿取组合评分，`actual_operation` 是实际下一步及评分。`request_id` 为 1–100 字符的可选请求标识，读取与取消时使用同一值。
+复盘评分中的 `actions` 是完整操作评分，`cards` 是卡牌评分，`decks` 是盲抽期望评分，`take_options` 是拿取组合评分，`actual_operation` 是实际下一步及评分。`win_rate.probabilities` 统一按 `[先手获胜概率, 后手获胜概率, 平局概率]` 返回，三者之和为 1；`method` 为 `score_conversion` 或终局的 `terminal`。
+
+`request_id` 为 1–100 字符的可选请求标识，读取与取消时使用同一值。
 
 ### 新对局参数
 
