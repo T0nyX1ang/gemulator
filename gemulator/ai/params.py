@@ -31,7 +31,7 @@ class SearchLevel:
     __annotations__ = {'seconds': object, 'worlds': int, 'beam': object, 'roots': object, 'depth': int}
     _record_fields = ('seconds', 'worlds', 'beam', 'roots', 'depth')
     seconds = None
-    worlds = 3
+    worlds = 12
     beam = None
     roots = None
     depth = 3
@@ -53,10 +53,10 @@ class SearchLevel:
 class AILevels:
     __annotations__ = {'fast': SearchLevel, 'standard': SearchLevel, 'strong': SearchLevel, 'extreme': SearchLevel}
     _record_fields = ('fast', 'standard', 'strong', 'extreme')
-    fast = SearchLevel(worlds=1, depth=1)
-    standard = SearchLevel(worlds=2, depth=2)
-    strong = SearchLevel(worlds=3, depth=3)
-    extreme = SearchLevel(worlds=3, depth=4)
+    fast = SearchLevel(depth=1)
+    standard = SearchLevel(depth=2)
+    strong = SearchLevel(depth=3)
+    extreme = SearchLevel(depth=4)
 
     def __post_init__(self):
         for item in fields(self):

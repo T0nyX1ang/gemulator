@@ -3,28 +3,28 @@
     "levels": {
       "fast": {
         "seconds": null,
-        "worlds": 1,
+        "worlds": 12,
         "beam": null,
         "roots": null,
         "depth": 1
       },
       "standard": {
         "seconds": null,
-        "worlds": 2,
+        "worlds": 12,
         "beam": null,
         "roots": null,
         "depth": 2
       },
       "strong": {
         "seconds": null,
-        "worlds": 3,
+        "worlds": 12,
         "beam": null,
         "roots": null,
         "depth": 3
       },
       "extreme": {
         "seconds": null,
-        "worlds": 3,
+        "worlds": 12,
         "beam": null,
         "roots": null,
         "depth": 4
@@ -123,28 +123,28 @@
     "levels": {
       "fast": {
         "seconds": null,
-        "worlds": 1,
+        "worlds": 12,
         "beam": null,
         "roots": null,
         "depth": 1
       },
       "standard": {
         "seconds": null,
-        "worlds": 2,
+        "worlds": 12,
         "beam": null,
         "roots": null,
         "depth": 2
       },
       "strong": {
         "seconds": null,
-        "worlds": 3,
+        "worlds": 12,
         "beam": null,
         "roots": null,
         "depth": 3
       },
       "extreme": {
         "seconds": null,
-        "worlds": 3,
+        "worlds": 12,
         "beam": null,
         "roots": null,
         "depth": 4

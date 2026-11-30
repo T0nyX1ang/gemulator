@@ -538,12 +538,17 @@ class Search:
         self.direct_leaf_nodes = 0
         self.leaf_profiles = {}
         self.leaf_distances = {}
+        self.leaf_contexts = {}
+        self.leaf_context_order = deque()
+        self.leaf_context_evictions = 0
+        self.leaf_context_hits = 0
+        self.reuse_leaf_contexts = settings["worlds"] >= 6
         # Keep explicit alternative/frozen AI sources bound to their own
         # evaluation helpers rather than importing the live core from leaf.py.
         self.leaf_helpers = {"index": _CARD_INDEX, "rate": _collection_rate,
                              "costs": _discount_table, "eta": _eta_estimate,
                              "features": _strategic_features, "key": cache_key,
-                             "eligible": _eligible_noble_count, "stats": _player_stats,
+                             "eligible": _eligible_noble_count, "stats": _player_stats, "position": _position_key,
                              "payment": default_payment, "reserve_cost": full_reserve_cost}
         self.lazy_children = 0
         self.merged_exchanges = 0
@@ -572,11 +577,19 @@ class Search:
         self.root_cutoffs = 0
         self.root_samples_skipped = 0
         self.root_was_pruned = False
+        self.root_scouts = 0
+        self.root_scout_cutoffs = 0
+        self.root_scout_researches = 0
         self.cached_children = 0
         self.tie_cache = {}
         self.frontier_cache = {}
+        self.public_frontier_cache = {}
+        self.public_frontier_hits = 0
+        self.reuse_public_frontier = settings["worlds"] >= 6
         self.tactical_probes = 0
         self.recent = Counter(recent_positions or ())
+        self.recent_card_limit = max((sum(len(player[1]) for player in key[4])
+                                      for _, key in self.recent), default=-1)
 
     def configure_workload(self, root_count, position=None):
         # Full hands can produce large interior exchanges even with few roots.
@@ -640,7 +653,10 @@ class Search:
                              and len(a["reserved"]) == len(b["reserved"])
                              and a.get("public_reserved", []) == b.get("public_reserved", [])
                              and a["nobles"] == b["nobles"] for a, b in zip(before["players"], after["players"])))
-        repeats = self.recent[(after["current_player"], public_position_key(after))] if self.recent else 0
+        # A purchase irreversibly increases the number of development cards.
+        # Such descendants cannot match an earlier history with fewer cards.
+        possible_repeat = self.recent and sum(len(p["cards"]) for p in after["players"]) <= self.recent_card_limit
+        repeats = self.recent[(after["current_player"], public_position_key(after))] if possible_repeat else 0
         return self.params.no_progress_penalty * unchanged + self.params.repetition_penalty * repeats
 
     def score_after(self, before, after, *, tactical=False, position_key=None):
@@ -656,6 +672,8 @@ class Search:
         return (self.params.terminal_value if won else -self.params.terminal_value) + (scores[self.root] - scores[1 - self.root]) * self.params.terminal_point_value
 
     def _buy_scores(self, game, buys):
+        if not buys:
+            return []
         actor = game["current_player"]
         owned, points = _player_stats(game["players"][actor])
         distances = [(_noble_distance(NOBLES[n], owned), NOBLES[n]["requirements"]) for n in game["nobles"]]
@@ -690,14 +708,29 @@ class Search:
         actor = game["current_player"]
         if not game["final_round"] and _player_stats(game["players"][actor])[1] < self.params.tactical_min_points:
             return self.evaluate(game)
-        key = _search_key(game)
-        if key in self.frontier_cache:
-            return self.frontier_cache[key]
+        public_key = None
+        key = None
+        if self.reuse_public_frontier:
+            public_key = cache_key(_position_key(game))
+            if public_key in self.public_frontier_cache:
+                self.public_frontier_hits += 1
+                return self.public_frontier_cache[public_key]
+        else:
+            key = _search_key(game)
+            if key in self.frontier_cache:
+                return self.frontier_cache[key]
         value = None
         if game["final_round"] and actor == 1:
             value = self._last_reply_value(game)
         elif _player_stats(game["players"][actor])[1] >= self.params.tactical_min_points:
             finishes = [(card, points) for card, points in self._buy_scores(game, legal_actions(game)["buy"]) if points >= 15]
+            # Only player zero's finishing buy can reveal a replacement for
+            # player one's final reply. All other frontier results depend on
+            # the current board, not on the still-unexposed deck suffixes.
+            if self.reuse_public_frontier and actor == 0 and finishes:
+                key = _search_key(game)
+                if key in self.frontier_cache:
+                    return self.frontier_cache[key]
             wins = []
             for card, _ in finishes:
                 if self.cancelled is not None and self.cancelled():
@@ -715,8 +748,9 @@ class Search:
                 value = (max if actor == self.root else min)(wins)
         if value is None:
             value = self.evaluate(game)
-        if len(self.frontier_cache) < 4096:
-            self.frontier_cache[key] = value
+        target = self.public_frontier_cache if key is None else self.frontier_cache
+        if len(target) < 4096:
+            target[public_key if key is None else key] = value
         return value
 
     def take_plans(self, game, tokens, *, seen=None):
@@ -1307,26 +1341,57 @@ class Search:
             self.transpositions[table_key] = (value, bound, best_move)
         return value
 
-    def root_value(self, worlds, children, depth, best=-INF, *, sample_values=None):
+    def root_value(self, worlds, children, depth, best=-INF, *, sample_values=None, scout=False):
         """Share the incumbent across roots without pruning review scores.
 
         For multiple worlds, transform the incumbent to the same bounded
         utility used by aggregation. Unsearched worlds optimistically contribute
         +1. A root that cannot beat the incumbent needs only an upper bound.
-        Terminal-only aggregates use a different scale, so search those windows
-        fully. A small margin keeps floating-point ties on the exact path.
+        A winning terminal incumbent requires every sample of a competing root
+        to win. Other terminal-only windows retain their exact score scale.
+        A small margin keeps floating-point ties on the exact path.
         """
         self.root_was_pruned = False
-        values = [] if sample_values is None else sample_values
-        signal = 0.0
         count = len(worlds)
         threshold, scale = self.params.terminal_threshold, self.params.world_value_scale
-        bounded = count > 1 and -threshold < best < threshold
+        clip_bound = scale * math.atanh(0.999999)
+        bounded = (count > 1 and -threshold < best < threshold
+                   and -clip_bound + 1e-6 < best < clip_bound - 1e-6)
+        if scout and depth >= 4 and count >= 6 and self.full_width and bounded:
+            self.root_scouts += 1
+            upper_signal = 0.0
+            target = count * math.tanh((best - 1e-8) / scale)
+            for index, (world, child) in enumerate(zip(worlds, children)):
+                charge = self.transition_cost(world, child)
+                alpha = best + charge
+                beta = alpha + 1e-4
+                if not alpha < beta:
+                    break
+                value = self.minimax(child, depth - 1, alpha=alpha, beta=beta) - charge
+                # A fail-low is an upper bound. Other samples optimistically
+                # contribute +1 until the exact pass resolves their values.
+                # Leave close calls to that pass so all ranking ties survive.
+                if value < best - 1e-6:
+                    upper = value + 1e-7
+                    upper_signal += 1.0 if upper >= threshold else -1.0 if upper <= -threshold else math.tanh(upper / scale)
+                else:
+                    upper_signal += 1.0
+                if upper_signal + count - index - 1 < target - 1e-10:
+                    self.root_was_pruned = True
+                    self.root_cutoffs += 1
+                    self.root_scout_cutoffs += 1
+                    self.root_samples_skipped += count - index - 1
+                    return best
+            self.root_scout_researches += 1
+        values = [] if sample_values is None else sample_values
+        signal = 0.0
+        terminal_incumbent = (count > 1 and best >= threshold
+                              and scale * math.atanh(0.999999) < threshold)
         # Retain every tie at the ranking precision, including a tiny numeric
         # margin, so secondary preferences use exact values rather than bounds.
         target = count * math.tanh((best - 1e-8) / scale) if bounded else None
         for index, (world, child) in enumerate(zip(worlds, children)):
-            alpha = best - 1e-8 if count == 1 else -INF
+            alpha = threshold - 1e-8 if terminal_incumbent else best - 1e-8 if count == 1 else -INF
             if bounded:
                 required = target - signal - (count - index - 1) - 1e-12
                 if required >= 1:
@@ -1337,8 +1402,8 @@ class Search:
                 if required > -1:
                     alpha = scale * math.atanh(required)
             charge = self.transition_cost(world, child)
-            value = self.minimax(child, depth - 1, alpha=alpha + charge,
-                                 path=((world["current_player"], public_position_key(world)),)) - charge
+            path = () if self.full_width else ((world["current_player"], public_position_key(world)),)
+            value = self.minimax(child, depth - 1, alpha=alpha + charge, path=path) - charge
             if alpha != -INF and value <= alpha:
                 self.root_cutoffs += 1
                 self.root_samples_skipped += count - index - 1
@@ -1533,7 +1598,8 @@ class _PositionSession:
                         # below the incumbent; genuine ties use the margin in
                         # root_value() and remain eligible for potential ranking.
                         incumbent = best_in_layer if not all_roots else -INF
-                        value = search.root_value(worlds, children, depth, incumbent)
+                        value = search.root_value(worlds, children, depth, incumbent,
+                                                  scout=not all_roots and not search.compact_caches)
                         pruned = search.root_was_pruned
                         if pruned:
                             value = best_in_layer - 1e-7
@@ -1551,6 +1617,10 @@ class _PositionSession:
                     raise
         decision = Decision(best_move, _explain(view, best_move, params), _merge_maps({'params_id': params.fingerprint, 'nodes': search.nodes, 'depth': search.depth, 'samples': len(worlds), 'root_candidates': root_count, 'candidate_actions': len(moves), 'full_width': search.full_width, 'depth_limit': settings['depth'], 'budget_seconds': settings['seconds'], 'elapsed_ms': round((perf_counter() - started) * 1000), 'value': round(best_value, 2), 'child_cache_hits': search.child_cache_hits, 'cached_positions': len(search.children_cache), 'cutoffs': search.cutoffs, 'root_cutoffs': search.root_cutoffs, 'root_samples_skipped': search.root_samples_skipped, 'tactical_probes': search.tactical_probes, 'transposition_hits': search.transposition_hits, 'transposition_cutoffs': search.transposition_cutoffs, 'cached_values': len(search.transpositions), 'lazy_children': search.lazy_children, 'direct_leaf_nodes': search.direct_leaf_nodes, 'deduplicated_moves': search.deduplicated_moves, 'deferred_children': search.deferred_children, 'materialized_children': search.materialized_children, 'merged_exchanges': search.merged_exchanges, 'probed_children': search.probed_children, 'probe_cutoffs': search.probe_cutoffs, 'parallel_workers': 1, 'worker_cpu_ms': 0.0, 'parallel_fallback': False}, parallel_stats))
         decision.stats["candidate_actions"] = self.candidate_count
+        decision.stats["public_frontier_hits"] = parallel_stats.get("public_frontier_hits", search.public_frontier_hits)
+        decision.stats["leaf_context_hits"] = parallel_stats.get("leaf_context_hits", search.leaf_context_hits)
+        for name in ("root_scouts", "root_scout_cutoffs", "root_scout_researches"):
+            decision.stats[name] = parallel_stats.get(name, getattr(search, name))
         if self.reusable:
             decision.stats.update(search_preparations=1, search_resumes=self.resumes)
             saved = Decision(deepcopy(decision.action), decision.explanation, decision.stats.copy())

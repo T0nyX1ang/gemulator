@@ -20,6 +20,10 @@ def counters(search, baseline=None):
               "deduplicated_moves": getattr(search, "deduplicated_moves", 0),
               "deferred_children": getattr(search, "deferred_children", 0),
               "materialized_children": getattr(search, "materialized_children", 0)}
+    result["public_frontier_hits"] = getattr(search, "public_frontier_hits", 0)
+    result["leaf_context_hits"] = getattr(search, "leaf_context_hits", 0)
+    for name in ("root_scouts", "root_scout_cutoffs", "root_scout_researches"):
+        result[name] = getattr(search, name, 0)
     if baseline is not None:
         for name in result:
             if name not in ("cached_positions", "cached_values"):

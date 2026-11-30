@@ -109,26 +109,56 @@ def minimax_steps(self, game, depth, alpha=-INF, beta=INF, path=()):
     return value
 
 
-def root_value_steps(self, worlds, children, depth, best=-INF, *, sample_values=None):
+def root_value_steps(self, worlds, children, depth, best=-INF, *, sample_values=None, scout=False):
     """Share the incumbent across roots without pruning review scores.
 
     For multiple worlds, transform the incumbent to the same bounded
     utility used by aggregation. Unsearched worlds optimistically contribute
     +1. A root that cannot beat the incumbent needs only an upper bound.
-    Terminal-only aggregates use a different scale, so search those windows
-    fully. A small margin keeps floating-point ties on the exact path.
+    A winning terminal incumbent requires every sample of a competing root
+    to win. Other terminal-only windows retain their exact score scale.
+    A small margin keeps floating-point ties on the exact path.
     """
     self.root_was_pruned = False
     values = [] if sample_values is None else sample_values
     signal = 0.0
     count = len(worlds)
     threshold, scale = self.params.terminal_threshold, self.params.world_value_scale
-    bounded = count > 1 and -threshold < best < threshold
+    clip_bound = scale * math.atanh(0.999999)
+    bounded = (count > 1 and -threshold < best < threshold
+               and -clip_bound + 1e-6 < best < clip_bound - 1e-6)
+    if scout and depth >= 4 and count >= 6 and self.full_width and bounded:
+        self.root_scouts += 1
+        upper_signal = 0.0
+        target = count * math.tanh((best - 1e-8) / scale)
+        for index, (world, child) in enumerate(zip(worlds, children)):
+            charge = self.transition_cost(world, child)
+            alpha = best + charge
+            beta = alpha + 1e-4
+            if not alpha < beta:
+                break
+            value = (yield from minimax_steps(self, child, depth - 1, alpha=alpha, beta=beta)) - charge
+            # These are bounds, not exact sample scores: keep them out of the
+            # root-score cache and preserve every unfinished generator frame.
+            if value < best - 1e-6:
+                upper = value + 1e-7
+                upper_signal += 1.0 if upper >= threshold else -1.0 if upper <= -threshold else math.tanh(upper / scale)
+            else:
+                upper_signal += 1.0
+            if upper_signal + count - index - 1 < target - 1e-10:
+                self.root_was_pruned = True
+                self.root_cutoffs += 1
+                self.root_scout_cutoffs += 1
+                self.root_samples_skipped += count - index - 1
+                return best
+        self.root_scout_researches += 1
+    terminal_incumbent = (count > 1 and best >= threshold
+                          and scale * math.atanh(0.999999) < threshold)
     # Retain every tie at the ranking precision, including a tiny numeric
     # margin, so secondary preferences use exact values rather than bounds.
     target = count * math.tanh((best - 1e-8) / scale) if bounded else None
     for index, (world, child) in enumerate(zip(worlds, children)):
-        alpha = best - 1e-8 if count == 1 else -INF
+        alpha = threshold - 1e-8 if terminal_incumbent else best - 1e-8 if count == 1 else -INF
         if bounded:
             required = target - signal - (count - index - 1) - 1e-12
             if required >= 1:
@@ -139,8 +169,8 @@ def root_value_steps(self, worlds, children, depth, best=-INF, *, sample_values=
             if required > -1:
                 alpha = scale * math.atanh(required)
         charge = self.transition_cost(world, child)
-        value = (yield from minimax_steps(self, child, depth - 1, alpha=alpha + charge,
-                                        path=((world["current_player"], public_position_key(world)),))) - charge
+        path = () if self.full_width else ((world["current_player"], public_position_key(world)),)
+        value = (yield from minimax_steps(self, child, depth - 1, alpha=alpha + charge, path=path)) - charge
         if alpha != -INF and value <= alpha:
             self.root_cutoffs += 1
             self.root_samples_skipped += count - index - 1

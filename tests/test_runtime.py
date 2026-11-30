@@ -152,6 +152,105 @@ class BrowserTransportTests(unittest.TestCase):
 
 
 class BrowserSearchTests(unittest.TestCase):
+    def test_shipped_profiles_use_twelve_worlds_and_keep_individual_depths(self):
+        for filename in ('ai_params.json', 'ai_params_best.json', 'ai_params_runtime.json'):
+            profiles = player_params(json.loads((ROOT / 'config' / filename).read_text(encoding='utf-8')))
+            for profile in profiles:
+                for level, depth in (('fast', 1), ('standard', 2), ('strong', 3), ('extreme', 4)):
+                    self.assertEqual(ai.level_settings(level, profile),
+                                     dict(depth=depth, worlds=12, beam=None, roots=None, seconds=None))
+
+    def test_native_many_world_scheduling_keeps_small_two_ply_searches_serial(self):
+        from gemulator.ai.runtime import process_candidate
+        view = dict(phase='action', final_round=False)
+        for depth, worlds, roots, expected in ((1, 12, 200, False), (2, 12, 30, False),
+                                              (2, 12, 64, True), (3, 12, 25, True), (3, 12, 2, True),
+                                              (3, 3, 25, False), (3, 3, 100, True), (4, 12, 2, True)):
+            with self.subTest(depth=depth, worlds=worlds, roots=roots):
+                self.assertEqual(process_candidate(depth, worlds, roots, view), expected)
+                self.assertFalse(process_candidate(depth, worlds, roots, dict(view, final_round=True)))
+                self.assertFalse(process_candidate(depth, worlds, roots, dict(view, phase='return_tokens')))
+        full_reply = dict(view, current_player=0, players=[dict(tokens=dict(blue=2)), dict(tokens=dict(gold=1, red=7))])
+        self.assertTrue(process_candidate(2, 12, 24, full_reply))
+        self.assertFalse(process_candidate(2, 12, 2, full_reply))
+
+    def test_native_worker_budget_matches_browser_rounding_and_allows_overrides(self):
+        from gemulator.ai import native
+        with patch.dict(os.environ,{},clear=True):
+            for logical,expected in ((None,1),(1,1),(2,2),(3,3),(4,3),(6,5),(8,6),(12,9),(16,12),(32,24)):
+                with patch.object(native.os,'cpu_count',return_value=logical):
+                    self.assertEqual(native.worker_limit(),expected)
+                    self.assertEqual(native.available(),expected>=2)
+            with patch.object(native.os,'cpu_count',return_value=16):
+                for configured,expected in (('1',1),('2',2),('12',12),('24',16),('-2',0),('invalid',0)):
+                    os.environ['gemulator_ai_workers']=configured
+                    self.assertEqual(native.worker_limit(),expected)
+                    self.assertEqual(native.available(),expected>=2)
+
+    def test_many_world_native_decisions_preserve_exact_winners(self):
+        for actor in (0, 1):
+            game = new_game(seed=42)
+            game['current_player'] = actor
+            view = snapshot(game,actor)
+            worlds = [ai.sample_position(view,random.Random(seed)) for seed in range(6)]
+            moves = [dict(action='take',player_id=actor,tokens={color:2})
+                     for color in ('white','blue','green','red','black')]
+            moves += [dict(action='reserve',player_id=actor,level=level) for level in (1,2,3)]
+            search = ai.Search(actor,dict(ai.LEVELS['standard'],worlds=6),None)
+            expected = [search.root_value(worlds,[search.transition(w,m) for w in worlds],2) for m in moves]
+            search.root_pruning = True
+            with patch.dict(os.environ,{'gemulator_ai_workers':'3'}):
+                result = parallel_search.run_worlds(worlds,moves,search,2)
+            self.assertEqual(result['workers'],3)
+            actual = result['root_values']
+            flags = result['root_exact']
+            self.assertAlmostEqual(max(v for v,exact in zip(actual,flags) if exact),max(expected),places=8)
+            for value,exact,wanted in zip(actual,flags,expected):
+                if exact:
+                    self.assertAlmostEqual(value,wanted,places=8)
+                else:
+                    self.assertLess(value,max(expected))
+
+    def test_native_four_ply_scout_matches_exact_world_scores_for_both_seats(self):
+        from tests.scenarios import narrow_search_position
+        for actor in (0, 1):
+            game = narrow_search_position(actor)
+            for color in ('white', 'blue', 'green', 'red', 'black'):
+                bank = 4 if color in ('blue', 'green') else 0
+                game['bank'][color] = bank
+                for player in game['players']:
+                    player['tokens'][color] = (4 - bank) // 2
+            for player in game['players']:
+                player['tokens']['gold'] = 1
+            game['bank']['gold'] = 3
+            view = snapshot(game, actor)
+            worlds = [ai.sample_position(view, random.Random(seed)) for seed in range(6)]
+            moves = [dict(action='take', player_id=actor, tokens=tokens)
+                     for tokens in ({'blue': 1, 'green': 1}, {'blue': 2}, {'green': 2})]
+            settings = dict(ai.LEVELS['extreme'], worlds=6)
+            reference = ai.Search(actor, settings, None)
+            expected = [reference.root_value(worlds, [reference.transition(world, move) for world in worlds], 4)
+                        for move in moves]
+            search = ai.Search(actor, settings, None)
+            search.root_pruning = True
+            with patch.dict(os.environ, {'gemulator_ai_workers': '2'}):
+                result = parallel_search.run_worlds(worlds, moves, search, 4)
+            self.assertGreater(result['counters']['root_scouts'], 0)
+            self.assertAlmostEqual(max(value for value, exact in zip(result['root_values'], result['root_exact']) if exact),
+                                   max(expected), places=8)
+            for value, exact, wanted in zip(result['root_values'], result['root_exact'], expected):
+                if exact:
+                    self.assertAlmostEqual(value, wanted, places=8)
+                else:
+                    self.assertLess(wanted, max(expected))
+            with patch.dict(os.environ, {'gemulator_ai_workers': '1'}):
+                policy = dict(levels=dict(extreme=dict(worlds=6)))
+                decision = ai.choose_action(view, 'extreme', params=policy)
+                analysis = ai.analyze_position(view, 'extreme', params=policy)
+            self.assertGreater(decision.stats.get('root_scouts', 0), 0)
+            self.assertEqual(analysis['recommendation']['action'], decision.action)
+            self.assertEqual(analysis['recommendation']['score'], decision.stats['value'])
+
     def test_native_and_browser_jobs_preserve_duplicate_commands_and_policy_scores(self):
         policy = normalize_params({"gold_value": 1.75})
         for actor in (0, 1):
@@ -371,9 +470,19 @@ class BrowserSearchTests(unittest.TestCase):
             for depth in (2, 4):
                 game = new_game(seed=42) if depth == 2 else narrow_search_position(actor)
                 game["current_player"] = actor
+                if depth == 4:
+                    for color in ('white', 'blue', 'green', 'red', 'black'):
+                        bank = 4 if color in ('blue', 'green') else 0
+                        game['bank'][color] = bank
+                        for player in game['players']:
+                            player['tokens'][color] = (4 - bank) // 2
+                    for player in game['players']:
+                        player['tokens']['gold'] = 1
+                    game['bank']['gold'] = 3
                 view = snapshot(game, actor)
                 settings = ai.level_settings("standard" if depth == 2 else "extreme")
-                worlds = [ai.sample_position(view, random.Random(seed)) for seed in (3, 5, 7)]
+                seeds = (3, 5, 7) if depth == 2 else (3, 5, 7, 11, 13, 17)
+                worlds = [ai.sample_position(view, random.Random(seed)) for seed in seeds]
                 search = ai.Search(actor, settings, None)
                 packet = parallel_browser.pack_request({"worlds": worlds, "moves": search.candidates(worlds[0])[:4],
                     "root": actor, "depth": depth, "settings": settings, "params": search.params.to_dict(),
@@ -401,6 +510,8 @@ class BrowserSearchTests(unittest.TestCase):
                 actual = json.loads(resumed.handle('{"op":"finish"}'))
                 self.assertEqual(actual["counters"], expected["counters"])
                 self.assertEqual(actual["root_score_hits"], expected["root_score_hits"])
+                if depth == 4:
+                    self.assertGreater(actual['counters']['root_scouts'], 0)
 
     def test_suspended_review_batches_reuse_only_completed_exact_results(self):
         view = snapshot(new_game(seed=42), 0)

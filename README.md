@@ -53,6 +53,9 @@ AI 自战可单步推进或开始自动对局，自动推进需要保持网页�
 | `gemulator.spec` | Windows 单文件 EXE 打包配置 |
 | `scripts/`、`tests/` | 辅助脚本和自动化检查 |
 | `scripts/calibrate_win_rate.py` | 离线生成两层自对弈数据、拟合并验证胜率换算系数，无第三方依赖 |
+| `scripts/benchmark_exact_draws.py` | 离线盲抽枚举实验；`--events blind` 枚举所有盲抽、保留市场样本，`--events all` 同时枚举市场补牌且不使用 worlds，不改变正式 AI |
+| `scripts/benchmark_worlds.py` | 比较不同 worlds 和原生工作进程数的搜索耗时；自动冻结代码，每次测量使用新 Python 进程，避免缓存与并发测试干扰 |
+| `scripts/benchmark_selfplay.py` | 依次进行各档 AI 自战，冻结代码和参数，记录整局及每步耗时；可恢复未完成的批次 |
 | `training/` | 独立的离线训练、对战评估与参数灵敏度工具 |
 
 ## 打包方法
@@ -102,10 +105,10 @@ EXE 支持与源码相同的启动参数，例如 `./dist/Gemulator.exe --no-bro
 
 | 级别 | 网页名称 | 搜索层数 | `worlds` |
 | --- | --- | ---: | ---: |
-| `fast` | 快速思考 | 1 | 1 |
-| `standard` | 标准思考 | 2 | 2 |
-| `strong` | 深度思考 | 3 | 3 |
-| `extreme` | 极限思考 | 4 | 3 |
+| `fast` | 快速思考 | 1 | 12 |
+| `standard` | 标准思考 | 2 | 12 |
+| `strong` | 深度思考 | 3 | 12 |
+| `extreme` | 极限思考 | 4 | 12 |
 
 一层是一位玩家的完整回合，包含必要的归还和贵族选择。`worlds` 为根据可见信息采样的隐藏局面数量。默认各档均全量搜索、不设时间或节点上限。
 
@@ -123,7 +126,9 @@ EXE 支持与源码相同的启动参数，例如 `./dist/Gemulator.exe --no-bro
 
 Python 调用可使用 `choose_action(view, level="standard", params=配置)` 或 `analyze_position(view, level="standard", params=配置)`，从 `gemulator.ai` 导入。
 
-原生并行进程上限由环境变量 `gemulator_ai_workers` 设置，默认最多 8 个；设为 `1` 可关闭并行。PowerShell 示例：`$env:gemulator_ai_workers = "4"`。静态版自动以逻辑核数约 75% 为计算 Worker 目标数量。
+原生版与静态版默认均以逻辑核数的 75% 向上取整作为搜索工作进程／Worker 的目标上限，例如 16 个逻辑核默认 12 个；实际数量按任务量调节。原生版可用环境变量 `gemulator_ai_workers` 手动覆盖，上限为逻辑核数，设为 `1` 可关闭并行。PowerShell 示例：`$env:gemulator_ai_workers = "4"`。
+
+默认 12 个样本时，原生二层在候选较多或对手持币较多时启用并行，三、四层在任务足够时并行；一层与简单的二层局面保持串行。
 
 ### 完整参数说明
 
@@ -146,7 +151,7 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 | --- | --- | --- | --- | --- |
 | `levels` | 见上方思考强度表 | 见上方思考强度表 | 见上方思考强度表 | 四个档位的搜索配置对象，可以只填写需要覆盖的档位和字段 |
 | `levels.<级别>.depth` | 分别为 `1`、`2`、`3`、`4` | `1` / `2` / `3` / `4` | `1` / `2` / `3` / `4` | 搜索层数，正整数；一位玩家的完整回合为一层，终局战术探测可能继续检查强制应对 |
-| `levels.<级别>.worlds` | 分别为 `1`、`2`、`3`、`3` | `1` / `2` / `3` / `3` | `1` / `2` / `3` / `3` | 隐藏局面采样数，正整数；覆盖未知牌序和盲抽预留，不读取实际隐藏信息 |
+| `levels.<级别>.worlds` | 各档均为 `12` | 各档均为 `12` | 各档均为 `12` | 隐藏局面采样数，正整数；覆盖未知牌序和盲抽预留，不读取实际隐藏信息 |
 | `levels.<级别>.seconds` | `null` | `null` | `null` | 搜索时间预算，单位秒，正有限数或 `null`；`null` 不限时，预算不等于整个请求的硬超时 |
 | `levels.<级别>.beam` | `null` | `null` | `null` | 内部节点保留的候选宽度，正整数或 `null`；`null` 启用全量搜索，设置整数则启用只搜索部分候选的束搜索 |
 | `levels.<级别>.roots` | `null` | `null` | `null` | 束搜索进入更深层时保留的根行动数，正整数或 `null`；`null` 不限制，`beam=null` 时此字段不生效 |

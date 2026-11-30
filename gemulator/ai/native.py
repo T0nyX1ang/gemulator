@@ -25,16 +25,18 @@ _group_lock = Lock()
 
 
 def worker_limit():
-    """Treat the configured count as a real limit, including middle-game jobs."""
+    """Match the browser's ceil(75% of logical cores) default worker budget."""
+    logical = max(1, os.cpu_count() or 1)
     try:
-        requested = int(os.environ.get("gemulator_ai_workers", "8"))
+        configured = os.environ.get("gemulator_ai_workers")
+        requested = (logical * 3 + 3) // 4 if configured is None else int(configured)
     except ValueError:
         return 0
-    return max(0, min(requested, os.cpu_count() or 1, 8))
+    return max(0, min(requested, logical))
 
 
 def available():
-    return worker_limit() >= 3
+    return worker_limit() >= 2
 
 
 def _worker_command():
@@ -114,11 +116,114 @@ def _drive(process, payload, queues, preferred):
                 pass
 
 
+def _drive_decisions(process, payload, queue, incumbent, lock):
+    records = []
+    try:
+        _send(process, payload)
+        while True:
+            try:
+                index = queue.get_nowait()
+            except Empty:
+                break
+            with lock:
+                best = incumbent[0]
+            _send(process, {"index": index, "best": best})
+            result = _receive(process)
+            if result.get("index") != index or type(result.get("exact")) is not bool:
+                raise WorkerError("Search worker returned a different decision job")
+            if result["exact"]:
+                with lock:
+                    incumbent[0] = result["value"] if incumbent[0] is None else max(incumbent[0], result["value"])
+            records.append(result)
+        _send(process, {"done": True})
+        summary = _receive(process)
+        if not summary.get("done"):
+            raise WorkerError("Missing decision worker summary")
+        process.stdin.close()
+        if process.wait():
+            raise WorkerError("Decision worker failed while shutting down")
+        return dict(summary, records=records)
+    finally:
+        for stream in (process.stdin, process.stdout):
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def _stop_processes(processes):
+    for process in processes:
+        if process.poll() is None:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+    for process in processes:
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def _run_decisions(worlds, moves, search, depth, ai_path, engine_path):
+    """Share a proven incumbent while workers compare roots across worlds."""
+    processes, summaries = [], []
+    values, exact = [None] * len(moves), [False] * len(moves)
+    queue, lock = Queue(), Lock()
+    workers = min(worker_limit(), max(1, len(moves)))
+    with _slot(search), ThreadPoolExecutor(max_workers=workers, thread_name_prefix="decision-pipe") as pipes:
+        try:
+            # Workers establish the first exact incumbent concurrently. A stale
+            # (weaker) incumbent costs extra work but cannot change correctness.
+            incumbent = [None]
+            for index in range(len(moves)):
+                queue.put(index)
+            payload = {"stream": True, "decision_roots": True, "worlds": worlds, "moves": moves,
+                       "root": search.root, "depth": depth, "large_search": search.large_search,
+                       "settings": search.settings, "recent": list(search.recent.elements()),
+                       "params": search.params.to_dict(),
+                       "ai_path": str(Path(ai_path or Path(__file__).with_name("core.py")).resolve()),
+                       "engine_path": str(Path(engine_path or Path(__file__).parent.parent / "engine.py").resolve()),
+                       "parallel_path": str(Path(__file__).resolve())}
+            futures = []
+            for _ in range(workers):
+                search.check()
+                process = subprocess.Popen(_worker_command(),
+                                           cwd=str(Path(package_file).resolve().parents[len(__package__.split("."))]),
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                           universal_newlines=True,
+                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                processes.append(process)
+                futures.append(pipes.submit(_drive_decisions, process, payload, queue, incumbent, lock))
+            pending = set(futures)
+            while pending:
+                search.check()
+                done, pending = wait(pending, timeout=0.025, return_when=FIRST_COMPLETED)
+                for future in done:
+                    summary = future.result()
+                    summaries.append(summary)
+                    for result in summary["records"]:
+                        index = result["index"]
+                        values[index], exact[index] = result["value"], result["exact"]
+            result = {"root_values": values, "root_exact": exact,
+                      "counters": {key: sum(row["counters"][key] for row in summaries) for key in counters(search)},
+                      "workers": workers, "tasks": len(moves), "merged_roots": 0,
+                      "worker_params_ids": sorted({row["params_id"] for row in summaries}),
+                      "worker_tasks": [len(row["records"]) for row in summaries],
+                      "cpu_ms": round(sum(row["cpu_ms"] for row in summaries), 2)}
+            return validate_result(result, len(worlds), len(moves), search.params.fingerprint, root_pruning=True)
+        finally:
+            _stop_processes(processes)
+
+
 def run_worlds(worlds, moves, search, depth, ai_path=None, engine_path=None, root_keys=None):
     """Return exact values, retaining every command while sharing equal states."""
     if callable(engine_path):
         # Only the process transport needs the source of the active rule function.
         engine_path = sys.modules[engine_path.__module__].__file__
+    if getattr(search, "root_pruning", False) and len(worlds) >= 6 and len(moves) >= max(3, worker_limit()):
+        return _run_decisions(worlds, moves, search, depth, ai_path, engine_path)
     processes = []
     aliases, tasks = root_tasks(len(worlds), len(moves), root_keys, search.check)
     queues = [Queue() for _ in worlds]
@@ -180,18 +285,7 @@ def run_worlds(worlds, moves, search, depth, ai_path=None, engine_path=None, roo
         finally:
             # No persistent worker survives cancellation, server exit, a broken
             # pipe or a failed sibling. Drain threads only after stopping jobs.
-            for process in processes:
-                if process.poll() is None:
-                    try:
-                        process.terminate()
-                    except OSError:
-                        pass
-            for process in processes:
-                try:
-                    process.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+            _stop_processes(processes)
 
 
 def _load(path, name):
@@ -255,10 +349,19 @@ def _serve_search(payload):
             if hasattr(search, "params"):
                 result["params_id"] = search.params.fingerprint
         else:
-            world_index, index = job["world"], job["index"]
-            world = payload["worlds"][world_index]
-            value = root_score(search, world, payload["moves"][index], payload["depth"])
-            result = {"world": world_index, "index": index, "value": value}
+            index = job["index"]
+            if payload.get("decision_roots"):
+                worlds = payload["worlds"]
+                children = [search.transition(world, payload["moves"][index]) for world in worlds]
+                best = -float("inf") if job["best"] is None else job["best"]
+                value = search.root_value(worlds, children, payload["depth"], best, scout=True)
+                exact = not search.root_was_pruned
+                result = {"index": index, "value": value if exact else best - 1e-7, "exact": exact}
+            else:
+                world_index = job["world"]
+                world = payload["worlds"][world_index]
+                value = root_score(search, world, payload["moves"][index], payload["depth"])
+                result = {"world": world_index, "index": index, "value": value}
         sys.stdout.write(json.dumps(result, allow_nan=False) + "\n")
         sys.stdout.flush()
         if job.get("done"):

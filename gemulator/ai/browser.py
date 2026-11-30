@@ -304,9 +304,9 @@ class RootWorker:
                     children = [self.search.transition(world, move) for world in worlds]
                     samples = []
                     if cooperative:
-                        value = yield from root_value_steps(self.search, worlds, children, self.payload["depth"], best, sample_values=samples)
+                        value = yield from root_value_steps(self.search, worlds, children, self.payload["depth"], best, sample_values=samples, scout=True)
                     else:
-                        value = self.search.root_value(worlds, children, self.payload["depth"], best, sample_values=samples)
+                        value = self.search.root_value(worlds, children, self.payload["depth"], best, sample_values=samples, scout=True)
                     exact = not self.search.root_was_pruned
                     for key, score in zip(keys, samples):
                         if len(self.root_scores) < 8192:

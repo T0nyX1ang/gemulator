@@ -12,6 +12,141 @@ from gemulator.engine import apply_action, new_game, score, snapshot
 
 
 class AITests(unittest.TestCase):
+    def test_cooperative_scout_keeps_bounds_out_of_exact_sample_results(self):
+        from gemulator.ai import cooperative
+        from gemulator.ai.core import _combine_world_values
+        worlds = [dict(current_player=0, sample=index) for index in range(6)]
+        for values in ([-60.0]*6, [10.0]*6, [-60.0, 80.0, -20.0, 90.0, 20.0, 100.0]):
+            def score(game, *args, alpha=-float('inf'), beta=float('inf'), **kwargs):
+                value = values[game['sample']]
+                if beta < float('inf'):
+                    return min(alpha, value+0.5) if value < alpha else max(beta, value-0.5) if value > beta else value
+                return value
+
+            def steps(search, *args, **kwargs):
+                yield None
+                return score(*args, **kwargs)
+
+            search = Search(0, LEVELS['extreme'], None)
+            samples = []
+            with patch.object(search, 'transition_cost', return_value=0), \
+                    patch.object(cooperative, 'minimax_steps', side_effect=steps):
+                generator = cooperative.root_value_steps(search, worlds, worlds, 4, 10.0, scout=True, sample_values=samples)
+                while True:
+                    try:
+                        next(generator)
+                    except StopIteration as stopped:
+                        result = stopped.value
+                        break
+            if search.root_scout_cutoffs:
+                self.assertEqual(samples, [])
+                self.assertLess(_combine_world_values(values), 10.0)
+            else:
+                self.assertFalse(search.root_was_pruned)
+                self.assertEqual(samples, values)
+                self.assertAlmostEqual(result, _combine_world_values(values), places=9)
+
+    def test_root_scout_only_discards_proven_losers_and_keeps_mixed_world_winners(self):
+        from gemulator.ai.core import _combine_world_values
+        from gemulator.ai.params import AIParams
+        cases = (([-60.0] * 6, 10.0), ([10.0] * 6, 10.0), ([50.0] * 6, 10.0),
+                 ([10.0 - 1e-10] * 6, 10.0),
+                 ([-60.0, 80.0, -20.0, 90.0, 20.0, 100.0], 10.0),
+                 ([100000.0, -100000.0] * 3, 0.0))
+        for (values, best), scale in product(cases, (60, 1e8)):
+            with self.subTest(values=values, best=best, scale=scale):
+                worlds = [dict(current_player=0, sample=index) for index in range(6)]
+                search = Search(0, LEVELS['extreme'], None, params=AIParams(world_value_scale=scale))
+                def bounded_score(game, *args, alpha=-float('inf'), beta=float('inf'), **kwargs):
+                    value = values[game['sample']]
+                    if beta < float('inf'):
+                        if value < alpha:
+                            return min(alpha, value + 0.5)
+                        if value > beta:
+                            return max(beta, value - 0.5)
+                    return value
+                with patch.object(search, 'transition_cost', return_value=0), \
+                        patch.object(search, 'minimax', side_effect=bounded_score):
+                    actual = search.root_value(worlds, worlds, 4, best, scout=True)
+                wanted = _combine_world_values(values, search.params)
+                if search.root_was_pruned:
+                    self.assertLess(wanted, best)
+                else:
+                    self.assertAlmostEqual(actual, wanted, places=9)
+                self.assertEqual(search.root_scouts, 1)
+                if values == [-60.0] * 6:
+                    self.assertEqual(search.root_scout_cutoffs, 1)
+                else:
+                    self.assertFalse(search.root_was_pruned)
+
+    def test_root_compression_floor_keeps_equal_scores_eligible(self):
+        from gemulator.ai.core import _combine_world_values
+        worlds = [dict(current_player=0) for _ in range(6)]
+        best = _combine_world_values([-1000.0] * 6)
+        for scout in (False, True):
+            search = Search(0, LEVELS['extreme'], None)
+            with patch.object(search, 'transition_cost', return_value=0), \
+                    patch.object(search, 'minimax', return_value=-1200.0):
+                value = search.root_value(worlds, worlds, 4, best, scout=scout)
+            self.assertFalse(search.root_was_pruned)
+            self.assertEqual(value, best)
+            self.assertEqual(search.root_scouts, 0)
+
+    def test_terminal_incumbent_prunes_losing_samples_without_pruning_winning_ties(self):
+        from gemulator.ai import core, cooperative
+        from gemulator.ai.params import AIParams
+        worlds = [new_game(seed=i) for i in range(3)]
+        for cooperative_mode in (False, True):
+            for scores, scale, pruned in (([0, 100000, 100000], 60, True),
+                                          ([100010, 100020, 100030], 60, False),
+                                          ([0, 100000, 100000], 1e9, False)):
+                search = Search(0, LEVELS['fast'], None, params=AIParams(world_value_scale=scale))
+                remaining = iter(scores)
+
+                def fake_steps(*args, **kwargs):
+                    if False:
+                        yield None
+                    return next(remaining)
+
+                with patch.object(search, 'transition_cost', return_value=0), \
+                     patch.object(search, 'minimax', side_effect=scores) as direct, \
+                     patch.object(cooperative, 'minimax_steps', side_effect=fake_steps):
+                    if cooperative_mode:
+                        generator = cooperative.root_value_steps(search, worlds, worlds, 4, 100020)
+                        try:
+                            while True:
+                                next(generator)
+                        except StopIteration as finished:
+                            value = finished.value
+                    else:
+                        value = search.root_value(worlds, worlds, 4, 100020)
+                        self.assertEqual(direct.call_count, 1 if pruned else 3)
+                self.assertEqual(search.root_was_pruned, pruned)
+                if not pruned:
+                    self.assertAlmostEqual(value, core._combine_world_values(scores, search.params))
+
+    def test_frontier_cache_reuses_public_results_but_keeps_refill_dependent_results_private(self):
+        from gemulator.ai import core
+        game = threat_position(1)
+        game['current_player'] = 1
+        changed = deepcopy(game)
+        changed['decks']['2'].reverse()
+        search = Search(1, dict(LEVELS['fast'],worlds=12), None)
+        value = search.frontier_value(game)
+        probes = search.tactical_probes
+        self.assertEqual(search.frontier_value(changed), value)
+        self.assertEqual(search.tactical_probes, probes)
+        self.assertEqual(search.public_frontier_hits, 1)
+        game = threat_position(0)
+        changed = deepcopy(game)
+        changed['decks']['2'][-1], changed['decks']['2'][-2] = changed['decks']['2'][-2], changed['decks']['2'][-1]
+        marker = game['decks']['2'][-1]
+        search = Search(0, dict(LEVELS['fast'],worlds=12), None)
+        with patch.object(search, '_last_reply_value', side_effect=lambda board: 100000 if marker in board['market']['2'] else -100000):
+            self.assertGreaterEqual(search.frontier_value(game), 90000)
+            self.assertLess(search.frontier_value(changed), 90000)
+        self.assertEqual(len(search.frontier_cache), 2)
+
     def test_prepared_reservation_cost_uses_its_search_core_helper(self):
         from gemulator.ai import core
         from gemulator.ai.leaf import prepared_value
@@ -280,6 +415,88 @@ class AITests(unittest.TestCase):
             self.assertTrue(blind and variants and returns)
             self.assertEqual(game, saved)
 
+    def test_shared_leaf_preparations_keep_sampled_draws_and_visibility_separate(self):
+        from gemulator.ai.leaf import direct_leaf
+        from tests.scenarios import crowded_game
+        for actor, root in product((0, 1), (0, 1)):
+            game = crowded_game(actor, nobles=False)
+            game['players'][actor]['reserved'] = [game['decks']['1'].pop()]
+            changed = deepcopy(game)
+            for deck in changed['decks'].values():
+                deck.reverse()
+            search = Search(root, LEVELS['extreme'], None)
+            first, second = direct_leaf(search, game), direct_leaf(search, changed)
+            self.assertEqual(search.leaf_context_hits, 1)
+            different = False
+            for move in search.candidates(game):
+                values = []
+                for board, evaluate in ((game, first), (changed, second)):
+                    actual = evaluate(move)
+                    if actual is not None:
+                        after = search.transition(board, move)
+                        expected = search.frontier_value(after) - search.transition_cost(board, after) * (1 if actor == root else -1)
+                        self.assertAlmostEqual(actual, expected, places=9, msg=str(move))
+                    values.append(actual)
+                different |= values[0] != values[1]
+            self.assertTrue(different)
+            changed['players'][actor]['public_reserved'] = changed['players'][actor]['reserved'].copy()
+            direct_leaf(search, changed)
+            self.assertEqual(search.leaf_context_hits, 1)
+            resources = deepcopy(game)
+            resources['players'][actor]['tokens']['white'] -= 1
+            resources['players'][actor]['tokens']['gold'] += 1
+            resources['bank']['white'] += 1
+            resources['bank']['gold'] -= 1
+            evaluate = direct_leaf(search, resources)
+            self.assertEqual(search.leaf_context_hits, 2)
+            for move in search.candidates(resources):
+                actual = evaluate(move)
+                if actual is not None:
+                    after = search.transition(resources, move)
+                    expected = search.frontier_value(after) - search.transition_cost(resources, after) * (1 if actor == root else -1)
+                    self.assertAlmostEqual(actual, expected, places=9, msg=str(move))
+
+    def test_shared_leaf_preparations_do_not_hide_a_dangerous_new_market_card(self):
+        from gemulator.ai.leaf import direct_leaf
+        for actor in (0, 1):
+            game = threat_position(1 - actor)
+            game['current_player'] = actor
+            # Leave only a quiet market card; the opponent's discounted winning
+            # target is an unseen replacement rather than a current threat.
+            for level, row in game['market'].items():
+                game['decks'][level].extend(row)
+                row.clear()
+            game['decks']['1'].remove('c001')
+            game['market']['1'] = ['c001']
+            game['decks']['2'].remove('c052')
+            game['decks']['2'].append('c052')
+            # A level-two public reservation is needed to expose that top.
+            quiet = next(card for card in game['decks']['2'] if CARDS[card]['points'] == 1)
+            game['decks']['2'].remove(quiet)
+            game['market']['2'] = [quiet]
+            safe = deepcopy(game)
+            safe['decks']['2'][-1], safe['decks']['2'][0] = safe['decks']['2'][0], safe['decks']['2'][-1]
+            search = Search(actor, LEVELS['extreme'], None)
+            evaluate_safe, evaluate_danger = direct_leaf(search, safe), direct_leaf(search, game)
+            self.assertIsNotNone(evaluate_safe)
+            self.assertEqual(search.leaf_context_hits, 1)
+            move = dict(action='reserve', player_id=actor, card_id=quiet)
+            self.assertIsNotNone(evaluate_safe(move))
+            self.assertIsNone(evaluate_danger(move))
+            opponent = game['players'][1 - actor]
+            bonus = next(card for card in opponent['cards'] if CARDS[card]['level'] == 1 and CARDS[card]['bonus'] == 'blue')
+            opponent['cards'].remove(bonus)
+            game['decks']['1'].append(bonus)
+            funded = deepcopy(game)
+            funded['players'][1 - actor]['tokens']['blue'] += 1
+            funded['bank']['blue'] -= 1
+            search = Search(actor, LEVELS['extreme'], None)
+            evaluate_unfunded, evaluate_funded = direct_leaf(search, game), direct_leaf(search, funded)
+            self.assertEqual(search.leaf_context_hits, 1)
+            self.assertIsNotNone(evaluate_unfunded(move))
+            self.assertIsNone(evaluate_funded(move))
+
+
     def test_direct_frontier_keeps_noble_terminal_tactical_and_search_bounds(self):
         from gemulator.ai.leaf import direct_leaf
         from tests.scenarios import crowded_game
@@ -326,7 +543,7 @@ class AITests(unittest.TestCase):
         self.assertEqual({level: settings["depth"] for level, settings in LEVELS.items()},
                          {"fast": 1, "standard": 2, "strong": 3, "extreme": 4})
         self.assertEqual({level: settings["worlds"] for level, settings in LEVELS.items()},
-                         {"fast": 1, "standard": 2, "strong": 3, "extreme": 3})
+                         {"fast": 12, "standard": 12, "strong": 12, "extreme": 12})
         for level, settings in LEVELS.items():
             with self.subTest(level=level):
                 self.assertIsNone(settings["seconds"])
@@ -446,7 +663,7 @@ class AITests(unittest.TestCase):
             self.assertEqual(review["stats"]["depth"], depth)
             self.assertTrue(decision.stats["full_width"])
             self.assertIsNone(decision.stats["budget_seconds"])
-            self.assertEqual(decision.stats["samples"], {"fast": 1, "standard": 2, "strong": 3, "extreme": 3}[level])
+            self.assertEqual(decision.stats["samples"], 12)
             self.assertEqual(len(review["actions"]), len(Search(seat, LEVELS[level], None).candidates(game)))
             self.assertEqual({record["depth"] for record in review["actions"]}, {depth})
             self.assertEqual(review["recommendation"]["action"], decision.action)
