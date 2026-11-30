@@ -35,6 +35,8 @@ def generate(args):
         manifest = json.loads(path.read_text(encoding='utf-8'))
         if manifest['games'] != args.games or (args.seed is not None and args.seed != manifest['seed']):
             raise ValueError('Resume requires the original game count and seed')
+        if args.worlds is not None and manifest.get('worlds', 2) != args.worlds:
+            raise ValueError('Resume requires the original sample count')
     else:
         files = {}
         for folder in ('gemulator', 'training'):
@@ -46,8 +48,14 @@ def generate(args):
                 target.write_bytes(data)
                 files[relative.as_posix()] = hashlib.sha256(data).hexdigest()
         policies = json.loads(args.params.read_text(encoding='utf-8'))
+        raw = policies if isinstance(policies, list) else [policies]
+        counts = {p.get('levels', {}).get('standard', {}).get('worlds', 12) for p in raw}
+        if args.worlds is None and len(counts) != 1:
+            raise ValueError('Both seats must use the same standard sample count, or specify --worlds')
+        worlds = args.worlds if args.worlds is not None else counts.pop()
         manifest = dict(games=args.games, seed=secrets.randbits(128) if args.seed is None else args.seed,
-                        policies=policies, files=files, source_id=hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest())
+                        worlds=worlds, policies=policies, files=files,
+                        source_id=hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest())
         write_json(path, manifest)
     frozen = str(run / 'frozen')
     sys.path.insert(0, frozen)
@@ -56,7 +64,7 @@ def generate(args):
     policies = [p.to_dict() for p in player_params(manifest['policies'])]
     for policy in policies:
         policy['max_nodes'] = None
-        policy['levels']['standard'] = dict(seconds=None, worlds=2, beam=None, roots=None, depth=2)
+        policy['levels']['standard'] = dict(seconds=None, worlds=manifest.get('worlds', 2), beam=None, roots=None, depth=2)
     directory = run / 'games'
     directory.mkdir(exist_ok=True)
     results, attempt = [], 0
@@ -75,7 +83,8 @@ def generate(args):
             for future in as_completed([pool.submit(worker, task) for task in tasks]):
                 result = future.result()
                 results.append(result)
-                write_json(run / 'results.json', results)
+                if len(results) % 16 == 0 or len(results) == attempt:
+                    write_json(run / 'results.json', results)
                 print(json.dumps(dict(finished=sum(r['status'] == 'finished' for r in results),
                                       target=args.games, attempted=len(results), winners=result['winners'])), flush=True)
     print(json.dumps(dict(finished=sum(r['status'] == 'finished' for r in results),
@@ -183,7 +192,7 @@ def fit(args):
         for row in ordered:
             actor = row['actor']
             assert actor == game['current_player']
-            assert row['stats']['full_width'] and row['stats']['samples'] == 2
+            assert row['stats']['full_width'] and row['stats']['samples'] == manifest.get('worlds', 2)
             assert row['stats']['depth'] in (1, 2) and row['stats']['budget_seconds'] is None
             score = row['stats']['value']
             signal = math.tanh(score / policies[actor].world_value_scale)
@@ -206,12 +215,14 @@ def fit(args):
         policy = normalize_params(config)
         fitted.append(config)
         item = dict(seat=seat, parameters=values, metrics={})
+        training = datasets['train'][seat]
+        prior_weight = sum(w for _, _, w in training)
+        prior = [sum(w for _, y, w in training if y == k) / prior_weight for k in (0, 1, 2)]
         for split in ('train', 'validation'):
             rows = datasets[split][seat]
             total = sum(w for _, _, w in rows)
-            prior = [sum(w for _, y, w in datasets['train'][seat] if y == k) /
-                     sum(w for _, _, w in datasets['train'][seat]) for k in (0, 1, 2)]
             nll = brier = baseline_nll = baseline_brier = 0
+            previous_nll = previous_brier = 0
             bins = [dict(weight=0.0, predicted=0.0, observed=0.0) for _ in range(5)]
             for signal, label, weight in rows:
                 # Invert the known normalization only for the shared runtime
@@ -219,22 +230,27 @@ def fit(args):
                 score = policies[seat].world_value_scale * math.atanh(max(-1 + 1e-12, min(1 - 1e-12, signal)))
                 result = score_win_rate(score, seat, policy)
                 predicted = [result['probabilities'][seat], result['probabilities'][2], result['probabilities'][1-seat]]
+                previous = score_win_rate(score, seat, policies[seat])['probabilities']
+                previous = [previous[seat], previous[2], previous[1-seat]]
                 nll -= weight * math.log(max(1e-12, predicted[label]))
+                previous_nll -= weight * math.log(max(1e-12, previous[label]))
                 baseline_nll -= weight * math.log(max(1e-12, prior[label]))
                 brier += weight * sum((p - (label == i)) ** 2 for i, p in enumerate(predicted))
+                previous_brier += weight * sum((p - (label == i)) ** 2 for i, p in enumerate(previous))
                 baseline_brier += weight * sum((p - (label == i)) ** 2 for i, p in enumerate(prior))
                 bucket = bins[min(4, int(predicted[0] * 5))]
                 bucket['weight'] += weight
                 bucket['predicted'] += weight * predicted[0]
                 bucket['observed'] += weight * (label == 0)
             item['metrics'][split] = dict(positions=len(rows), game_weight=total, nll=nll/total, brier=brier/total,
+                                          previous_nll=previous_nll/total, previous_brier=previous_brier/total,
                                           baseline_nll=baseline_nll/total, baseline_brier=baseline_brier/total,
                                           reliability_bins=[dict(mean_prediction=b['predicted']/b['weight'], observed_win_fraction=b['observed']/b['weight'], weight=b['weight']) for b in bins if b['weight']])
         metrics.append(item)
         print(json.dumps(dict(seat=seat, parameters=values, metrics=item['metrics']['validation'])), flush=True)
     write_json(run / 'positions.json', positions)
     write_json(run / 'calibrated-best.json', fitted)
-    write_json(run / 'calibration.json', dict(games=len(games), training_games=len(games)-len(validation_ids),
+    write_json(run / 'calibration.json', dict(games=len(games), depth=2, worlds=manifest.get('worlds', 2), training_games=len(games)-len(validation_ids),
                validation_games=len(validation_ids), validation_ids=sorted(validation_ids),
                first_wins=sum(r['winners']==[0] for r in games), second_wins=sum(r['winners']==[1] for r in games),
                draws=sum(len(r['winners'])==2 for r in games), metrics=metrics, bounds=bounds))
@@ -246,11 +262,12 @@ def main():
     parser.add_argument('--games', type=int, default=256)
     parser.add_argument('--jobs', type=int, default=min(12, os.cpu_count() or 1))
     parser.add_argument('--seed', type=int)
+    parser.add_argument('--worlds', type=int, help='Override the standard sample count for a new run')
     parser.add_argument('--params', type=Path, default=ROOT / 'config/ai_params_best.json')
     parser.add_argument('--fit', action='store_true', help='Fit only on the saved training split; report the untouched validation split')
     args = parser.parse_args()
-    if args.games < 1 or args.jobs < 1:
-        parser.error('games and jobs must be positive')
+    if args.games < 1 or args.jobs < 1 or (args.worlds is not None and args.worlds < 1):
+        parser.error('games, jobs and worlds must be positive')
     fit(args) if args.fit else generate(args)
 
 
