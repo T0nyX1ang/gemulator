@@ -36,13 +36,11 @@ let replayAnalysisTimer;
 let replayAnalysisRequest = 0;
 let replayAnalysisJob = null;
 let showReplayScores = true;
-let replayAILevel = "extreme";
-let replayTakeMode = "different";
 let replaySelectedTokens = {};
 let busy = false;
 let recordInFlight = false;
-let takeMode = "different";
 let selectedTokens = {};
+let lastTakeColor = null;
 let returnTokens = {};
 let pendingAction = null;
 let plannedReturns = {};
@@ -62,6 +60,31 @@ const AI_LEVEL_NAMES = {
   strong: "深度思考",
   extreme: "极限思考",
 };
+const AI_LEVEL_STORAGE = "gemulator.ai-level";
+
+function savedAILevel(key) {
+  try {
+    const value = localStorage.getItem(`${AI_LEVEL_STORAGE}.${key}`);
+    if (Object.hasOwn(AI_LEVEL_NAMES, value)) return value;
+  } catch {
+    // Games remain playable when browser storage is unavailable.
+  }
+  return null;
+}
+
+function saveAILevel(key, value) {
+  try {
+    localStorage.setItem(`${AI_LEVEL_STORAGE}.${key}`, value);
+  } catch {
+    // The selected level remains in the current game or replay.
+  }
+}
+
+let replayAILevel = savedAILevel("replay") || "extreme";
+
+function preferredAILevels(current) {
+  return current.ai_levels.map((level, seat) => savedAILevel(seat) || level);
+}
 
 function isAITurn() {
   return state?.controllers?.[state.current_player] === "ai";
@@ -417,8 +440,16 @@ function renderTurnHeading() {
   const finished = state.phase === "finished";
   $("#turn-heading").className =
     `turn-heading${finished ? " finished-heading" : ""}`;
-  $("#turn-heading").innerHTML =
-    `<h2><span class="turn-light"></span>${finished ? "对局结束" : `${escapeHTML(player.name)}的回合`}${replay ? '<small>复盘</small>' : ""}</h2>${state.final_round && !finished ? '<span class="final-round-banner">最后一轮</span>' : ""}`;
+  const round = finished ? "已结束" : `第 ${state.round} 轮`;
+  const finalRound = state.final_round && !finished
+    ? '<span class="final-round-banner">最后一轮</span>'
+    : "";
+  $("#turn-heading").innerHTML = `
+    <h2><span class="turn-light"></span><span>${finished ? "对局结束" : `${escapeHTML(player.name)}的回合`}</span>${replay ? '<small>复盘</small>' : ""}</h2>
+    <div class="game-meta">
+      <span class="round-indicator" id="round-indicator">${round}</span>
+      ${finalRound}
+    </div>`;
 }
 
 function isValidTake() {
@@ -522,29 +553,15 @@ function isValidReplayTake() {
   );
 }
 
-function differentTakeLabel(count) {
-  return count === 1 ? "单色 1 枚" : `异色 ${count || 3} 枚`;
-}
-
 function renderReplayTakeSelector(body) {
   body.className = "action-body replay-take-panel";
-  const differentCount = differentTakeCount();
-  const pairAvailable = COLORS.some((color) => state.bank[color] >= 4);
   const enabled =
     state.phase === "action" && !replay.loading && !replay.playing;
-  const differentLabel = differentTakeLabel(differentCount);
-  body.innerHTML = `<div class="take-controls"><div class="mode-toggle" role="group" aria-label="模拟拿取方式" title="仅模拟，不会落子。同色拿取需库存至少 4 枚。"><button data-replay-mode="different" class="${replayTakeMode === "different" ? "selected" : ""}" aria-pressed="${replayTakeMode === "different"}" ${enabled && differentCount ? "" : "disabled"}>${differentLabel}</button><button data-replay-mode="same" class="${replayTakeMode === "same" ? "selected" : ""}" aria-pressed="${replayTakeMode === "same"}" ${enabled && pairAvailable ? "" : "disabled"}>同色 2 枚</button></div></div>
-    <div class="bank-grid">${TOKEN_COLORS.map((color) => {
+  const pairSelected = Object.values(replaySelectedTokens).includes(2);
+  body.innerHTML = `<div class="bank-grid">${TOKEN_COLORS.map((color) => {
       const canPair = state.bank[color] >= 4;
-      const switchesToDifferent =
-        replayTakeMode === "same" &&
-        total(replaySelectedTokens) === 2 &&
-        !replaySelectedTokens[color];
-      const disabled =
-        !enabled ||
-        color === "gold" ||
-        state.bank[color] === 0 ||
-        (replayTakeMode === "same" && !canPair && !switchesToDifferent);
+      const switchesToDifferent = pairSelected && !replaySelectedTokens[color];
+      const disabled = !enabled || color === "gold" || state.bank[color] === 0;
       const hint =
         color === "gold"
           ? "黄金只能通过预留卡牌获得"
@@ -574,10 +591,7 @@ function renderReplayTakeValue() {
   else if (!differentTakeCount())
     message = "普通宝石已耗尽，没有合法拿取组合。";
   else if (!isValidReplayTake())
-    message =
-      replayTakeMode === "same"
-        ? "请选择库存至少 4 枚的一种颜色。"
-        : `选满 ${differentTakeCount()} 种颜色后显示组合评分，也可选同色 2 枚。`;
+    message = `选满 ${differentTakeCount()} 种颜色后显示评分。库存至少 4 枚时，可连点同色两次。`;
   else if (!showReplayScores)
     message = "勾选“显示 AI 评分”可查看此组合的价值。";
   else if (replay.analysisStatus === "error")
@@ -600,7 +614,21 @@ function renderReplayTakeValue() {
   if (result.innerHTML !== message) result.innerHTML = message;
 }
 
-function selectReplayToken(color) {
+function selectTakeToken(tokens, color, canPair) {
+  const pair = COLORS.find((c) => tokens[c] === 2);
+  if (pair) return pair === color ? {} : { [pair]: 1, [color]: 1 };
+  if (tokens[color]) {
+    if (Object.keys(tokens).length === 1 && canPair) return { [color]: 2 };
+    delete tokens[color];
+  } else if (total(tokens) < differentTakeCount()) {
+    tokens[color] = 1;
+  } else {
+    toast(`最多选择 ${differentTakeCount()} 种颜色，请先取消一种。`);
+  }
+  return tokens;
+}
+
+function selectReplayToken(color, consecutive) {
   if (
     !replay ||
     replay.loading ||
@@ -610,27 +638,7 @@ function selectReplayToken(color) {
     !state.bank[color]
   )
     return;
-  if (replayTakeMode === "same") {
-    const previous = Object.keys(replaySelectedTokens)[0];
-    if (previous && previous !== color) {
-      replayTakeMode = "different";
-      replaySelectedTokens = { [previous]: 1, [color]: 1 };
-    } else
-      replaySelectedTokens = replaySelectedTokens[color] ? {} : { [color]: 2 };
-  } else if (replaySelectedTokens[color]) {
-    if (
-      Object.keys(replaySelectedTokens).length === 1 &&
-      state.bank[color] >= 4
-    ) {
-      replayTakeMode = "same";
-      replaySelectedTokens = { [color]: 2 };
-    } else delete replaySelectedTokens[color];
-  } else if (total(replaySelectedTokens) < differentTakeCount())
-    replaySelectedTokens[color] = 1;
-  else {
-    toast(`最多选择 ${differentTakeCount()} 种颜色，请先取消一种。`);
-    return;
-  }
+  replaySelectedTokens = selectTakeToken(replaySelectedTokens, color, consecutive && state.bank[color] >= 4);
   renderAction();
 }
 
@@ -674,32 +682,13 @@ function renderAction() {
       .join("")}`;
     return;
   }
-  const differentCount = differentTakeCount();
-  const pairAvailable = COLORS.some(canTakePair);
-  if (takeMode === "same" && !pairAvailable) {
-    takeMode = "different";
-    selectedTokens = {};
-  }
   const chosen = total(selectedTokens);
-  const instruction =
-    differentCount === 3
-      ? "三色各取 1 枚，或库存 ≥4 时取同色 2 枚。"
-      : differentCount
-        ? `只剩 ${differentCount} 种普通颜色，可各取 1 枚，共 ${differentCount} 枚。${pairAvailable ? "库存 ≥4 的颜色也可取同色 2 枚。" : ""}`
-        : "普通宝石已耗尽，请选择购买或预留卡牌。";
-  const differentLabel = differentTakeLabel(differentCount);
+  const pairSelected = Object.values(selectedTokens).includes(2);
   body.className = "action-body take-action";
-  body.innerHTML = `<div class="take-controls"><div class="mode-toggle" role="group" aria-label="拿取方式" title="${instruction}"><button data-mode="different" class="${takeMode === "different" ? "selected" : ""}" aria-pressed="${takeMode === "different"}" ${differentCount ? "" : "disabled"}>${differentLabel}</button><button data-mode="same" class="${takeMode === "same" ? "selected" : ""}" aria-pressed="${takeMode === "same"}" ${pairAvailable ? "" : "disabled"}>同色 2 枚</button></div></div>
-    <div class="bank-grid">${TOKEN_COLORS.map((c) => {
+  body.innerHTML = `<div class="bank-grid">${TOKEN_COLORS.map((c) => {
       const pairAvailable = canTakePair(c);
-      const switchesToDifferent =
-        takeMode === "same" &&
-        total(selectedTokens) === 2 &&
-        !selectedTokens[c];
-      const disabled =
-        c === "gold" ||
-        state.bank[c] === 0 ||
-        (takeMode === "same" && !pairAvailable && !switchesToDifferent);
+      const switchesToDifferent = pairSelected && !selectedTokens[c];
+      const disabled = c === "gold" || state.bank[c] === 0;
       const hint =
         c === "gold"
           ? "黄金只能通过预留卡牌获得"
@@ -1056,12 +1045,11 @@ function exitReplay() {
   replayRequest++;
   replay = null;
   replaySelectedTokens = {};
-  replayTakeMode = "different";
+  lastTakeColor = null;
   closeDialogs();
   state = liveState;
   selectedTokens = {};
   returnTokens = {};
-  takeMode = "different";
   render();
   scheduleAI();
 }
@@ -1075,7 +1063,7 @@ async function seekReplay(step, { keepPlaying = false } = {}) {
   const target = Math.max(0, Math.min(liveState.history_length, step));
   replay.loading = true;
   replaySelectedTokens = {};
-  replayTakeMode = "different";
+  lastTakeColor = null;
   closeDialogs();
   renderAction();
   renderReplayControls();
@@ -1194,12 +1182,6 @@ function render() {
   renderLog();
   renderAIControls();
   renderReplayControls();
-  $("#round-indicator").textContent =
-    state.phase === "finished" ? "已结束" : `第 ${state.round} 轮`;
-  $("#legend-colors").innerHTML = COLORS.map(
-    (c) =>
-      `<span class="legend-color" style="${gemStyle(c)}">${gemIcon(c)}${GEMS[c].name}</span>`,
-  ).join("");
   $("#game").setAttribute("aria-busy", "false");
 }
 
@@ -1267,8 +1249,8 @@ function acceptState(updated, { handoff = true } = {}) {
     replay = null;
   }
   state = updated;
-  takeMode = "different";
   selectedTokens = {};
+  lastTakeColor = null;
   returnTokens = {};
   render();
   const restarted = previous && previous.session_id !== state.session_id;
@@ -1343,7 +1325,24 @@ async function refresh() {
   if (busy || fetching) return;
   fetching = true;
   try {
-    const updated = await api("/api/state");
+    let updated = await api("/api/state");
+    if (!liveState && updated.revision === 1 && updated.controllers.includes("ai")) {
+      const levels = preferredAILevels(updated);
+      if (levels.some((level, seat) => level !== updated.ai_levels[seat])) {
+        try {
+          updated = await api("/api/ai-control", {
+            method: "POST",
+            body: JSON.stringify({
+              ai_levels: levels,
+              revision: updated.revision,
+              session_id: updated.session_id,
+            }),
+          });
+        } catch {
+          updated = await api("/api/state");
+        }
+      }
+    }
     if (
       !liveState ||
       liveState.session_id !== updated.session_id ||
@@ -1466,7 +1465,7 @@ async function updateAIControl(change, restartThinking = false) {
         });
         if (restart) aiRestart = restart;
         acceptState(updated);
-        break;
+        return updated;
       } catch (error) {
         if (error.status !== 409 || attempt === 1) throw error;
         acceptState(await api("/api/state"));
@@ -1487,10 +1486,11 @@ function setAIAutoplay(running) {
   return updateAIControl(() => ({ running }));
 }
 
-function setAILevel(player, level) {
-  return updateAIControl((current) => ({
+async function setAILevel(player, level) {
+  const updated = await updateAIControl((current) => ({
     ai_levels: current.ai_levels.map((value, seat) => seat === player ? level : value),
   }), true);
+  if (updated) saveAILevel(player, updated.ai_levels[player]);
 }
 
 function findCard(cardId) {
@@ -1725,6 +1725,11 @@ window.addEventListener("scroll", (event) => {
 
 document.addEventListener("click", (event) => {
   const button = event.target.closest("button");
+  const taking = button?.matches(".bank-token[data-color], .bank-token[data-replay-color]") &&
+    !button.disabled && !busy;
+  const color = taking ? button.dataset.replayColor || button.dataset.color : null;
+  const consecutive = color !== null && color === lastTakeColor;
+  lastTakeColor = color;
   if (!button) return;
   if (button.hasAttribute("data-close-bonus")) {
     hideBonusCards();
@@ -1807,13 +1812,12 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (button.dataset.replayColor) {
-    selectReplayToken(button.dataset.replayColor);
+    selectReplayToken(color, consecutive);
     return;
   }
-  if (button.dataset.replayMode || button.id === "replay-take-clear") {
+  if (button.id === "replay-take-clear") {
     if (!replay || replay.loading || replay.playing || state.phase !== "action")
       return;
-    if (button.dataset.replayMode) replayTakeMode = button.dataset.replayMode;
     replaySelectedTokens = {};
     renderAction();
     return;
@@ -1834,32 +1838,8 @@ document.addEventListener("click", (event) => {
     openCard(button.dataset.card);
     return;
   }
-  if (button.dataset.mode) {
-    takeMode = button.dataset.mode;
-    selectedTokens = {};
-    renderAction();
-  } else if (button.dataset.color) {
-    const color = button.dataset.color;
-    if (takeMode === "same") {
-      const previousColor = Object.keys(cleanTokens(selectedTokens))[0];
-      if (previousColor && previousColor !== color) {
-        takeMode = "different";
-        selectedTokens = { [previousColor]: 1, [color]: 1 };
-      } else selectedTokens = selectedTokens[color] ? {} : { [color]: 2 };
-    } else if (selectedTokens[color]) {
-      if (
-        Object.keys(cleanTokens(selectedTokens)).length === 1 &&
-        canTakePair(color)
-      ) {
-        takeMode = "same";
-        selectedTokens = { [color]: 2 };
-      } else delete selectedTokens[color];
-    } else if (total(selectedTokens) < differentTakeCount())
-      selectedTokens[color] = 1;
-    else {
-      toast("最多选择三种颜色。先取消一种，再选择新的颜色。");
-      return;
-    }
+  if (button.matches(".bank-token[data-color]")) {
+    selectedTokens = selectTakeToken(selectedTokens, color, consecutive && canTakePair(color));
     renderAction();
   } else if (button.id === "clear-selection") {
     selectedTokens = {};
@@ -1948,6 +1928,7 @@ $("#replay-scores-toggle").addEventListener("change", (event) => {
 });
 $("#replay-ai-level").addEventListener("change", (event) => {
   replayAILevel = event.target.value;
+  saveAILevel("replay", replayAILevel);
   invalidateReplayAnalysis();
   scheduleReplayAnalysis();
   renderReplayAnalysis();
@@ -1984,6 +1965,7 @@ $("#new-game-form").addEventListener("submit", async (event) => {
       body: JSON.stringify({
         names,
         controllers,
+        ai_levels: preferredAILevels(liveState),
         revision: state.revision,
         session_id: state.session_id,
       }),

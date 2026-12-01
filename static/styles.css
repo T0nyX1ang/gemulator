@@ -354,14 +354,6 @@ select:focus-visible {
   padding: 30px 4.1% 0;
 }
 
-.table-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 30px;
-  gap: 20px;
-}
-
 .eyebrow {
   font-size: 9px;
   letter-spacing: 2.5px;
@@ -370,19 +362,14 @@ select:focus-visible {
   font-weight: 600;
 }
 
-h1 {
-  font-family: "Noto Serif SC", "Songti SC", SimSun, serif;
-  font-size: 26px;
-  letter-spacing: 2px;
-  line-height: 1.5;
-  margin: 0;
-  font-weight: 500;
-}
-
 .game-meta {
   display: flex;
   align-items: center;
-  gap: 20px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+  margin-right: 8px;
   font-size: 11px;
 }
 
@@ -393,25 +380,6 @@ h1 {
   background: var(--surface-soft, #f0f2e9);
   color: var(--text-strong, #5d735e);
   white-space: nowrap;
-}
-
-.target {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-secondary, #8c8d7b);
-  white-space: nowrap;
-}
-
-.target svg {
-  color: var(--text-gold, #b29a62);
-  width: 18px;
-}
-
-.target strong {
-  font-size: 18px;
-  font-family: Georgia, serif;
-  color: var(--text-gold, #9a814b);
 }
 
 .game-layout {
@@ -988,33 +956,6 @@ h1 {
   color: var(--text-muted, #b4b6a5);
 }
 
-.board-legend {
-  font-size: 8px;
-  color: var(--text-muted, #a1a38e);
-  line-height: 1.8;
-  margin: 17px 0 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.legend-colors {
-  display: flex;
-  gap: 13px;
-}
-
-.legend-color {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
-}
-
-.legend-color svg {
-  color: var(--gem);
-  width: 11px;
-  height: 11px;
-}
-
 .action-panel {
   background: var(--surface-elevated, #fdfcf6);
   border: 1px solid var(--border-color, #dce1d2);
@@ -1071,30 +1012,6 @@ h1 {
   color: var(--text-secondary, #849178);
   line-height: 1.7;
   margin: 0 0 14px;
-}
-
-.mode-toggle {
-  display: flex;
-  background: var(--surface-soft, #efefe6);
-  padding: 3px;
-  border-radius: 5px;
-  margin-bottom: 17px;
-}
-
-.mode-toggle button {
-  flex: 1;
-  border: 0;
-  background: none;
-  border-radius: 3px;
-  font-size: 10px;
-  color: var(--text-muted, #9ca18c);
-  padding: 7px 0;
-}
-
-.mode-toggle button.selected {
-  background: var(--surface-accent, #fdfcf6);
-  color: var(--text-strong, #4e6b48);
-  box-shadow: 0 1px 4px #2938260a;
 }
 
 .bank-grid {
@@ -1257,11 +1174,6 @@ h1 {
   color: var(--text-muted, #a1a68d);
   margin: 10px 0 0;
   line-height: 1.8;
-}
-
-.activity-panel {
-  margin-top: 24px;
-  padding-top: 19px;
 }
 
 .live-label {
@@ -1924,13 +1836,6 @@ h1 {
     font-size: 8px;
   }
 
-  .table-heading {
-    margin-bottom: 25px;
-  }
-
-  .legend-colors {
-    gap: 10px;
-  }
 }
 
 @media (max-width: 1023px) {
@@ -2045,14 +1950,6 @@ h1 {
     font-size: 10px;
   }
 
-  .table-heading h1 {
-    font-size: 23px;
-  }
-
-  .game-meta {
-    gap: 13px;
-  }
-
   .section-label > span:last-child {
     font-size: 9px;
   }
@@ -2115,44 +2012,13 @@ h1 {
     padding: 22px 16px 0;
   }
 
-  .table-heading {
-    gap: 12px;
-    margin-bottom: 23px;
-    align-items: flex-end;
-  }
-
-  .table-heading .eyebrow {
-    font-size: 7px;
-    letter-spacing: 1.7px;
-  }
-
-  .table-heading h1 {
-    font-size: 20px;
-    letter-spacing: 1px;
-  }
-
   .game-meta {
-    gap: 8px;
-    flex-direction: column;
-    align-items: flex-end;
+    gap: 5px;
     font-size: 9px;
   }
 
   .round-indicator {
     padding: 5px 9px;
-  }
-
-  .target {
-    gap: 4px;
-  }
-
-  .target svg {
-    width: 14px;
-    height: 14px;
-  }
-
-  .target strong {
-    font-size: 15px;
   }
 
   .game-layout {
@@ -2391,20 +2257,6 @@ h1 {
     margin-top: 22px;
   }
 
-  .board-legend {
-    font-size: 8px;
-    gap: 8px;
-    margin-top: 13px;
-  }
-
-  .legend-colors {
-    gap: 12px;
-  }
-
-  .legend-color {
-    font-size: 8px;
-  }
-
   .action-column {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -2440,11 +2292,6 @@ h1 {
 
   .action-body {
     padding: 17px 18px;
-  }
-
-  .mode-toggle {
-    max-width: 260px;
-    margin-bottom: 20px;
   }
 
   .bank-grid {
@@ -2578,10 +2425,6 @@ h1 {
     font-size: 9px;
   }
 
-  .table-heading h1 {
-    font-size: 18px;
-  }
-
   .page {
     padding-left: 12px;
     padding-right: 12px;
@@ -2654,10 +2497,6 @@ h1 {
     gap: 5px;
   }
 
-  .legend-colors {
-    gap: 8px;
-  }
-
   .card-center {
     font-size: 6px;
   }
@@ -2718,8 +2557,7 @@ h1 {
 .selection-summary,
 .action-hint,
 .panel-caption,
-.activity li,
-.board-legend {
+.activity li {
   font-size: 10px;
 }
 
@@ -2752,8 +2590,7 @@ h1 {
   .bank-name,
   .action-hint,
   .panel-caption,
-  .activity li,
-  .board-legend {
+  .activity li {
     font-size: 9px;
   }
 
@@ -4183,8 +4020,8 @@ h1 {
 /* The same compact, six-column bank is used in live games and replays. */
 .board > .action-panel {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px 16px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
   padding: 14px 16px;
 }
 
@@ -4201,9 +4038,11 @@ h1 {
 
 .board .turn-heading h2 {
   font-size: 14px;
+  min-width: 0;
 }
 
 .turn-heading h2 small {
+  flex-shrink: 0;
   font-size: 10px;
   font-weight: 400;
   color: var(--muted);
@@ -4219,26 +4058,7 @@ h1 {
   display: contents;
 }
 
-.board .action-panel:has(.take-controls) .turn-heading {
-  grid-column: 1;
-  grid-row: 1;
-}
-
-.take-controls {
-  grid-column: 2;
-  grid-row: 1;
-  min-width: 0;
-}
-
-.take-controls .mode-toggle {
-  width: 190px;
-  max-width: 100%;
-  margin: 0;
-}
-
 .board .action-panel .bank-grid {
-  grid-column: 1/-1;
-  grid-row: 2;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 6px;
   padding: 5px 0;
@@ -4276,8 +4096,6 @@ h1 {
 }
 
 .take-footer {
-  grid-column: 1/-1;
-  grid-row: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4305,24 +4123,16 @@ h1 {
 }
 
 .take-action > #pass-button {
-  grid-column: 1/-1;
-  grid-row: 4;
   justify-self: end;
 }
 
 .board #replay-take-value {
-  grid-column: 1/-1;
-  grid-row: 4;
   margin: 0;
 }
 
 .simulation-note {
   font-size: 10px;
   color: var(--muted);
-}
-
-.action-column .activity-panel {
-  margin-top: 0;
 }
 
 .game-layout > .action-column {
@@ -4336,26 +4146,10 @@ h1 {
 
 @media (max-width: 760px) {
   .board > .action-panel {
-    grid-template-columns: minmax(0, 1fr);
     padding: 12px;
   }
 
-  .board .take-controls {
-    grid-column: 1;
-    grid-row: 2;
-  }
-
   .board .action-panel .bank-grid {
-    grid-row: 3;
     gap: 3px;
-  }
-
-  .board .take-footer {
-    grid-row: 4;
-  }
-
-  .board #replay-take-value,
-  .board .take-action > #pass-button {
-    grid-row: 5;
   }
 }
