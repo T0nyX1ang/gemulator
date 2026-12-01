@@ -311,7 +311,8 @@ class Application:
             return {"cached": cached}
         if follower:
             return {"id": job["id"], "follower": True}
-        return dict(job["input"], id=job["id"], params=job["input"]["params"].to_dict())
+        return dict(job["input"], id=job["id"], params=job["input"]["params"].to_dict(),
+                    player_policies=[policy.to_dict() for policy in job["input"]["player_policies"]])
 
     def complete_analysis(self, identifier, result):
         return self.store.complete_analysis(identifier, result)

@@ -25,7 +25,7 @@ from ..compat import (
 from ..compat import merge_maps as _merge_maps
 from ..engine import RuleError, apply_action, default_payment, legal_actions, legal_takes
 from .parallel import WorkerError, counters, position_context, run_worlds, should_parallel
-from .params import DEFAULT_AI_PARAMS, normalize_params
+from .params import DEFAULT_AI_PARAMS, normalize_params, player_params
 from .runtime import BATCH_PLAYER_EVALUATION, COMPACT_SEARCH_CACHES, cache_key, cache_key_value, root_moves, sort_by
 from .runtime import exchange_key as _exchange_key
 from .runtime import position_key as _position_key
@@ -1653,10 +1653,10 @@ def _card_potential(game, owner, card_id, params=DEFAULT_AI_PARAMS):
     return utility / _eta(player, card_id, game["bank"], owned, params) ** params.target_eta_power
 
 
-def _analysis_belief(view):
+def _analysis_belief(view, *, public_only=False):
     """Use the actor's knowledge, or common public knowledge for an observer."""
     belief = deepcopy(view)
-    if view["viewer"] != view["current_player"]:
+    if public_only or view["viewer"] != view["current_player"]:
         for player in belief["players"]:
             public = {card["id"] for card in player.get("public_reserved", [])}
             player["reserved"] = [card if card.get("id") in public else {"hidden": True, "level": card["level"]}
@@ -1666,11 +1666,7 @@ def _analysis_belief(view):
 
 
 def score_win_rate(score, actor, params=None, *, winners=None):
-    """Map the existing AI score into coherent win/draw/loss probabilities.
-
-    The score's existing bounded world signal is reused as the only feature.
-    Calibration never selects moves or performs additional world sampling.
-    """
+    """Convert a single action score for comparison with older calibration runs."""
     policy = normalize_params(params)
     if winners is not None:
         return {"method": "terminal", "probabilities": [float(winners == [0]), float(winners == [1]), float(len(winners) == 2)],
@@ -1679,22 +1675,72 @@ def score_win_rate(score, actor, params=None, *, winners=None):
     advantage = policy.win_rate_advantage_weight * signal + policy.win_rate_score_bias
     margin = policy.win_rate_draw_margin
 
-    def logistic(value):
-        if value >= 0:
-            return 1 / (1 + math.exp(-value))
-        exponential = math.exp(value)
-        return exponential / (1 + exponential)
-
-    win, loss = logistic(advantage - margin), logistic(-advantage - margin)
-    probabilities = [0.0, 0.0, max(0.0, 1 - win - loss)]
-    probabilities[actor], probabilities[1 - actor] = win, loss
+    probabilities = _outcome_probabilities(advantage, margin)
+    if actor == 1:
+        probabilities[0], probabilities[1] = probabilities[1], probabilities[0]
     return {"method": "score_conversion", "probabilities": probabilities,
             "actor": actor,
             "score": score, "signal": signal, "params_id": policy.fingerprint,
             "calibration_depth": 2}
 
 
-def analyze_position(view, level=ANALYSIS_LEVEL, *, time_limit=None, max_nodes=None, seed=None, cancelled=None, recent_positions=None, actual_operation=None, params=None):
+def _logistic(value):
+    if value >= 0:
+        return 1 / (1 + math.exp(-value))
+    exponential = math.exp(value)
+    return exponential / (1 + exponential)
+
+
+def _outcome_probabilities(advantage, margin):
+    first = _logistic(advantage - margin)
+    second = _logistic(-advantage - margin)
+    return [first, second, max(0.0, 1 - (first + second)) if margin else 0.0]
+
+
+def public_seat_scores(view, policies, *, cancelled=None):
+    """Evaluate the same public board for both seats using shared samples."""
+    belief = _analysis_belief(view, public_only=True)
+    has_hidden = any(card.get("hidden") for player in belief["players"] for card in player["reserved"])
+    # Without hidden reservations, deck order cannot affect this board score.
+    if has_hidden:
+        count = policies[0].levels.standard.worlds
+        rng = random.Random(_public_seed(belief))
+        worlds = (sample_position(belief, rng) for _ in range(count))
+    else:
+        count = 1
+        players = [{"tokens": p["tokens"], "cards": [card["id"] for card in p["cards"]],
+                    "reserved": [card["id"] for card in p["reserved"]], "nobles": p["nobles"]}
+                   for p in belief["players"]]
+        worlds = ({"players": players, "bank": belief["bank"],
+                   "market": {tier: [card["id"] for card in row] for tier, row in belief["market"].items()},
+                   "nobles": [n["id"] for n in belief["nobles"]]},)
+    totals = [0.0, 0.0]
+    for world in worlds:
+        if cancelled is not None and cancelled():
+            raise SearchStopped()
+        for seat, policy in enumerate(policies):
+            own = _player_value(world, seat, policy)
+            other = _player_value(world, 1 - seat, policy)
+            totals[seat] += own - policy.opponent_value_weight * other
+    scores = [value / count for value in totals]
+    signal = (math.tanh(scores[0] / policies[0].world_value_scale)
+              - math.tanh(scores[1] / policies[1].world_value_scale)) / 2
+    return scores, signal, count
+
+
+def symmetric_win_rate(view, policies, *, cancelled=None):
+    if view["phase"] == "finished":
+        return score_win_rate(None, view["current_player"], winners=view["winners"])
+    scores, signal, samples = public_seat_scores(view, policies, cancelled=cancelled)
+    # The first profile supplies the shared coefficients in first-seat order.
+    calibration = policies[0]
+    advantage = calibration.win_rate_advantage_weight * signal + calibration.win_rate_score_bias
+    return {"method": "symmetric_score_conversion", "information_scope": "public",
+            "probabilities": _outcome_probabilities(advantage, calibration.win_rate_draw_margin),
+            "scores": scores, "signal": signal, "samples": samples, "calibration_depth": 2}
+
+
+def analyze_position(view, level=ANALYSIS_LEVEL, *, time_limit=None, max_nodes=None, seed=None, cancelled=None, recent_positions=None, actual_operation=None, params=None, player_policies=None):
     """Rate visible targets and blind-draw expectations at the requested level.
 
     The observer's hidden cards are never disclosed. When the observer is not
@@ -1714,8 +1760,9 @@ def analyze_position(view, level=ANALYSIS_LEVEL, *, time_limit=None, max_nodes=N
               "cards": {}, "decks": {}, "hidden_reserved": [], "actions": [],
               "take_options": [], "actual_operation": None,
               "recommendation": None, "stats": {"params_id": policy.fingerprint, "depth": 0, "nodes": 0, "samples": 0, "elapsed_ms": 0}}
+    policies = player_params(policy if player_policies is None else player_policies)
     if view["phase"] == "finished":
-        result["win_rate"] = score_win_rate(None, actor, policy, winners=view["winners"])
+        result["win_rate"] = symmetric_win_rate(view, policies)
         return result
     belief = _analysis_belief(view)
     root_cards = {card["id"] for level in ("1", "2", "3") for card in belief["market"][level]}
@@ -1753,7 +1800,6 @@ def analyze_position(view, level=ANALYSIS_LEVEL, *, time_limit=None, max_nodes=N
         if decision.action.get("followups"):
             result["recommendation"]["followups"] = decision.action["followups"]
         result["stats"] = decision.stats
-        result["win_rate"] = score_win_rate(decision.stats["value"], actor, policy)
     except RuleError:
         # The actor may only be able to buy a private reserved card. Do not
         # invent an identifiable action for the observer's sampled hand.
@@ -1787,8 +1833,7 @@ def analyze_position(view, level=ANALYSIS_LEVEL, *, time_limit=None, max_nodes=N
                 values, depth = deeper, settings["depth"]
         value = round(_combine_world_values(values, policy), 2)
         result["stats"].update(counters(search), depth=depth, value=value, full_width=search.full_width)
-        result["win_rate"] = score_win_rate(value, actor, policy)
-        result["win_rate"]["evaluation_source"] = "hidden_action_expectation"
+    result["win_rate"] = symmetric_win_rate(view, policies, cancelled=cancelled)
     actions = [_merge_maps({'action': {key: value for (key, value) in move.items() if key != 'followups'}}, {'followups': deepcopy(move['followups'])} if move.get('followups') else {}, {'score': round(value, 2), 'depth': result['stats']['depth']})
                for value, move, _ in records]
     result["actions"] = actions

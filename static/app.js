@@ -785,7 +785,8 @@ function renderActualOperation() {
   renderWinRate();
   const box = $("#replay-actual");
   const entry = replay && liveState.log[replay.step + 1];
-  box.hidden = !replay || (!entry && !replay.analysis?.win_rate && state.phase !== "finished") || !showReplayScores || replay.loading;
+  box.hidden = !replay || !showReplayScores || replay.loading ||
+    (!entry && (state.phase === "finished" || !replay.analysis?.win_rate));
   const score = $("#replay-actual-score");
   score.hidden = true;
   score.textContent = "";
@@ -793,11 +794,11 @@ function renderActualOperation() {
   $("#replay-decision-context").textContent = "";
   if (box.hidden) return;
   if (!entry) {
-    $("#replay-actual-title").textContent = state.phase === "finished" ? "终局结果" : "当前局面";
+    $("#replay-actual-title").textContent = "当前局面";
     $("#replay-actual-description").textContent = "";
-    $("#replay-actual-label").textContent = state.phase === "finished" ? "" : "复盘重算评分";
+    $("#replay-actual-label").textContent = "复盘重算评分";
     const value = replay.analysis?.recommendation?.score;
-    if (state.phase !== "finished" && Number.isFinite(value)) {
+    if (Number.isFinite(value)) {
       score.textContent = formatAIScore(value);
       score.hidden = false;
     }
@@ -1039,7 +1040,8 @@ function renderWinRate() {
     if (rate.method !== "terminal" && value < 0.0005) return "<0.1%";
     return `${(value * 100).toFixed(1)}%`;
   };
-  box.textContent = `${state.players[0].name}胜率 ${percent(rate.probabilities[0])} · ${state.players[1].name}胜率 ${percent(rate.probabilities[1])} · 平局概率 ${percent(rate.probabilities[2])}`;
+  const label = rate.method === "terminal" ? "终局结果" : "当前胜率";
+  box.textContent = `${label} · ${state.players[0].name}胜率 ${percent(rate.probabilities[0])} · ${state.players[1].name}胜率 ${percent(rate.probabilities[1])} · 平局概率 ${percent(rate.probabilities[2])}`;
   box.hidden = false;
 }
 

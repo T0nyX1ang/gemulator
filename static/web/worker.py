@@ -72,6 +72,7 @@ def calculate():
                   "steps": [{"command": command, "metadata": metadata} for before, after, command, metadata in transitions]}
     else:
         result = analyze_position(job["view"], level=job["level"], params=job["params"],
+                                  player_policies=job["player_policies"],
                                   recent_positions=tuples(job["recent_positions"]), actual_operation=job["actual_operation"])
         result["stats"]["elapsed_ms"] = round((perf_counter() - calculation_started) * 1000)
     calculation = None

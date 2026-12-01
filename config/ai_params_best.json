@@ -87,9 +87,6 @@
     "terminal_threshold": 90000.0,
     "terminal_point_value": 30.0,
     "world_value_scale": 37.93844605487741,
-    "win_rate_advantage_weight": 3.738455214270668,
-    "win_rate_score_bias": 0.5345572450927173,
-    "win_rate_draw_margin": 0.01675714237325706,
     "no_progress_penalty": 3.94174645409609,
     "repetition_penalty": 3.535136241058089,
     "path_cycle_penalty": 6.0,
@@ -117,7 +114,10 @@
     "defense_max_eta": 2.0,
     "defense_wide_width": 9,
     "defense_wide_slots": 2,
-    "defense_narrow_slots": 1
+    "defense_narrow_slots": 1,
+    "win_rate_advantage_weight": 3.4937550846983223,
+    "win_rate_score_bias": 0.5773425692368545,
+    "win_rate_draw_margin": 0.015702909703216313
   },
   {
     "levels": {
@@ -207,9 +207,6 @@
     "terminal_threshold": 90000.0,
     "terminal_point_value": 30.0,
     "world_value_scale": 61.80499857156583,
-    "win_rate_advantage_weight": 3.6222751007243055,
-    "win_rate_score_bias": -0.8150468237746864,
-    "win_rate_draw_margin": 0.0159968096661591,
     "no_progress_penalty": 11.877875917588483,
     "repetition_penalty": 2.630260109618031,
     "path_cycle_penalty": 6.0,
@@ -237,6 +234,9 @@
     "defense_max_eta": 2.0,
     "defense_wide_width": 9,
     "defense_wide_slots": 2,
-    "defense_narrow_slots": 1
+    "defense_narrow_slots": 1,
+    "win_rate_advantage_weight": 3.4937550846983223,
+    "win_rate_score_bias": 0.5773425692368545,
+    "win_rate_draw_margin": 0.015702909703216313
   }
 ]

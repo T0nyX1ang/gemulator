@@ -213,20 +213,5 @@
     "path": "token_soft_cap",
     "minimum": 1,
     "maximum": 4
-  },
-  {
-    "path": "win_rate_advantage_weight",
-    "minimum": 0.05,
-    "maximum": 16
-  },
-  {
-    "path": "win_rate_score_bias",
-    "minimum": -8,
-    "maximum": 8
-  },
-  {
-    "path": "win_rate_draw_margin",
-    "minimum": 0,
-    "maximum": 4
   }
 ]

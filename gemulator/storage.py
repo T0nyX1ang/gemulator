@@ -246,6 +246,7 @@ class GameStore:
                        "input": {"view": snapshot(historical, viewer), "level": level,
                                  "recent_positions": self._recent_positions(step),
                                  "actual_operation": self._actual_operation(step),
+                                 "player_policies": self._ai_params,
                                  "params": self._ai_params[historical["current_player"]]}}
                 self._analysis_job = job
             return job, follower, None

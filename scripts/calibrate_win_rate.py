@@ -93,7 +93,13 @@ def generate(args):
                          draws=sum(r['winners'] == [0, 1] for r in results))), flush=True)
 
 
-FIELDS = ('win_rate_advantage_weight', 'win_rate_score_bias', 'win_rate_draw_margin')
+# These bounds belong to the outcome fit, independently of strategy mutation.
+CALIBRATION_BOUNDS = {
+    'win_rate_advantage_weight': (0.05, 16),
+    'win_rate_score_bias': (-8, 8),
+    'win_rate_draw_margin': (0, 4),
+}
+FIELDS = tuple(CALIBRATION_BOUNDS)
 
 
 def fit_coefficients(rows, bounds):
@@ -151,18 +157,7 @@ def fit_coefficients(rows, bounds):
     return dict(zip(FIELDS, values))
 
 
-def fit(args):
-    sys.path.insert(0, str(ROOT))
-    from gemulator.ai.core import score_win_rate
-    from gemulator.ai.params import player_params, normalize_params
-    from gemulator import engine
-    from training.training_matches import apply_turn
-    run = args.run.resolve()
-    manifest = json.loads((run / 'manifest.json').read_text(encoding='utf-8'))
-    results = json.loads((run / 'results.json').read_text(encoding='utf-8'))
-    games = [r for r in results if r['status'] == 'finished']
-    if len(games) != manifest['games'] or len({r['seed'] for r in games}) != len(games):
-        raise ValueError('Calibration requires all distinct completed games')
+def validation_split(games):
     # Stratify whole games, keeping rare draws in both sets when possible.
     strata = [[r for r in games if r['winners'] == winners] for winners in ([0], [1], [0, 1])]
     validation_count = len(games) // 4
@@ -179,6 +174,22 @@ def fit(args):
     for rows, count in zip(strata, allocation):
         rows.sort(key=lambda r: hashlib.sha256(f"calibration-split:{r['seed']}".encode()).digest())
         validation_ids.update(r['match_id'] for r in rows[:count])
+    return validation_ids
+
+
+def fit(args):
+    sys.path.insert(0, str(ROOT))
+    from gemulator.ai.core import score_win_rate
+    from gemulator.ai.params import player_params, normalize_params
+    from gemulator import engine
+    from training.training_matches import apply_turn
+    run = args.run.resolve()
+    manifest = json.loads((run / 'manifest.json').read_text(encoding='utf-8'))
+    results = json.loads((run / 'results.json').read_text(encoding='utf-8'))
+    games = [r for r in results if r['status'] == 'finished']
+    if len(games) != manifest['games'] or len({r['seed'] for r in games}) != len(games):
+        raise ValueError('Calibration requires all distinct completed games')
+    validation_ids = validation_split(games)
     policies = player_params(manifest['policies'])
     datasets = {name: [[], []] for name in ('train', 'validation')}
     positions = []
@@ -202,14 +213,10 @@ def fit(args):
             game, _ = apply_turn(game, row['action'])
             assert [engine.score(p) for p in game['players']] == row['scores']
         assert game['phase'] == 'finished' and game['winners'] == result['winners']
-    space = json.loads((ROOT / 'training/config/ai_training_space.json').read_text(encoding='utf-8'))
-    bounds = {r['path']: (r['minimum'], r['maximum']) for r in space if r['path'] in FIELDS}
-    if set(bounds) != set(FIELDS):
-        raise ValueError('Calibration bounds are missing from the shared training-space configuration')
     fitted = []
     metrics = []
     for seat in (0, 1):
-        values = fit_coefficients(datasets['train'][seat], [bounds[name] for name in FIELDS])
+        values = fit_coefficients(datasets['train'][seat], CALIBRATION_BOUNDS.values())
         config = policies[seat].to_dict()
         config.update(values)
         policy = normalize_params(config)
@@ -253,7 +260,109 @@ def fit(args):
     write_json(run / 'calibration.json', dict(games=len(games), depth=2, worlds=manifest.get('worlds', 2), training_games=len(games)-len(validation_ids),
                validation_games=len(validation_ids), validation_ids=sorted(validation_ids),
                first_wins=sum(r['winners']==[0] for r in games), second_wins=sum(r['winners']==[1] for r in games),
-               draws=sum(len(r['winners'])==2 for r in games), metrics=metrics, bounds=bounds))
+               draws=sum(len(r['winners'])==2 for r in games), metrics=metrics, bounds=CALIBRATION_BOUNDS))
+
+
+def fit_symmetric(args):
+    """Re-score a fixed subset of recorded games without changing their play."""
+    sys.path.insert(0, str(ROOT))
+    from gemulator import engine
+    from gemulator.ai.core import _outcome_probabilities, public_seat_scores, score_win_rate
+    from gemulator.ai.params import player_params
+    from training.training_matches import apply_turn
+
+    def read(path):
+        return json.loads(path.read_text(encoding='utf-8'))
+
+    source = args.fit_symmetric.resolve()
+    manifest = read(source / 'manifest.json')
+    if manifest.get('worlds', 2) != 12:
+        raise ValueError('This calibration requires standard games with 12 worlds')
+    holdout = set(read(source / 'calibration.json')['validation_ids'])
+    completed = [row for row in read(source / 'results.json') if row['status'] == 'finished']
+    use_full_run = args.games == manifest['games']
+    candidates = completed if use_full_run else [row for row in completed if row['match_id'] in holdout]
+    # Proportional outcome quotas keep the small sample close to the holdout.
+    strata = [[row for row in candidates if row['winners'] == winners] for winners in ([0], [1], [0, 1])]
+    if len(candidates) < args.games or len({row['seed'] for row in candidates}) != len(candidates):
+        raise ValueError('Too few distinct completed games for the requested calibration sample')
+    quotas = [len(rows) * args.games / len(candidates) for rows in strata]
+    counts = [int(quota) for quota in quotas]
+    for index in sorted(range(3), key=lambda i: quotas[i] - counts[i], reverse=True)[:args.games - sum(counts)]:
+        counts[index] += 1
+    games = []
+    for rows, count in zip(strata, counts):
+        rows.sort(key=lambda row: hashlib.sha256(f"symmetric-score-v1:{row['seed']}".encode()).digest())
+        games.extend(rows[:count])
+    if use_full_run:
+        if len(games) != len(completed) or len(holdout) != len(games) // 4 or not holdout.issubset(
+                row['match_id'] for row in games):
+            raise ValueError('The completed run does not match its original validation split')
+        validation_ids = holdout
+    else:
+        validation_ids = validation_split(games)
+    policies = player_params(read(args.params))
+    frozen = player_params(manifest['policies'])
+    for current, recorded in zip(policies, frozen):
+        current_fields = current.to_dict()
+        if any(current_fields[key] != value for key, value in recorded.to_dict().items() if key not in FIELDS):
+            raise ValueError('The selected scoring policy differs from the self-play policy')
+    positions = []
+    datasets = {'train': [], 'validation': []}
+    for index, result in enumerate(games, 1):
+        journal = source / 'games' / (result['match_id'] + '.turns.jsonl')
+        turns = {row['turn']: row for row in map(json.loads, journal.read_text(encoding='utf-8').splitlines())}
+        split = 'validation' if result['match_id'] in validation_ids else 'train'
+        label = 1 if result['winners'] == [0, 1] else 0 if result['winners'] == [0] else 2
+        game = engine.new_game(seed=result['seed'])
+        weight = 1 / len(turns)
+        for turn, row in sorted(turns.items()):
+            stats, actor = row['stats'], row['actor']
+            assert actor == game['current_player'] and stats['samples'] == 12 and stats['full_width']
+            assert stats['depth'] in (1, 2) and stats['budget_seconds'] is None
+            scores, signal, samples = public_seat_scores(engine.snapshot(game, actor), policies)
+            previous = score_win_rate(stats['value'], actor, policies[actor])['probabilities']
+            datasets[split].append((signal, label, weight, previous))
+            positions.append(dict(game=result['match_id'], split=split, turn=turn, actor=actor,
+                                  scores=scores, signal=signal, label=label, samples=samples))
+            game, _ = apply_turn(game, row['action'])
+            assert [engine.score(p) for p in game['players']] == row['scores']
+        assert len(turns) == result['turns'] and game['phase'] == 'finished' and game['winners'] == result['winners']
+        if index % 32 == 0:
+            print(json.dumps(dict(replayed=index, target=args.games)), flush=True)
+
+    training = [(signal, label, weight) for signal, label, weight, _ in datasets['train']]
+    coefficients = fit_coefficients(training, CALIBRATION_BOUNDS.values())
+    slope, bias, margin = (coefficients[name] for name in FIELDS)
+    training_weight = sum(weight for _, _, weight in training)
+    prior = [sum(weight for _, outcome, weight in training if outcome == label) / training_weight
+             for label in (0, 2, 1)]
+    metrics = {}
+    for split, rows in datasets.items():
+        totals = {name: [0.0, 0.0] for name in ('symmetric', 'previous', 'prior')}
+        total_weight = sum(weight for _, _, weight, _ in rows)
+        for signal, outcome, weight, previous in rows:
+            label = (0, 2, 1)[outcome]
+            prediction = _outcome_probabilities(slope * signal + bias, margin)
+            for name, probabilities in zip(totals, (prediction, previous, prior)):
+                totals[name][0] -= weight * math.log(max(1e-12, probabilities[label]))
+                totals[name][1] += weight * sum((p - (label == i)) ** 2 for i, p in enumerate(probabilities))
+        metrics[split] = {name: dict(nll=nll / total_weight, brier=brier / total_weight)
+                          for name, (nll, brier) in totals.items()}
+
+    fitted = [dict(policy.to_dict(), **coefficients) for policy in policies]
+    run = args.run.resolve()
+    report = dict(model='symmetric_score_conversion', source=str(source), source_id=manifest['source_id'],
+                  split='original_holdout' if use_full_run else 'sampled_holdout',
+                  depth=2, worlds=12, games=len(games), training_games=len(games)-len(validation_ids),
+                  validation_games=len(validation_ids), positions=len(positions), parameters=coefficients, bounds=CALIBRATION_BOUNDS,
+                  outcomes=dict(zip(('first_wins', 'second_wins', 'draws'), counts)), metrics=metrics,
+                  matches=[dict(id=row['match_id'], seed=row['seed'], winners=row['winners'],
+                                split='validation' if row['match_id'] in validation_ids else 'train') for row in games])
+    write_json(run / 'positions.json', positions)
+    write_json(run / 'calibrated-best.json', fitted)
+    write_json(run / 'calibration.json', report)
+    print(json.dumps(dict(parameters=coefficients, validation=metrics['validation'], outcomes=report['outcomes'])), flush=True)
 
 
 def main():
@@ -264,11 +373,20 @@ def main():
     parser.add_argument('--seed', type=int)
     parser.add_argument('--worlds', type=int, help='Override the standard sample count for a new run')
     parser.add_argument('--params', type=Path, default=ROOT / 'config/ai_params_best.json')
-    parser.add_argument('--fit', action='store_true', help='Fit only on the saved training split; report the untouched validation split')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--fit', action='store_true', help='Fit only on the saved training split; report the untouched validation split')
+    mode.add_argument('--fit-symmetric', type=Path, metavar='SOURCE_RUN', help='Fit a shared formula on both public seat scores from a prior run')
     args = parser.parse_args()
     if args.games < 1 or args.jobs < 1 or (args.worlds is not None and args.worlds < 1):
         parser.error('games, jobs and worlds must be positive')
-    fit(args) if args.fit else generate(args)
+    if args.fit_symmetric:
+        if args.games < 4:
+            parser.error('Symmetric calibration requires at least four games')
+        fit_symmetric(args)
+    elif args.fit:
+        fit(args)
+    else:
+        generate(args)
 
 
 if __name__ == '__main__':

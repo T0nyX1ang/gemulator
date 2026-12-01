@@ -249,13 +249,15 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 
 #### 胜率换算
 
-以下三个字段仅将评分换算为概率，不参与落子选择。对当前行动方，先计算 `signal = tanh(推荐评分 / world_value_scale)`、`advantage = win_rate_advantage_weight × signal + win_rate_score_bias`，再计算 `获胜概率 = sigmoid(advantage − win_rate_draw_margin)`、`对手获胜概率 = sigmoid(−advantage − win_rate_draw_margin)`，剩余概率为平局。`sigmoid(x) = 1 / (1 + exp(−x))`。这里“先手值／后手值”按当前行动方所属席位选择，并非对双方分别计算两次。
+胜率使用同一步的公开局面。按先后手各自的策略参数分别计算双方的局面估值 `v0`、`v1`，隐藏预留用同一批样本取平均。设两席的 `world_value_scale` 分别为 `c0`、`c1`，先手优势为 `s = (tanh(v0/c0) − tanh(v1/c1)) / 2`。先手配置中的三个字段作为共享校准系数 `k`、`b`、`d`。令 `z = k × s + b`，先手胜率为 `sigmoid(z − d)`，后手胜率为 `sigmoid(−z − d)`，剩余概率为平局。`sigmoid(x) = 1 / (1 + exp(−x))`。
+
+同一步两种视角共用这组概率。切换复盘强度会重新计算操作评分，胜率继续使用公开局面估值。发布系数基于 2048 局两层、12 样本的 AI 自战，按整局划分为 1536 局拟合和 512 局验证。胜率系数仅用于显示，由 `scripts/calibrate_win_rate.py` 在策略参数确定后独立拟合。
 
 | 字段 | 代码默认值 | 发布先手值 | 发布后手值 | 含义与限制 |
 | --- | --- | --- | --- | --- |
-| `win_rate_advantage_weight` | `5.0` | `3.738455` | `3.622275` | 归一化评分对胜率的影响强度，须大于零；离线校准范围 `[0.05, 16]` |
-| `win_rate_score_bias` | `0.0` | `0.534557` | `-0.815047` | 修正本席评分的整体偏置，允许负有限数；离线校准范围 `[-8, 8]` |
-| `win_rate_draw_margin` | `0.01` | `0.016757` | `0.015997` | 平局区间宽度，非负有限数，零表示不预测平局；离线校准范围 `[0, 4]` |
+| `win_rate_advantage_weight` | `5.0` | `3.493755` | `3.493755` | 归一化优势的影响系数 `k`，须大于零，校准范围 `[0.05, 16]` |
+| `win_rate_score_bias` | `0.0` | `0.577343` | `0.577343` | 先手方向的偏置 `b`，允许负有限数，校准范围 `[-8, 8]` |
+| `win_rate_draw_margin` | `0.01` | `0.015703` | `0.015703` | 平局区间宽度 `d`，非负有限数，零表示不预测平局，校准范围 `[0, 4]` |
 
 #### 无进展与重复局面
 
@@ -327,7 +329,7 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 
 `/api/state` 返回 `bank`、`market`、`players`、`nobles`、`legal_actions`、`phase`、`log`、`revision` 等字段，隐藏对手盲抽预留和牌堆顺序。卡牌包含 `id`、`level`、`bonus`、`points`、`cost`。省略 `viewer` 时，人机对局默认使用人类视角，其余使用当前行动玩家视角；复盘默认使用历史行动方。
 
-复盘评分中的 `actions` 是完整操作评分，`cards` 是卡牌评分，`decks` 是盲抽期望评分，`take_options` 是拿取组合评分，`actual_operation` 是实际下一步及评分。`win_rate.probabilities` 统一按 `[先手获胜概率, 后手获胜概率, 平局概率]` 返回，三者之和为 1；`method` 为 `score_conversion` 或终局的 `terminal`。
+复盘评分中的 `actions` 是完整操作评分，`cards` 是卡牌评分，`decks` 是盲抽期望评分，`take_options` 是拿取组合评分，`actual_operation` 是实际下一步及评分。`win_rate.probabilities` 统一按 `[先手获胜概率, 后手获胜概率, 平局概率]` 返回，三者之和为 1。对局中 `method` 为 `symmetric_score_conversion`，`scores` 按 `[先手局面估值, 后手局面估值]` 排列，`signal` 是合成的先手优势。终局 `method` 为 `terminal`，直接返回结果。
 
 `request_id` 为 1–100 字符的可选请求标识，读取与取消时使用同一值。
 

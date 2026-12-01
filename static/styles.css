@@ -3183,6 +3183,10 @@ h1 {
   content: "；";
 }
 
+.replay-ai-panel #win-rate-result {
+  font-weight: 600;
+}
+
 .replay-actual {
   margin-top: 12px;
   padding: 4px 13px 12px;
@@ -4354,12 +4358,4 @@ h1 {
   .board .take-action > #pass-button {
     grid-row: 5;
   }
-}
-#win-rate-result {
-  color: var(--text-secondary, #58664e);
-}
-
-#replay-actual-score:not([hidden]) + #win-rate-result:not([hidden])::before {
-  content: "·";
-  margin-right: 10px;
 }

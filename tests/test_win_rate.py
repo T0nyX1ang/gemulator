@@ -8,11 +8,11 @@ import unittest
 from unittest.mock import patch
 
 from gemulator.ai import core
-from gemulator.ai.params import AIParams
+from gemulator.ai.params import AIParams, player_params
 from gemulator.api import Application, RequestError, validate_position
 from gemulator.engine import affordable, new_game, snapshot
 from gemulator.storage import GameStore
-from scripts.calibrate_win_rate import FIELDS, fit_coefficients
+from scripts.calibrate_win_rate import CALIBRATION_BOUNDS, FIELDS, fit_coefficients
 from tests.scenarios import assert_components, grant_card, narrow_search_position, scarce_position
 from training.training import Gene, TrainingConfig, initialize
 
@@ -72,7 +72,7 @@ class WinRateTests(unittest.TestCase):
             result = core.analyze_position(view, 'standard', params=calibrated)
         self.assertEqual(search.call_count, 1)
         self.assertTrue(search.call_args.kwargs['all_roots'])
-        self.assertEqual(result['win_rate'], core.score_win_rate(result['recommendation']['score'], 0, calibrated))
+        self.assertEqual(result['win_rate'], core.symmetric_win_rate(view, player_params(calibrated)))
         self.assertEqual(view, before)
         with self.assertRaises(core.SearchStopped):
             core.analyze_position(view, 'standard', params=calibrated, cancelled=lambda: True)
@@ -105,11 +105,13 @@ class WinRateTests(unittest.TestCase):
         job = app.begin_analysis(query)
         self.assertEqual(store._analysis_job['key'], (0, 0, 'fast'))
         self.assertEqual(job['params']['win_rate_score_bias'], 0.4)
-        self.assertNotIn('player_policies', job)
+        self.assertEqual([p['win_rate_score_bias'] for p in job['player_policies']], [0.4, -0.7])
         result = core.analyze_position(**{key: value for key, value in job.items() if key != 'id'})
         self.assertIsNotNone(result['win_rate'])
         self.assertTrue(result['actions'])
-        self.assertEqual(result['win_rate']['score'], result['recommendation']['score'])
+        self.assertEqual(result['win_rate']['method'], 'symmetric_score_conversion')
+        self.assertEqual(result['win_rate']['information_scope'], 'public')
+        self.assertEqual(len(result['win_rate']['scores']), 2)
         app.complete_analysis(job['id'], result)
         self.assertTrue(app.begin_analysis(query)['cached']['cached'])
         self.assertEqual(app.begin_analysis({'level': ['fast']})['cached']['win_rate'], result['win_rate'])
@@ -138,7 +140,7 @@ class WinRateTests(unittest.TestCase):
         self.assertEqual(public['status'], 'limited')
         self.assertIsNone(public['recommendation'])
         self.assertIsNotNone(public['win_rate'])
-        self.assertEqual(public['win_rate']['evaluation_source'], 'hidden_action_expectation')
+        self.assertEqual(known['win_rate'], public['win_rate'])
         self.assertAlmostEqual(sum(public['win_rate']['probabilities']), 1)
         self.assertEqual(public['actions'], [])
         replacement = game['decks']['1'][0]
@@ -147,18 +149,39 @@ class WinRateTests(unittest.TestCase):
         changed = core.analyze_position(snapshot(game, 1), 'fast')
         self.assertEqual(public['win_rate'], changed['win_rate'])
 
+    def test_public_probabilities_use_both_policies_and_ignore_view_and_review_depth(self):
+        from tests.scenarios import mixed_reservation_position
+        game = mixed_reservation_position()
+        policies = player_params([{'world_value_scale': 38, 'win_rate_score_bias': 0.6},
+                                  {'world_value_scale': 62, 'win_rate_score_bias': -0.8, 'gold_value': 4}])
+        store = GameStore(ai_params=policies)
+        store._game = game
+        store._start_history()
+        first = store.analysis(viewer=0, level='fast')['win_rate']
+        second = store.analysis(viewer=1, level='standard')['win_rate']
+        self.assertEqual(first, second)
+        self.assertEqual(first['samples'], 12)
+        v0, v1 = first['scores']
+        signal = (math.tanh(v0 / 38) - math.tanh(v1 / 62)) / 2
+        self.assertEqual(first['signal'], signal)
+        z = policies[0].win_rate_advantage_weight * signal + policies[0].win_rate_score_bias
+        d = policies[0].win_rate_draw_margin
+        self.assertEqual(first['probabilities'], core._outcome_probabilities(z, d))
+        self.assertEqual(core._outcome_probabilities(-z, d),
+                         [first['probabilities'][1], first['probabilities'][0], first['probabilities'][2]])
+
     def test_blind_reservation_already_has_an_action_score_and_win_rate(self):
         result = core.analyze_position(snapshot(new_game(seed=42), 0), 'fast')
         self.assertIsNotNone(result['win_rate'])
         self.assertTrue(all(result['decks'][str(level)]['kind'] == 'action' for level in (1, 2, 3)))
         self.assertTrue(any(a['action'].get('level') == 1 for a in result['actions']))
 
-    def test_calibration_bounds_are_catalogued_without_neutral_strategy_mutations(self):
+    def test_calibration_fields_are_absent_from_default_space_and_ignored_in_legacy_space(self):
         root = Path(__file__).resolve().parents[1]
         space = json.loads((root / 'training/config/ai_training_space.json').read_text(encoding='utf-8'))
-        self.assertEqual(len(space), 46)
-        genes = [Gene(**row) for row in space if row['path'] in FIELDS]
-        self.assertEqual({g.path for g in genes}, set(FIELDS))
+        self.assertEqual(len(space), 43)
+        self.assertTrue(set(FIELDS).isdisjoint(row['path'] for row in space))
+        genes = [Gene(name, *bounds) for name, bounds in CALIBRATION_BOUNDS.items()]
         with tempfile.TemporaryDirectory() as directory:
             manifest, _ = initialize(Path(directory) / 'run', TrainingConfig(generations=1),
                                      initial=AIParams(win_rate_score_bias=-0.7),
