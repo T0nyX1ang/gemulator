@@ -1728,14 +1728,78 @@ def public_seat_scores(view, policies, *, cancelled=None):
     return scores, signal, count
 
 
-def symmetric_win_rate(view, policies, *, cancelled=None):
+def _public_last_round_winners(view, *, cancelled=None):
+    """Solve a known final reply or a finishing purchase across every refill."""
+    actor = view["current_player"]
+    if view["phase"] != "action" or (not view["final_round"] and view["players"][actor]["score"] < 7):
+        return None
+    belief = _analysis_belief(view, public_only=True)
+    game = sample_position(belief, random.Random(0))
+    search = Search(0, LEVELS["fast"], None, cancelled=cancelled)
+    if actor == 1 and game["final_round"]:
+        value = search._last_reply_value(game)
+        return [0] if value > 0 else [1] if value < 0 else [0, 1]
+
+    for card, points in search._buy_scores(game, legal_actions(game)["buy"]):
+        if points < 15:
+            continue
+        move = dict(action="buy", player_id=actor, card_id=card)
+        for plan in search.complete_moves(game, move):
+            search.check()
+            after = search.transition(game, plan)
+            if after["phase"] == "finished":
+                if after["winners"] == [actor]:
+                    return [actor]
+                continue
+            # Payments and noble choices are fixed by the plan. Only the new
+            # card can change the final reply. Include every possible top.
+            tier = str(CARDS[card]["level"])
+            row = game["market"][tier]
+            deck = game["decks"][tier]
+            if card not in row or not deck:
+                if search._last_reply_value(after) > 0:
+                    return [0]
+                continue
+            index = row.index(card)
+            replacement = after["market"][tier]
+            reply = dict(after, market=after["market"].copy())
+            for top in deck:
+                search.check()
+                reply["market"][tier] = replacement[:index] + [top] + replacement[index + 1:]
+                if search._last_reply_value(reply) <= 0:
+                    break
+            else:
+                return [0]
+    return None
+
+
+def symmetric_win_rate(view, policies, *, cancelled=None, search_stats=None):
     if view["phase"] == "finished":
         return score_win_rate(None, view["current_player"], winners=view["winners"])
+    public_hands = all(len(p["reserved"]) == len(p.get("public_reserved", ())) for p in view["players"])
+    if public_hands:
+        winners = _public_last_round_winners(view, cancelled=cancelled)
+        if winners is not None:
+            result = score_win_rate(None, view["current_player"], winners=winners)
+            return dict(result, method="forced_result", information_scope="public")
+
     scores, signal, samples = public_seat_scores(view, policies, cancelled=cancelled)
     # The first profile supplies the shared coefficients in first-seat order.
     calibration = policies[0]
+    method = "symmetric_score_conversion"
+    if (public_hands and search_stats and search_stats.get("full_width") and search_stats["samples"] > 1
+            and search_stats["depth"] == search_stats["depth_limit"]):
+        actor = view["current_player"]
+        policy = policies[actor]
+        threshold = policy.terminal_threshold
+        # Only use the terminal scale when it is outside the entire range
+        # of mixed sample outcomes. A sampled result remains an estimate.
+        if threshold > policy.world_value_scale * math.atanh(0.999999) and abs(search_stats["value"]) >= threshold:
+            signal = 1.0 if (search_stats["value"] > 0) == (actor == 0) else -1.0
+            method = "sampled_endgame"
+            samples = search_stats["samples"]
     advantage = calibration.win_rate_advantage_weight * signal + calibration.win_rate_score_bias
-    return {"method": "symmetric_score_conversion", "information_scope": "public",
+    return {"method": method, "information_scope": "public",
             "probabilities": _outcome_probabilities(advantage, calibration.win_rate_draw_margin),
             "scores": scores, "signal": signal, "samples": samples, "calibration_depth": 2}
 
@@ -1833,7 +1897,8 @@ def analyze_position(view, level=ANALYSIS_LEVEL, *, time_limit=None, max_nodes=N
                 values, depth = deeper, settings["depth"]
         value = round(_combine_world_values(values, policy), 2)
         result["stats"].update(counters(search), depth=depth, value=value, full_width=search.full_width)
-    result["win_rate"] = symmetric_win_rate(view, policies, cancelled=cancelled)
+    search_stats = result["stats"] if result["recommendation"] is not None else None
+    result["win_rate"] = symmetric_win_rate(view, policies, cancelled=cancelled, search_stats=search_stats)
     actions = [_merge_maps({'action': {key: value for (key, value) in move.items() if key != 'followups'}}, {'followups': deepcopy(move['followups'])} if move.get('followups') else {}, {'score': round(value, 2), 'depth': result['stats']['depth']})
                for value, move, _ in records]
     result["actions"] = actions

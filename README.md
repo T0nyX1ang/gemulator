@@ -251,7 +251,7 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 
 胜率使用同一步的公开局面。按先后手各自的策略参数分别计算双方的局面估值 `v0`、`v1`，隐藏预留用同一批样本取平均。设两席的 `world_value_scale` 分别为 `c0`、`c1`，先手优势为 `s = (tanh(v0/c0) − tanh(v1/c1)) / 2`。先手配置中的三个字段作为共享校准系数 `k`、`b`、`d`。令 `z = k × s + b`，先手胜率为 `sigmoid(z − d)`，后手胜率为 `sigmoid(−z − d)`，剩余概率为平局。`sigmoid(x) = 1 / (1 + exp(−x))`。
 
-同一步两种视角共用这组概率。切换复盘强度会重新计算操作评分，胜率继续使用公开局面估值。发布系数基于 2048 局两层、12 样本的 AI 自战，按整局划分为 1536 局拟合和 512 局验证。胜率系数仅用于显示，由 `scripts/calibrate_win_rate.py` 在策略参数确定后独立拟合。
+同一步两种视角共用这组概率。两席预留都公开时，复盘全量搜索完成后若给出一致的终局尺度信号，会用 `s = +1` 或 `−1` 换算搜索估计。若当前可买一张牌确保获胜，或只剩最后一手且结果可按规则确定，则直接显示确定的结果。胜率系数仅用于显示，由 `scripts/calibrate_win_rate.py` 在策略参数确定后独立拟合。
 
 | 字段 | 代码默认值 | 发布先手值 | 发布后手值 | 含义与限制 |
 | --- | --- | --- | --- | --- |
@@ -329,7 +329,7 @@ Python 调用可使用 `choose_action(view, level="standard", params=配置)` �
 
 `/api/state` 返回 `bank`、`market`、`players`、`nobles`、`legal_actions`、`phase`、`log`、`revision` 等字段，隐藏对手盲抽预留和牌堆顺序。卡牌包含 `id`、`level`、`bonus`、`points`、`cost`。省略 `viewer` 时，人机对局默认使用人类视角，其余使用当前行动玩家视角；复盘默认使用历史行动方。
 
-复盘评分中的 `actions` 是完整操作评分，`cards` 是卡牌评分，`decks` 是盲抽期望评分，`take_options` 是拿取组合评分，`actual_operation` 是实际下一步及评分。`win_rate.probabilities` 统一按 `[先手获胜概率, 后手获胜概率, 平局概率]` 返回，三者之和为 1。对局中 `method` 为 `symmetric_score_conversion`，`scores` 按 `[先手局面估值, 后手局面估值]` 排列，`signal` 是合成的先手优势。终局 `method` 为 `terminal`，直接返回结果。
+复盘评分中的 `actions` 是完整操作评分，`cards` 是卡牌评分，`decks` 是盲抽期望评分，`take_options` 是拿取组合评分，`actual_operation` 是实际下一步及评分。`win_rate.probabilities` 统一按 `[先手获胜概率, 后手获胜概率, 平局概率]` 返回，三者之和为 1。`method` 区分 `symmetric_score_conversion`（公开盘面估计）、`sampled_endgame`（搜索样本中的终局信号）、`forced_result`（公开信息下可确认的终局）和 `terminal`（已结束）。估计结果的 `scores` 按 `[先手局面估值, 后手局面估值]` 排列，`signal` 是用于换算的先手优势。
 
 `request_id` 为 1–100 字符的可选请求标识，读取与取消时使用同一值。
 

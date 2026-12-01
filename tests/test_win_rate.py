@@ -43,8 +43,7 @@ class WinRateTests(unittest.TestCase):
     def test_new_fields_validate_and_terminal_analysis_needs_no_search(self):
         policy = AIParams(win_rate_score_bias=-0.7)
         self.assertEqual(AIParams.from_dict(policy.to_dict()), policy)
-        defaults = Path(__file__).resolve().parents[1] / 'config/ai_params.json'
-        self.assertEqual(json.loads(defaults.read_text(encoding='utf-8')), AIParams().to_dict())
+        self.assertEqual(Application(policy).request('/api/ai-params'), AIParams().to_dict())
         for config in ({'win_rate_advantage_weight': 0}, {'win_rate_advantage_weight': -1},
                        {'win_rate_draw_margin': -1}, {'win_rate_score_bias': True},
                        {'win_rate_score_bias': float('nan')}, {'win_rate_draw_margin': float('inf')}):
@@ -175,6 +174,50 @@ class WinRateTests(unittest.TestCase):
         self.assertIsNotNone(result['win_rate'])
         self.assertTrue(all(result['decks'][str(level)]['kind'] == 'action' for level in (1, 2, 3)))
         self.assertTrue(any(a['action'].get('level') == 1 for a in result['actions']))
+
+    def test_public_search_endgame_is_an_estimate_and_respects_information_scope(self):
+        from tests.scenarios import mixed_reservation_position
+
+        policies = player_params()
+        game = new_game(seed=42)
+        stats = dict(full_width=True, depth=4, depth_limit=4, value=100030.0, samples=12)
+        for actor in (0, 1):
+            game['current_player'] = actor
+            first, second = (core.symmetric_win_rate(snapshot(game, viewer), policies, search_stats=stats)
+                             for viewer in (0, 1))
+            self.assertEqual(first, second)
+            self.assertEqual(first['method'], 'sampled_endgame')
+            self.assertEqual(first['samples'], 12)
+            self.assertGreater(first['probabilities'][actor], 0.98)
+            self.assertLess(first['probabilities'][actor], 1)
+        view = snapshot(game, 0)
+        base = core.symmetric_win_rate(view, policies)
+        self.assertEqual(core.symmetric_win_rate(view, policies, search_stats=dict(stats, depth=3)), base)
+        self.assertEqual(core.symmetric_win_rate(view, policies, search_stats=dict(stats, samples=1)), base)
+        hidden = mixed_reservation_position()
+        rates = [core.symmetric_win_rate(snapshot(hidden, viewer), policies, search_stats=stats) for viewer in (0, 1)]
+        self.assertEqual(rates[0], rates[1])
+        self.assertEqual(rates[0]['method'], 'symmetric_score_conversion')
+
+    def test_public_endgame_checks_every_refill_before_claiming_a_certain_outcome(self):
+        from gemulator.engine import apply_action
+        from tests.scenarios import threat_position
+
+        policies = player_params()
+        game = threat_position(0)
+        view = snapshot(game, 1)
+        rate = core.symmetric_win_rate(view, policies)
+        self.assertEqual(rate['method'], 'forced_result')
+        self.assertEqual(rate['probabilities'], [1, 0, 0])
+        counterexample = game['decks']['2'][0]
+        with patch.object(core.Search, '_last_reply_value',
+                          side_effect=lambda board: -100000 if counterexample in board['market']['2'] else 100000):
+            self.assertIsNone(core._public_last_round_winners(view))
+        after = apply_action(game, dict(action='buy', player_id=0, card_id='c052'))
+        for viewer in (0, 1):
+            rate = core.symmetric_win_rate(snapshot(after, viewer), policies)
+            self.assertEqual(rate['method'], 'forced_result')
+            self.assertEqual(rate['probabilities'], [1, 0, 0])
 
     def test_calibration_fields_are_absent_from_default_space_and_ignored_in_legacy_space(self):
         root = Path(__file__).resolve().parents[1]

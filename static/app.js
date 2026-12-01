@@ -1024,12 +1024,17 @@ function renderWinRate() {
     return;
   }
   if (!rate) return;
+  const exact = rate.method === "terminal" || rate.method === "forced_result";
   const percent = (value) => {
-    if (rate.method !== "terminal" && value > 0.9995) return ">99.9%";
-    if (rate.method !== "terminal" && value < 0.0005) return "<0.1%";
+    if (!exact && value > 0.9995) return ">99.9%";
+    if (!exact && value < 0.0005) return "<0.1%";
     return `${(value * 100).toFixed(1)}%`;
   };
-  const label = rate.method === "terminal" ? "终局结果" : "当前胜率";
+  const label = {
+    terminal: "终局结果",
+    forced_result: "当前胜率（终局已可确认）",
+    sampled_endgame: "当前胜率（搜索估计）",
+  }[rate.method] || "当前胜率（估值换算）";
   box.textContent = `${label} · ${state.players[0].name}胜率 ${percent(rate.probabilities[0])} · ${state.players[1].name}胜率 ${percent(rate.probabilities[1])} · 平局概率 ${percent(rate.probabilities[2])}`;
   box.hidden = false;
 }

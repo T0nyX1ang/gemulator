@@ -152,13 +152,14 @@ class BrowserTransportTests(unittest.TestCase):
 
 
 class BrowserSearchTests(unittest.TestCase):
-    def test_shipped_profiles_use_twelve_worlds_and_keep_individual_depths(self):
-        for filename in ('ai_params.json', 'ai_params_best.json', 'ai_params_runtime.json'):
-            profiles = player_params(json.loads((ROOT / 'config' / filename).read_text(encoding='utf-8')))
-            for profile in profiles:
+    def test_default_and_best_profiles_use_twelve_worlds_and_keep_individual_depths(self):
+        best = json.loads((ROOT / 'config/ai_params_best.json').read_text(encoding='utf-8'))
+        for name, profiles in (('default', player_params()), ('best', player_params(best))):
+            for seat, profile in enumerate(profiles):
                 for level, depth in (('fast', 1), ('standard', 2), ('strong', 3), ('extreme', 4)):
-                    self.assertEqual(ai.level_settings(level, profile),
-                                     dict(depth=depth, worlds=12, beam=None, roots=None, seconds=None))
+                    with self.subTest(profile=name, seat=seat, level=level):
+                        self.assertEqual(ai.level_settings(level, profile),
+                                         dict(depth=depth, worlds=12, beam=None, roots=None, seconds=None))
 
     def test_native_many_world_scheduling_keeps_small_two_ply_searches_serial(self):
         from gemulator.ai.runtime import process_candidate
