@@ -384,8 +384,8 @@ select:focus-visible {
 
 .game-layout {
   display: grid;
-  grid-template-columns: 212px minmax(0, 1fr) 266px;
-  gap: 25px;
+  grid-template-columns: clamp(224px, 24%, 288px) minmax(0, 1fr) clamp(192px, 20%, 248px);
+  gap: 22px;
   align-items: start;
 }
 
@@ -1675,8 +1675,8 @@ select:focus-visible {
 
 @media (min-width: 1450px) {
   .game-layout {
-    grid-template-columns: 226px minmax(0, 1fr) 282px;
-    gap: 30px;
+    grid-template-columns: 304px minmax(0, 1fr) 266px;
+    gap: 26px;
   }
 
   .market {
@@ -1725,11 +1725,6 @@ select:focus-visible {
 
   .page {
     padding: 25px 25px 0;
-  }
-
-  .game-layout {
-    grid-template-columns: 180px minmax(0, 1fr) 230px;
-    gap: 18px;
   }
 
   .player-panel {
@@ -1841,7 +1836,6 @@ select:focus-visible {
 @media (max-width: 1023px) {
   .game-layout {
     grid-template-columns: minmax(0, 1fr) 250px;
-    gap: 22px;
   }
 
   .players-column {
@@ -1854,15 +1848,13 @@ select:focus-visible {
 
   .players-list {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
   }
 
   .player-panel {
     padding: 15px 17px;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    column-gap: 20px;
+    display: block;
   }
 
   .player-top {
@@ -2030,10 +2022,6 @@ select:focus-visible {
   .board,
   .action-column {
     grid-column: 1;
-  }
-
-  .players-list {
-    gap: 10px;
   }
 
   .player-panel {
@@ -3232,11 +3220,6 @@ select:focus-visible {
 }
 
 /* Player resources share five color columns; gold has its own column. */
-.game-layout {
-  grid-template-columns: 288px minmax(0, 1fr) 248px;
-  gap: 22px;
-}
-
 .player-panel .player-score {
   position: static;
   grid-column: 1/-1;
@@ -3474,63 +3457,7 @@ select:focus-visible {
   pointer-events: none;
 }
 
-@media (min-width: 1450px) {
-  .game-layout {
-    grid-template-columns: 304px minmax(0, 1fr) 266px;
-    gap: 26px;
-  }
-}
-
-@media (max-width: 1199px) {
-  .game-layout {
-    grid-template-columns: minmax(0, 1fr) 250px;
-    gap: 22px;
-  }
-
-  .players-column {
-    grid-column: 1/-1;
-  }
-
-  .players-list {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 16px;
-  }
-
-  .player-panel {
-    display: block;
-  }
-
-  .board {
-    grid-column: 1;
-  }
-
-  .action-column {
-    grid-column: 2;
-  }
-}
-
-@media (max-width: 1023px) {
-  .game-layout {
-    grid-template-columns: minmax(0, 1fr) 250px;
-  }
-
-  .player-panel {
-    display: block;
-  }
-}
-
 @media (max-width: 760px) {
-  .game-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .players-column,
-  .board,
-  .action-column {
-    grid-column: 1;
-  }
-
   .brand small {
     font-size: 9px;
     letter-spacing: 2px;
@@ -3753,6 +3680,18 @@ select:focus-visible {
   padding: 0;
   border-radius: 50%;
   font-size: clamp(9px, 12cqw, 17px);
+  font-variant-numeric: lining-nums tabular-nums;
+  text-align: center;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+@supports (text-box: trim-both cap alphabetic) {
+  .gem-card .card-cost .cost-chip[data-color] {
+    display: block;
+    align-content: center;
+    text-box: trim-both cap alphabetic;
+  }
 }
 
 .market .gem-card .card-center {
@@ -3770,9 +3709,6 @@ select:focus-visible {
 
 .market .gem-card .card-cost .cost-chip[data-color] {
   font-size: clamp(10px, 21.5cqw, 31px);
-  font-variant-numeric: lining-nums tabular-nums;
-  /* Optical correction for the lining numerals. */
-  padding-top: 0.09em;
 }
 
 .gem-card > .ai-card-rating {
@@ -3991,12 +3927,6 @@ select:focus-visible {
 }
 
 @media (max-width: 760px) {
-  .game-layout > .players-column,
-  .game-layout > .board,
-  .game-layout > .action-column {
-    grid-column: 1;
-  }
-
   .market .market-row {
     grid-template-columns: 26px repeat(4, minmax(0, 1fr));
     gap: 4px;

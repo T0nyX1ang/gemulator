@@ -244,14 +244,6 @@ def apply_action(original, action, *, simulate=False, record_log=True):
     normal play and replay still record every operation and payment.
     """
     game = _simulation_copy(original, action) if simulate else deepcopy(original)
-    # Search keys belong to one immutable simulated node. A child must build
-    # its own keys after the normal rules have applied the entire operation.
-    game.pop("_ai_keys", None)
-    # Quiet simulations share unchanged decks and their immutable search
-    # descriptor. Copies that can consume cards must rebuild that descriptor.
-    if ("_ai_decks" in game or "_ai_material" in game) and game["decks"] is not original["decks"]:
-        game.pop("_ai_decks", None)
-        game.pop("_ai_material", None)
     if game["phase"] == "finished":
         raise RuleError("对局已经结束，请开始新对局。")
     if action.get("player_id") != game["current_player"]:
@@ -371,5 +363,12 @@ def snapshot(game, viewer=None):
 
     players = []
     for player in game["players"]:
-        players.append(dict({k: deepcopy(player[k]) for k in ('id', 'name', 'tokens', 'turns')}, score=score(player), bonuses=bonuses(player), card_count=len(player['cards']), cards=[deepcopy(CARDS[c]) for c in player['cards']], reserved=[card_view(c) if viewer == player['id'] else {'hidden': True, 'level': CARDS[c]['level']} for c in player['reserved']], public_reserved=[deepcopy(CARDS[c]) for c in player.get('public_reserved', [])], nobles=[deepcopy(NOBLES[n]) for n in player['nobles']]))
+        public = player.get("public_reserved", [])
+        reserved = [card_view(c) if viewer == player["id"] or c in public else
+                    {"hidden": True, "level": CARDS[c]["level"]} for c in player["reserved"]]
+        players.append(dict({k: deepcopy(player[k]) for k in ("id", "name", "tokens", "turns")},
+                            score=score(player), bonuses=bonuses(player), card_count=len(player["cards"]),
+                            cards=[deepcopy(CARDS[c]) for c in player["cards"]], reserved=reserved,
+                            public_reserved=[deepcopy(CARDS[c]) for c in public],
+                            nobles=[deepcopy(NOBLES[n]) for n in player["nobles"]]))
     return dict({k: deepcopy(game[k]) for k in ('id', 'revision', 'bank', 'current_player', 'turn', 'phase', 'final_round', 'winners', 'log')}, round=(game['turn'] + 1) // 2, viewer=viewer, players=players, market={level: [card_view(c) for c in row] for (level, row) in game['market'].items()}, deck_counts={level: len(deck) for (level, deck) in game['decks'].items()}, nobles=[deepcopy(NOBLES[n]) for n in game['nobles']], eligible_nobles=eligible_nobles(game) if game['phase'] != 'finished' else [], tokens_to_return=max(0, sum(game['players'][game['current_player']]['tokens'].values()) - 10), legal_actions=legal_actions(game) if viewer == game['current_player'] else {'take': [], 'buy': [], 'reserve': [], 'reserve_deck': [], 'pass': False})

@@ -1,12 +1,12 @@
 """Portable record imports are validated and replace a live game atomically."""
 from copy import deepcopy
 import json
-from pathlib import Path
 from threading import Thread
 import unittest
 
 from gemulator.api import Application
-from gemulator.storage import GameStore, StaleStateError
+from gemulator.ai import choose_action
+from gemulator.storage import StaleStateError
 from main import create_server
 from scripts.http_client import Client
 
@@ -17,8 +17,7 @@ class GameRecordTests(unittest.TestCase):
         self.thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
         self.client = Client(f"http://127.0.0.1:{self.server.server_port}")
-        params = json.loads((Path(__file__).resolve().parents[1] / "config/ai_params_best.json").read_text(encoding="utf-8"))
-        self.source = Application(params)
+        self.source = Application()
         state = self.source.request("/api/new-game", "POST", body={"revision": 1, "seed": 42,
                                     "controllers": ["human", "human"]})
         for command in ({"action": "take", "tokens": {"white": 2}},
@@ -38,7 +37,7 @@ class GameRecordTests(unittest.TestCase):
         return self.client.post("/api/record/import", json=dict(record=record, revision=state["revision"],
                                                               session_id=state["session_id"], **fields))
 
-    def test_http_roundtrip_preserves_every_board_private_cards_and_seat_policies(self):
+    def test_http_roundtrip_preserves_every_board_private_cards_and_strengths(self):
         before = self.server.store.read()
         original = deepcopy(self.record)
         response = self.upload(self.record)
@@ -47,7 +46,7 @@ class GameRecordTests(unittest.TestCase):
         self.assertGreater(state["revision"], before["revision"])
         self.assertNotEqual(state["id"], self.source.store._game["id"])
         self.assertEqual(state["session_id"], before["session_id"])
-        self.assertEqual(state["ai_params"], self.record["ai_params"])
+        self.assertEqual(state["ai_levels"], self.record["ai_levels"])
         self.assertFalse(state["ai_running"])
         self.assertEqual(state["history_length"], 3)
         self.assertEqual(self.record, original)
@@ -79,8 +78,8 @@ class GameRecordTests(unittest.TestCase):
             lambda r: r["actions"][0].update(tokens={"gold": 1}),
             lambda r: r["initial"].update(revision=True),
             lambda r: r.update(controllers=["human"]),
-            lambda r: r.update(ai_decisions={"999": {}}),
-            lambda r: r["ai_params"][0].update(unknown_parameter=1),
+            lambda r: r.update(ai_method="mcts", ai_decisions={"999": {}}),
+            lambda r: r.update(ai_levels=["wrong", "fast"]),
         ):
             record = deepcopy(self.record)
             change(record)
@@ -99,7 +98,7 @@ class GameRecordTests(unittest.TestCase):
         store = self.server.store
         state = store.reset(["甲", "乙"], 1, controllers=["ai", "ai"], ai_level="fast")
         job = store.begin_ai_step(state["revision"])
-        calculation = GameStore.calculate_ai_step(job)
+        calculation = choose_action(job["view"], job["level"])
         analysis, _, _ = store.begin_analysis(0, level="fast")
         self.assertEqual(self.upload(self.record).status_code, 200)
         self.assertIsNone(store._ai_job)
@@ -136,19 +135,19 @@ class GameRecordTests(unittest.TestCase):
                                "seed": 42, "controllers": ["ai", "ai"], "ai_levels": ["fast", "fast"]})
         for _ in range(2):
             state = source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
-        decisions = {step: source.store._decision(step) for step in (1, 2)}
+        decisions = {step: source.store._ai_decisions[step] for step in (1, 2)}
         for levels in (["standard", "strong"], ["fast", "extreme"]):
             state = source.request("/api/ai-control", "POST", body={"revision": state["revision"], "ai_levels": levels})
             for step, metadata in decisions.items():
-                self.assertEqual(source.store._decision(step), metadata)
+                self.assertEqual(source.store._ai_decisions[step], metadata)
             if levels[0] == "standard":
                 state = source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
-                decisions[3] = source.store._decision(3)
+                decisions[3] = source.store._ai_decisions[3]
                 self.assertEqual(decisions[3]["level"], "standard")
         for resume in (False, True):
             record = json.loads(json.dumps(source.export_session(resume=resume)))
             self.assertEqual(record["ai_levels"], ["fast", "extreme"])
-            self.assertNotIn("level", record["ai_decisions"]["1"])
+            self.assertEqual(record["ai_decisions"]["1"]["level"], "fast")
             self.assertEqual(record["ai_decisions"]["2"]["level"], "fast")
             self.assertEqual(record["ai_decisions"]["3"]["level"], "standard")
             restored = Application()
@@ -156,7 +155,7 @@ class GameRecordTests(unittest.TestCase):
             self.assertEqual(after["ai_levels"], state["ai_levels"])
             self.assertEqual(after["history_length"], 3)
             for step, metadata in decisions.items():
-                self.assertEqual(restored.store._decision(step), metadata)
+                self.assertEqual(restored.store._ai_decisions[step], metadata)
 
     def test_ai_controls_between_operations_and_after_last_move_preserve_import(self):
         source = Application()
@@ -212,8 +211,8 @@ class GameRecordTests(unittest.TestCase):
         self.assertEqual(self.server.store._ai_decisions, record["ai_decisions"])
         result = self.client.get("/api/replay-analysis?step=0&level=fast").json()
         self.assertEqual(result["actual_operation"]["status"], "scored")
-        self.assertNotIn("params_id", record["ai_decisions"][1])
-        self.assertEqual(result["actual_operation"]["decision"]["params_id"], source.store._ai_params[0].fingerprint)
+        self.assertEqual(result["actual_operation"]["decision"]["simulations"], 100)
+        self.assertEqual(result["actual_operation"]["score"], record["ai_decisions"][1]["score"])
 
     def test_portable_record_is_opening_and_actions_only_with_regenerated_messages(self):
         record = self.source.request("/api/record/export")
@@ -243,9 +242,9 @@ class GameRecordTests(unittest.TestCase):
             lambda r: r["actions"][1].update(player_id=0),
             lambda r: r["actions"].append({"action": "pass"}),
             lambda r: r["initial"]["bank"].update(white=99),
-            lambda r: r.update(ai_decisions={"999": {}}),
+            lambda r: r.update(ai_method="mcts", ai_decisions={"999": {}}),
             lambda r: r.update(resume={"revision": 0}),
-            lambda r: r.update(resume={"last_ai": []}),
+            lambda r: r.update(resume={"ai_running": []}),
             lambda r: r.update(actions={}),
         ):
             record = self.source.request("/api/record/export")
@@ -264,9 +263,8 @@ class GameRecordTests(unittest.TestCase):
         state = source.request("/api/ai-control", "POST", body={"revision": state["revision"], "running": False})
         saved = json.loads(json.dumps(source.export_session()))
         self.assertEqual(saved["schema"], 2)
-        self.assertIsInstance(saved["ai_params"], dict)
-        self.assertTrue(all("params_id" not in item for item in saved["ai_decisions"].values()))
-        self.assertTrue(all(item is None or "params_id" not in item["stats"] for item in saved["resume"]["last_ai"]))
+        self.assertEqual(saved["ai_method"], "mcts")
+        self.assertNotIn("last_ai", saved["resume"])
         restored = Application()
         self.assertEqual(restored.restore_session(saved), state)
         self.assertEqual(restored.store._ai_decisions, source.store._ai_decisions)
@@ -276,30 +274,13 @@ class GameRecordTests(unittest.TestCase):
         self.assertEqual(imported.store._ai_decisions, source.store._ai_decisions)
         self.assertEqual(imported.store._last_ai[1]["stats"]["value"], state["last_ai"][1]["stats"]["value"])
 
-    def test_decision_defaults_derive_from_each_seat_and_preserve_actual_overrides(self):
-        source = self.source
-        record = source.request("/api/record/export")
-        default = {"level": "strong", "budget_seconds": None, "params_id": source.store._ai_params[0].fingerprint,
-                   "search_scope": "all_actions", "private": False, "score": 2.25, "depth": 1,
-                   "samples": 1, "elapsed_ms": 31, "root_candidates": 9, "candidate_actions": 9}
-        override = dict(default, level="standard", budget_seconds=0.25, params_id="not-a-recorded-policy",
-                        search_scope="candidates", private=True, candidate_actions=11)
-        record["ai_decisions"] = {"1": default, "2": override}
-        self.assertEqual(self.upload(record).status_code, 200)
-        compact = self.server.application.request("/api/record/export")
-        first = compact["ai_decisions"][1]
-        self.assertEqual(set(first), {"score", "depth", "samples", "elapsed_ms", "root_candidates"})
-        self.assertEqual(first["depth"], 1)  # Measured completion, rather than the configured three plies.
-        self.assertEqual(first["samples"], 1)
-        for step, expected in ((1, default), (2, override)):
-            result = self.server.store._actual_operation(step - 1)["decision"]
-            self.assertEqual(result["params_id"], source.store._ai_params[step - 1].fingerprint)
-            self.assertEqual(result["candidate_actions"], expected["candidate_actions"])
-            for key in expected.keys() - {"params_id", "candidate_actions"}:
-                self.assertEqual(result[key], expected[key], (step, key))
-        self.assertNotIn("params_id", compact["ai_decisions"][2])
-        self.assertEqual(compact["ai_decisions"][2]["level"], "standard")
-        self.assertEqual(compact["ai_decisions"][2]["candidate_actions"], 11)
+    def test_old_records_rebuild_the_board_and_discard_alien_scores(self):
+        record = deepcopy(self.record)
+        record["ai_decisions"] = {"1": {"score": 2401}}
+        after = self.upload(record)
+        self.assertEqual(after.status_code, 200)
+        self.assertEqual(after.json()["history_length"], 3)
+        self.assertFalse(self.server.store._ai_decisions)
 
 
 if __name__ == "__main__":

@@ -195,8 +195,6 @@ function costChips(cost, all = false, bonus = false) {
 }
 
 function formatAIScore(value) {
-  if (value >= 90000) return "胜势";
-  if (value <= -90000) return "败势";
   return `${value > 0 ? "+" : ""}${value.toFixed(1)}`;
 }
 
@@ -238,7 +236,7 @@ function ratingMarkup(id, deck = false) {
       ? "按未知牌抽样计算，不使用真实牌堆顺序。"
       : "当前可执行操作的搜索评分。");
   const displayScore =
-    deck && Math.abs(item.score) >= 10 && Math.abs(item.score) < 90000
+    deck && Math.abs(item.score) >= 10
       ? `${item.score > 0 ? "+" : ""}${Math.round(item.score)}`
       : formatAIScore(item.score);
   return `<span class="ai-card-rating" title="${escapeHTML(`${label} ${formatAIScore(item.score)}；${description}`)}" aria-label="${label} ${formatAIScore(item.score)}"><span>${label}</span><strong>${displayScore}</strong></span>`;
@@ -327,14 +325,8 @@ function nobleMarkup(noble, choice = false) {
 }
 
 function reservedMarkup(player) {
-  // Opponent snapshots mask every reserve slot. Public cards are supplied
-  // separately; subtract them by ID/tier before displaying blind backs.
-  const blind = [...player.reserved];
-  for (const card of player.public_reserved) {
-    const slot = blind.findIndex((entry) => entry.id === card.id ||
-      (entry.hidden && entry.level === card.level));
-    if (slot !== -1) blind.splice(slot, 1);
-  }
+  const known = new Set(player.public_reserved.map((card) => card.id));
+  const blind = player.reserved.filter((card) => !known.has(card.id));
   const own = player.id === state.viewer;
   const publicCards = player.public_reserved.map((card) =>
     cardMarkup(card, { publicView: !own }),
@@ -818,19 +810,19 @@ function renderActualOperation() {
   const context = [];
   if (recorded) {
     const parts = [AI_LEVEL_NAMES[recorded.level] || recorded.level];
-    if (Number.isFinite(recorded.depth))
-      parts.push(`完成 ${recorded.depth} 层`);
+    if (Number.isFinite(recorded.simulations))
+      parts.push(`${recorded.simulations} 次模拟`);
     if (Number.isFinite(recorded.score))
       parts.push(`当时估值 ${formatAIScore(recorded.score)}`);
     if (recorded.private) parts.push("当时估值涉及未公开手牌，仅向行动方展示");
     context.push(`实战搜索记录：${parts.join(" · ")}`);
     if (
       recorded.level !== replay.analysis.level ||
-      (Number.isFinite(recorded.depth) &&
-        recorded.depth !== replay.analysis.stats.depth)
+      (Number.isFinite(recorded.simulations) &&
+        recorded.simulations !== replay.analysis.stats.simulations)
     ) {
       context.push(
-        `本次复盘：${AI_LEVEL_NAMES[replay.analysis.level]} · 完成 ${replay.analysis.stats.depth} 层，评分条件与实战不同`,
+        `本次复盘：${AI_LEVEL_NAMES[replay.analysis.level]} · ${replay.analysis.stats.simulations} 次模拟`,
       );
     }
   } else if (liveState.controllers?.[entry.player_id] === "ai") {
@@ -863,16 +855,12 @@ function renderActualOperation() {
   if (actual.expected)
     notes.push("盲抽按当时信息计算期望，不使用后来抽到的卡牌");
   const best = replay.analysis.recommendation?.score;
-  if (
-    Number.isFinite(best) &&
-    Math.abs(best) < 90000 &&
-    Math.abs(actual.score) < 90000
-  ) {
-    const difference = Math.max(0, best - actual.score);
+  if (Number.isFinite(best)) {
+    const difference = best - actual.score;
     notes.push(
-      difference < 0.05
+      Math.abs(difference) < 0.05
         ? "本次复盘中与 AI 建议评分一致"
-        : `本次复盘中比 AI 建议低 ${difference.toFixed(1)}`,
+        : `本次复盘中比 AI 建议${difference > 0 ? "低" : "高"} ${Math.abs(difference).toFixed(1)}`,
     );
   }
   $("#replay-actual-note").textContent = notes.join("；");
@@ -912,7 +900,7 @@ function renderReplayAnalysis() {
     return;
   }
   const analysis = replay.analysis;
-  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · 完成 ${analysis.stats.depth} 层 / 上限 ${analysis.depth_limit} 层 · ${analysis.stats.samples} 个抽样局面 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
+  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · ${analysis.stats.simulations} 次模拟 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
   $("#replay-score-result").hidden = false;
   $("#replay-score-best").textContent = analysis.recommendation
     ? `AI 建议：${analysis.recommendation.explanation} 评分 ${formatAIScore(analysis.recommendation.score)}`
@@ -1024,17 +1012,13 @@ function renderWinRate() {
     return;
   }
   if (!rate) return;
-  const exact = rate.method === "terminal" || rate.method === "forced_result";
+  const exact = rate.method === "terminal";
   const percent = (value) => {
     if (!exact && value > 0.9995) return ">99.9%";
     if (!exact && value < 0.0005) return "<0.1%";
     return `${(value * 100).toFixed(1)}%`;
   };
-  const label = {
-    terminal: "终局结果",
-    forced_result: "当前胜率（终局已可确认）",
-    sampled_endgame: "当前胜率（搜索估计）",
-  }[rate.method] || "当前胜率（估值换算）";
+  const label = exact ? "终局结果" : "当前胜率（模型估计）";
   box.textContent = `${label} · ${state.players[0].name}胜率 ${percent(rate.probabilities[0])} · ${state.players[1].name}胜率 ${percent(rate.probabilities[1])} · 平局概率 ${percent(rate.probabilities[2])}`;
   box.hidden = false;
 }

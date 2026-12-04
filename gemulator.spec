@@ -1,20 +1,23 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 
+from importlib.util import find_spec
 from pathlib import Path
 from PyInstaller.config import CONF
 
 ROOT = Path(SPECPATH).resolve()
-# Select the shared policy or [first, second] JSON embedded in the EXE.
-AI_CONFIG = ROOT / 'config/ai_params_best.json'
+# Select the checkpoint embedded in the EXE.
+AI_MODEL = ROOT / 'config/expert-30u.json.gz'
+if find_spec('numpy') is None:
+    raise RuntimeError('Install the speedup extra before packaging the EXE.')
 # A checkout named gemulator can itself look like the gemulator package.
 # Stage the script outside that package so analysis searches ROOT first.
 ENTRY = Path(CONF['workpath']) / 'entrypoint' / 'main.py'
 ENTRY.parent.mkdir(parents=True, exist_ok=True)
 ENTRY.write_bytes((ROOT / 'main.py').read_bytes())
-PARAMS = ENTRY.parent / 'config' / 'ai_params_bundle.json'
-PARAMS.parent.mkdir(parents=True, exist_ok=True)
-PARAMS.write_bytes(AI_CONFIG.read_bytes())
+BUNDLED_MODEL = ENTRY.parent / 'config' / 'expert-30u.json.gz'
+BUNDLED_MODEL.parent.mkdir(parents=True, exist_ok=True)
+BUNDLED_MODEL.write_bytes(AI_MODEL.read_bytes())
 
 a = Analysis(
     [str(ENTRY)],
@@ -25,9 +28,9 @@ a = Analysis(
         (str(ROOT / 'static/app.js'), 'static'),
         (str(ROOT / 'static/styles.css'), 'static'),
         (str(ROOT / 'static/theme.js'), 'static'),
-        (str(PARAMS), 'config'),
+        (str(BUNDLED_MODEL), 'config'),
     ],
-    hiddenimports=[],
+    hiddenimports=['numpy'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -35,11 +38,12 @@ a = Analysis(
         'training',
         'scripts',
         'tests',
+        'gemulator.ai.mcts._numpy_training',
     ],
     noarchive=False,
     optimize=0,
 )
-missing = {'gemulator.api', 'gemulator.ai.core', 'gemulator.ai.native', 'gemulator.ai.leaf'} - {name for name, _, _ in a.pure}
+missing = {'gemulator.api', 'gemulator.ai.mcts.search', 'gemulator.ai.mcts.hierarchical_policy', 'numpy'} - {name for name, _, _ in a.pure}
 if missing:
     raise RuntimeError(f'Missing game modules in EXE analysis: {sorted(missing)}')
 pyz = PYZ(a.pure)

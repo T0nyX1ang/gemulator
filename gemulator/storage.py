@@ -6,12 +6,9 @@ from .ai import (
     SearchStopped,
     analyze_position,
     choose_action,
-    level_settings,
-    public_position_key,
 )
-from .ai.params import player_params
-from .compat import Event, Lock, OrderedDict, asdict, deepcopy, uuid4
-from .compat import merge_maps as _merge_maps
+from .ai.mcts.rules import describe, turn_steps
+from .compat import Event, Lock, OrderedDict, deepcopy, uuid4
 from .engine import RuleError, apply_action, default_payment, new_game, snapshot
 
 
@@ -23,9 +20,8 @@ DEFAULT_CONTROLLERS = ("human", "ai")
 
 
 class GameStore:
-    def __init__(self, *, ai_params=None):
-        self._default_ai_params = player_params(ai_params)
-        self._ai_params = self._default_ai_params
+    def __init__(self, *, model=None):
+        self._model = model
         self._lock = Lock()
         self._game = new_game()
         self._session_id = uuid4().hex
@@ -72,7 +68,7 @@ class GameStore:
         })
         self._history.append(self._board(after))
         if ai_decision is not None:
-            self._ai_decisions[len(self._entries) - 1] = self._compact_decision(before["current_player"], ai_decision)
+            self._ai_decisions[len(self._entries) - 1] = deepcopy(ai_decision)
         # The last position may already be cached without a subsequent action.
         # A recorded return/noble also completes earlier operations in this turn.
         affected = set()
@@ -95,7 +91,6 @@ class GameStore:
             board, viewer = self._game, self._viewer(viewer)
         view = dict(snapshot(board, viewer), session_id=self._session_id,
                     controllers=self._controllers.copy(), ai_levels=self._ai_levels.copy(),
-                    ai_params=[params.to_dict() for params in self._ai_params],
                     ai_level=self._ai_levels[board["current_player"]],
                     ai_running=False if replaying else self._ai_running,
                     ai_thinking=not replaying and self._ai_job is not None,
@@ -137,12 +132,6 @@ class GameStore:
                     "game_id": self._game["id"], "session_id": self._session_id,
                     "state": self._view(viewer, board=historical, step=step)}
 
-    def _recent_positions(self, step):
-        params = self._ai_params[self._history[step]["current_player"]]
-        return [(board["current_player"], public_position_key(board))
-                for board in self._history[max(0, step - params.recent_history_window + 1):step + 1]
-                if board["phase"] == "action"][-params.recent_position_limit:]
-
     def _actual_operation(self, step):
         if step + 1 >= len(self._entries):
             return None
@@ -157,49 +146,19 @@ class GameStore:
         return {"step": step + 1, "through_step": through,
                 "action": deepcopy(self._entries[step + 1]["action"]),
                 "followups": [deepcopy(self._entries[i]["action"]) for i in range(step + 2, through + 1)],
-                "decision": self._decision(step + 1),
+                "decision": deepcopy(self._ai_decisions.get(step + 1)),
                 "complete": after["phase"] == "finished" or after["current_player"] != before["current_player"]}
 
-    def _decision_defaults(self, actor, level):
-        policy = self._ai_params[actor]
-        settings = level_settings(level, policy)
-        return {"level": level, "budget_seconds": settings["seconds"], "params_id": policy.fingerprint,
-                "search_scope": "all_actions" if settings["beam"] is None else "candidates", "private": False}
-
-    def _compact_decision(self, actor, metadata):
-        """Record measured values and overrides, deriving policy data on read."""
-        result = deepcopy(metadata)
-        level = result.get("level", self._ai_levels[actor])
-        defaults = self._decision_defaults(actor, level)
-        result.pop("params_id", None)
-        for name in ("budget_seconds", "search_scope", "private"):
-            if result.get(name) == defaults[name]:
-                result.pop(name, None)
-        if level == self._ai_levels[actor]:
-            result.pop("level", None)
-        if "candidate_actions" in result and result["candidate_actions"] == result.get("root_candidates"):
-            result.pop("candidate_actions")
-        for name in ("score", "depth", "samples", "elapsed_ms", "root_candidates"):
-            if result.get(name) is None:
-                result.pop(name, None)
-        return result
-
-    def _decision(self, step):
-        metadata = self._ai_decisions.get(step)
-        if metadata is None:
-            return None
-        actor = self._history[step - 1]["current_player"]
-        level = metadata.get("level", self._ai_levels[actor])
-        result = self._decision_defaults(actor, level)
-        result.update({name: None for name in ("score", "depth", "samples", "elapsed_ms", "root_candidates")})
-        result.update(deepcopy(metadata))
-        result.setdefault("candidate_actions", result["root_candidates"])
-        return result
-
-    @staticmethod
-    def _decision_metadata(decision, level, budget):
-        stats = decision.stats
-        return _merge_maps({'level': level, 'budget_seconds': budget, 'score': stats.get('value')}, {key: stats.get(key) for key in ('depth', 'samples', 'elapsed_ms', 'root_candidates', 'candidate_actions')}, {'search_scope': 'all_actions' if stats.get('full_width') else 'candidates', 'private': False})
+    def _recent_decision(self, step):
+        actual = self._actual_operation(step - 1)
+        action = actual["action"]
+        if actual["followups"]:
+            action = dict(action, followups=actual["followups"])
+        stats = actual["decision"]
+        level = stats.pop("level")
+        stats.update(method="mcts", value=stats.pop("score"))
+        return {"action": action, "explanation": describe(action), "turn": self._entries[step]["turn"],
+                "level": level, "stats": stats}
 
     def cancel_analysis(self, step, viewer, game_id, session_id, level, request_id=None):
         with self._lock:
@@ -244,10 +203,7 @@ class GameStore:
                 job = {"id": uuid4().hex, "key": key, "event": Event(), "result": None,
                        "game_id": self._game["id"], "session_id": self._session_id, "requests": {request_id},
                        "input": {"view": snapshot(historical, viewer), "level": level,
-                                 "recent_positions": self._recent_positions(step),
-                                 "actual_operation": self._actual_operation(step),
-                                 "player_policies": self._ai_params,
-                                 "params": self._ai_params[historical["current_player"]]}}
+                                 "actual_operation": self._actual_operation(step)}}
                 self._analysis_job = job
             return job, follower, None
 
@@ -281,7 +237,7 @@ class GameStore:
                 return self._analysis_job is not job
 
         try:
-            result = analyze_position(cancelled=cancelled, **job["input"])
+            result = analyze_position(model=self._model, cancelled=cancelled, **job["input"])
             return self.complete_analysis(job["id"], result)
         except SearchStopped:
             raise StaleStateError("评分任务已取消，请重试当前局面的评估。") from None
@@ -301,14 +257,12 @@ class GameStore:
             self._game = after
             return self._view()
 
-    def reset(self, names, revision, seed=None, session_id=None, *, controllers=None, ai_level="strong", ai_levels=None, ai_params=None):
-        policies = self._default_ai_params if ai_params is None else player_params(ai_params)
+    def reset(self, names, revision, seed=None, session_id=None, *, controllers=None, ai_level="strong", ai_levels=None):
         with self._lock:
             self._check_revision(revision, session_id)
             self._game = new_game(names, seed=seed, revision=self._game["revision"] + 1)
             self._controllers = list(DEFAULT_CONTROLLERS if controllers is None else controllers)
             self._ai_levels = list(ai_levels) if ai_levels is not None else [ai_level, ai_level]
-            self._ai_params = policies
             self._ai_running = False
             self._ai_job = None
             self._last_ai = [None, None]
@@ -324,13 +278,7 @@ class GameStore:
             if not changed and running is None:
                 return self._view()
             if changed:
-                # Compact records derive omitted levels from the game header.
-                # Rebase those defaults without changing past decision metadata.
-                decisions = {step: self._decision(step) for step in self._ai_decisions}
                 self._ai_levels = list(ai_levels)
-                self._ai_decisions = {
-                    step: self._compact_decision(self._history[step - 1]["current_player"], metadata)
-                    for step, metadata in decisions.items()}
             if running is not None:
                 self._ai_running = running
             self._ai_job = None
@@ -349,63 +297,31 @@ class GameStore:
                 raise StaleStateError("AI 自动对局已暂停。")
             if self._ai_job is not None:
                 raise StaleStateError("AI 已经在思考这一回合。")
-            job = {"id": uuid4().hex}
-            self._ai_job = job
-            work = deepcopy(self._game)
-            turn = work["turn"]
             level = self._ai_levels[actor]
-            params = self._ai_params[actor]
-            budget = level_settings(level, params)["seconds"]
-            recent_positions = self._recent_positions(len(self._history) - 1)
+            job = {"id": uuid4().hex, "revision": revision, "session_id": session_id,
+                   "view": snapshot(self._game, actor), "level": level}
+            self._ai_job = job
+            return job
 
-            job.update({"revision": revision, "session_id": session_id, "work": work,
-                        "turn": turn, "actor": actor, "level": level, "params": params,
-                        "budget": budget, "recent_positions": recent_positions})
-        return job
-
-    @staticmethod
-    def calculate_ai_step(job, cancelled=lambda: False):
-        work, actor = job["work"], job["actor"]
-        level, params, budget = job["level"], job["params"], job["budget"]
-        recent_positions = job["recent_positions"]
-        decision = choose_action(snapshot(work, actor), level, cancelled=cancelled, recent_positions=recent_positions, params=params)
-        before = work
-        command = {key: value for key, value in decision.action.items() if key != "followups"}
-        work = apply_action(work, command)
-        transitions = [(before, work, command, GameStore._decision_metadata(decision, level, budget))]
-        followups = []
-        planned = iter(decision.action.get("followups", ()))
-        while work["current_player"] == actor and work["phase"] in ("return_tokens", "choose_noble"):
-            if cancelled():
-                raise StaleStateError("AI 思考已取消，当前对局已更新。")
-            command = next(planned, None)
-            if command is None:
-                followup = choose_action(snapshot(work, actor), level, cancelled=cancelled, params=params)
-                command = {key: value for key, value in followup.action.items() if key != "followups"}
-                planned = iter(followup.action.get("followups", ()))
-                metadata = GameStore._decision_metadata(followup, level, budget)
-                decision.stats["nodes"] += followup.stats["nodes"]
-                decision.stats["elapsed_ms"] += followup.stats["elapsed_ms"]
-            else:
-                metadata = dict(GameStore._decision_metadata(decision, level, budget), score=None, evaluation_source='turn_plan')
-            before = work
-            work = apply_action(work, command)
-            transitions.append((before, work, command, metadata))
-            followups.append(command)
-        return decision, transitions, followups, work
-
-    def complete_ai_step(self, job, calculation):
-        decision, transitions, followups, work = calculation
-        actor, turn, level = job["actor"], job["turn"], job["level"]
+    def complete_ai_step(self, job, decision):
+        actor, level = job["view"]["current_player"], job["level"]
         revision, session_id = job["revision"], job["session_id"]
         with self._lock:
             if self._ai_job is not job:
                 raise StaleStateError("AI 思考已取消，当前对局已更新。")
             self._check_revision(revision, session_id)
-            for before, after, command, metadata in transitions:
+            # Validate the full plan before committing any part to the record.
+            transitions = list(turn_steps(self._game, decision.action))
+            stats = decision.stats
+            metadata = {key: stats[key] for key in ("simulations", "samples", "nodes", "elapsed_ms", "root_candidates", "backend") if key in stats}
+            metadata.update(level=level, score=stats.get("value"))
+            first_step = len(self._entries)
+            for step, (before, after, command) in enumerate(transitions):
+                if step:
+                    metadata = {"level": level, "evaluation_source": "turn_plan"}
                 self._record(before, after, command, ai_decision=metadata)
-            self._game = work
-            self._last_ai[actor] = dict(asdict(decision), followups=followups, turn=turn, level=level)
+            self._game = transitions[-1][1]
+            self._last_ai[actor] = self._recent_decision(first_step)
             self._ai_job = None
             return self._view()
 
@@ -417,7 +333,8 @@ class GameStore:
                 return self._ai_job is not job
 
         try:
-            return self.complete_ai_step(job, self.calculate_ai_step(job, cancelled))
+            decision = choose_action(job["view"], job["level"], model=self._model, cancelled=cancelled)
+            return self.complete_ai_step(job, decision)
         except SearchStopped:
             raise StaleStateError("AI 思考已取消，当前对局已更新。") from None
         finally:

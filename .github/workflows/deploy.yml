@@ -46,12 +46,12 @@ jobs:
           enable-cache: true
 
       - name: Install the project
-        run: uv sync -U
+        run: uv sync --locked --no-dev
 
       - name: Build deploy content with code simplification
         run: |
-          uv run scripts/vendor_runtime.py
-          uv run build_static.py
+          uv run --locked --no-dev scripts/vendor_runtime.py
+          uv run --locked --no-dev build_static.py
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
