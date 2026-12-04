@@ -40,7 +40,7 @@ def check(page, address):
     page.goto(address)
     page.wait_for_function("Gemulator.engine === 'micropython' && typeof state !== 'undefined' && state !== null")
     assert page.locator(".gem-card").count() == 12
-    names = ["极限思考", "深度思考", "标准思考", "快速思考"]
+    names = ["标准思考", "深度思考", "极限思考"]
     for select in ("#ai-level-0", "#ai-level-1", "#replay-ai-level"):
         assert [s.strip() for s in page.locator(f"{select} option").all_text_contents()] == names
     assert page.locator("#ai-toggle-button").inner_text() == "开始自动对局"
@@ -51,7 +51,7 @@ def check(page, address):
         });
         const s = await Gemulator.getState();
         acceptState(await postGame('/api/new-game', {revision:s.revision, seed:42,
-            controllers:['human','ai'], ai_levels:['fast','fast']}), {handoff:false});
+            controllers:['human','ai'], ai_levels:['standard','standard']}), {handoff:false});
     }""")
     page.locator('.bank-token[data-color="blue"]').click(click_count=2)
     assert page.evaluate("selectedTokens") == {"blue": 2}
@@ -60,16 +60,17 @@ def check(page, address):
     page.locator(".take-button").click()
     page.wait_for_function("state.history_length === 1 && !busy")
     assert not page.evaluate("state.ai_running || state.ai_thinking")
-    page.locator("#ai-level-1").select_option("fast")
+    page.locator("#ai-level-1").select_option("standard")
     page.locator("#ai-step-button").click()
     page.wait_for_function("!aiInFlight && state.history_length === 2")
     stats = page.evaluate("state.last_ai[1].stats")
-    assert (stats["method"], stats["backend"], stats["simulations"]) == ("mcts", "browser", 100)
+    assert (stats["method"], stats["backend"], stats["simulations"]) == ("mcts", "browser", 400)
 
     page.locator("#replay-button").click()
-    page.locator("#replay-ai-level").select_option("fast")
+    page.locator("#replay-ai-level").select_option("standard")
     page.wait_for_function("replay?.analysisStatus === 'ready'")
     actual = page.evaluate("replay.analysis")
+    assert actual["stats"]["simulations"] == 400
     assert actual["actual_operation"]["status"] == "scored"
     assert len(actual["decks"]) == 3 and len(actual["cards"]) == 12 and actual["take_options"]
     assert abs(sum(actual["win_rate"]["probabilities"]) - 1.0) < 1e-12
@@ -93,22 +94,23 @@ def check(page, address):
     report = page.evaluate("""async (initial) => {
         const post = (path, body) => Gemulator.request(path, {method:'POST', body:JSON.stringify(body)});
         let s = await Gemulator.getState();
-        const record = {schema:2, initial, actions:[], controllers:['ai','ai'], ai_levels:['extreme','fast']};
+        const record = {schema:2, initial, actions:[], controllers:['ai','ai'], ai_levels:['extreme','standard']};
         s = await post('/api/record/import', {revision:s.revision, record});
         const started = performance.now();
         s = await post('/api/ai-step', {revision:s.revision});
         const hardest = s.last_ai[0].stats;
         const took = performance.now() - started;
         let selfPlay = await post('/api/new-game', {revision:s.revision, seed:42,
-            controllers:['ai','ai'], ai_levels:['fast','fast']});
+            controllers:['ai','ai'], ai_levels:['standard','standard']});
+        const startGame = performance.now();
         let turns = 0;
         while (selfPlay.phase !== 'finished' && turns++ < 180) {
             selfPlay = await post('/api/ai-step', {revision:selfPlay.revision});
         }
-        return {hardest, took, phase:selfPlay.phase, turns, winners:selfPlay.winners,
+        return {hardest, took, game_ms:performance.now() - startGame, phase:selfPlay.phase, turns, winners:selfPlay.winners,
             scores:selfPlay.players.map(player => player.score)};
     }""", full)
-    assert report["hardest"]["simulations"] == 800 and report["hardest"]["root_candidates"] == 194
+    assert report["hardest"]["simulations"] == 1600 and report["hardest"]["root_candidates"] == 194
     assert report["phase"] == "finished" and report["winners"], report
     return report
 

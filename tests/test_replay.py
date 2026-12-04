@@ -35,7 +35,7 @@ class ReplayTests(unittest.TestCase):
     def reservation_history(self, controllers):
         store = self.server.store
         state = store.reset(["先手", "后手"], store.read()["revision"], seed=42,
-                            controllers=controllers, ai_levels=["fast", "fast"])
+                            controllers=controllers, ai_levels=["standard", "standard"])
         cards = store._game["market"]["1"][:2]
         commands = [{"action": "reserve", "card_id": cards[0]}, {"action": "reserve", "level": 2},
                     {"action": "reserve", "level": 3}, {"action": "take", "tokens": {"white": 2}},
@@ -44,7 +44,7 @@ class ReplayTests(unittest.TestCase):
             actor = state["current_player"]
             if controllers[actor] == "ai":
                 decision = Decision({**command, "player_id": actor}, "fixture",
-                                    {"nodes": 1, "elapsed_ms": 0, "simulations": 100, "samples": 1, "value": 1})
+                                    {"nodes": 1, "elapsed_ms": 0, "simulations": 400, "samples": 1, "value": 1})
                 with patch("gemulator.storage.choose_action", return_value=decision):
                     state = store.ai_step(state["revision"])
             else:
