@@ -1,5 +1,4 @@
 import { MPWorker } from "./vendor/pyscript/core.js";
-import { SearchPool } from "./search-pool.mjs";
 
 await customElements.whenDefined("mpy-script");
 const runtimeURL = new URL("./micropython-loader.mjs", import.meta.url).href;
@@ -10,10 +9,6 @@ const storageKey = `gemulator${storageSuffix}`;
 const workers = { turn: null, analysis: null };
 const active = { turn: null, analysis: null };
 const pendingAnalysis = new Map();
-const pool = new SearchPool();
-Object.defineProperty(globalThis.Gemulator, "parallel", {
-  get: () => pool.status,
-});
 
 function stopped() {
   const error = new Error("计算已取消，牌桌已更新。");
@@ -43,7 +38,6 @@ function cancel(kind, job = active[kind]) {
   workers[kind] = null;
   job.cancelled = true;
   job.reject(stopped());
-  pool.abort(job);
   job.worker?.terminate();
 }
 
@@ -54,7 +48,6 @@ async function compute(kind, message, signal) {
   const interruption = new Promise((_, reject) => {
     job.reject = reject;
   });
-  job.interruption = interruption;
   active[kind] = job;
   const onAbort = () => cancel(kind, job);
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -66,26 +59,7 @@ async function compute(kind, message, signal) {
       throw stopped();
     }
     job.worker = worker;
-    let result = await rpc(worker, {
-      ...message,
-      parallel_workers: pool.limit,
-    });
-    while (result.parallel_request) {
-      let response;
-      try {
-        response = await pool.evaluate(result.parallel_request, job);
-      } catch (error) {
-        if (job.cancelled) throw stopped();
-        console.warn(
-          "Parallel search unavailable; continuing the complete serial search",
-          error,
-        );
-        response = { error: String(error) };
-      }
-      if (job.cancelled) throw stopped();
-      result = await rpc(worker, { op: "resume-compute", result: response });
-    }
-    return result;
+    return rpc(worker, message);
   })();
   try {
     return await Promise.race([calculation, interruption]);
@@ -113,8 +87,7 @@ function readSavedSession() {
       const session = JSON.parse(sessionStorage.getItem(key) || "null");
       const incremental = session?.schema === 2 && session.initial &&
         !Array.isArray(session.initial) && typeof session.initial === "object" && Array.isArray(session.actions);
-      if (incremental && session.ai_params && typeof session.ai_params === "object")
-        return session;
+      if (incremental) return session;
     } catch (_) {
       /* Ignore unrelated or invalid session data. */
     }

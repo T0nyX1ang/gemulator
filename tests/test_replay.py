@@ -9,12 +9,8 @@ from unittest.mock import patch
 
 from main import create_server
 from scripts.http_client import Client
-from gemulator.ai import Decision, analyze_position
+from gemulator.ai import Decision
 from gemulator.catalog import CARDS, COLOR_NAMES
-
-
-def quick_analysis(view, **kwargs):
-    return analyze_position(view, time_limit=0.03, max_nodes=120, seed=7, **kwargs)
 
 
 class ReplayTests(unittest.TestCase):
@@ -48,7 +44,7 @@ class ReplayTests(unittest.TestCase):
             actor = state["current_player"]
             if controllers[actor] == "ai":
                 decision = Decision({**command, "player_id": actor}, "fixture",
-                                    {"nodes": 1, "elapsed_ms": 0, "depth": 1, "samples": 1, "value": 1})
+                                    {"nodes": 1, "elapsed_ms": 0, "simulations": 100, "samples": 1, "value": 1})
                 with patch("gemulator.storage.choose_action", return_value=decision):
                     state = store.ai_step(state["revision"])
             else:
@@ -67,10 +63,12 @@ class ReplayTests(unittest.TestCase):
                     self.assertEqual(result["viewer"], actor)
                     self.assertEqual([card["id"] for card in result["players"][actor]["reserved"]],
                                      historical["players"][actor]["reserved"])
-                    self.assertTrue(all(card["hidden"] for card in result["players"][1 - actor]["reserved"]))
+                    self.assertEqual([card["id"] for card in result["players"][1 - actor]["reserved"] if not card.get("hidden")],
+                                     historical["players"][1 - actor]["public_reserved"])
                     explicit = self.client.get(f"/api/replay?step={step}&viewer={1 - actor}").json()["state"]
                     self.assertEqual(explicit["viewer"], 1 - actor)
-                    self.assertTrue(all(card["hidden"] for card in explicit["players"][actor]["reserved"]))
+                    self.assertEqual([card["id"] for card in explicit["players"][actor]["reserved"] if not card.get("hidden")],
+                                     historical["players"][actor]["public_reserved"])
             self.assertEqual(store.read(), live)
 
 

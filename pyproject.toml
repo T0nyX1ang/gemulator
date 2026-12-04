@@ -6,6 +6,18 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
+[project.optional-dependencies]
+speedup = ["numpy>=2.2.6,<2.3"]
+
+[dependency-groups]
+dev = [
+  "coverage[toml]>=7.16.2,<8",
+  "playwright>=1.65.1,<2",
+  "pyinstaller>=6.22.3,<7",
+  "pyright>=1.1.414,<2",
+  "ruff>=0.17.5,<1",
+]
+
 [tool.uv]
 cache-dir = ".uv-cache"
 

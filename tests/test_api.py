@@ -60,13 +60,13 @@ class APITests(unittest.TestCase):
 
     def test_http_and_worker_requests_share_routes_validation_and_errors(self):
         cases = [("GET", path, 200) for path in (
-            "/api/state?viewer=0", "/api/state?viewer=1", "/api/replay?step=0", "/api/ai-params", "/api/record/export")]
+            "/api/state?viewer=0", "/api/state?viewer=1", "/api/replay?step=0", "/api/record/export")]
         cases += [("GET", path, 422) for path in (
             "/api/state?viewer=2", "/api/state?viewer=0&viewer=1", "/api/replay?step=",
             "/api/replay?step=1&step=2", "/api/replay?step=%EF%BC%90", "/api/replay?unknown=1",
             "/api/replay?game_id=", "/api/replay-analysis?level=nope", "/api/replay-analysis?request_id=")]
         cases += [("POST", path, 405) for path in (
-            "/api/state", "/api/replay", "/api/replay-analysis", "/api/ai-params", "/api/record/export")]
+            "/api/state", "/api/replay", "/api/replay-analysis", "/api/record/export")]
         cases += [("GET", path, 405) for path in (
             "/api/actions", "/api/new-game", "/api/ai-step", "/api/ai-control", "/api/replay-analysis-cancel", "/api/record/import")]
         cases += [("POST", path, 422) for path in (
@@ -174,7 +174,7 @@ class APITests(unittest.TestCase):
                 self.assertEqual(after["ai_levels"], ["standard", "extreme"])
                 self.assertTrue(after["ai_running"])
                 self.assertFalse(after["ai_thinking"])
-                for field in ("id", "turn", "bank", "players", "history_length", "ai_params"):
+                for field in ("id", "turn", "bank", "players", "history_length"):
                     self.assertEqual(after[field], state[field])
             finally:
                 release.set()

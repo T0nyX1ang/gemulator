@@ -8,6 +8,10 @@ import shutil
 from tempfile import TemporaryDirectory
 import zipfile
 
+from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL
+from gemulator.ai.mcts.hierarchical_policy import Model
+from scripts.pack_model import write_browser_model
+
 ROOT = Path(__file__).resolve().parent
 BOOTSTRAP = '''<script>
 globalThis.Gemulator = {};
@@ -23,7 +27,7 @@ Gemulator.getState = () => Gemulator.request('/api/state');
 
 
 def read(path):
-    with path.open("r", encoding="utf-8-sig") as stream:
+    with path.open("r", encoding="utf-8") as stream:
         return stream.read()
 
 
@@ -83,20 +87,14 @@ def checked_output(output):
     return output
 
 
-def render(output, params_path):
+def render(output, model_path):
     if not output.is_dir():
         output.mkdir(parents=True)
-    params = json.loads(read(params_path))
-    # Validate without importing any training package.
-    if __package__:
-        from .gemulator.ai.params import player_params
-    else:
-        from gemulator.ai.params import player_params
-    policies = [policy.to_dict() for policy in player_params(params)]
-    write(output / "params.json", json.dumps(policies, ensure_ascii=True, indent=2))
+    write_browser_model(Model.load(model_path), output / "model.bin")
     files = {}
     names = ("__init__", "api", "catalog", "engine", "storage",
-             "ai/__init__", "ai/core", "ai/params", "ai/keys", "ai/runtime", "ai/micro", "ai/parallel", "ai/browser", "ai/cooperative", "ai/leaf", "compat/__init__",
+             "ai/__init__", "ai/runtime", "ai/mcts/__init__", "ai/mcts/action_ids", "ai/mcts/board",
+             "ai/mcts/browser", "ai/mcts/features", "ai/mcts/rules", "ai/mcts/search", "compat/__init__",
              "compat/_runtime", "compat/bounded_cache", "compat/micro_stdlib", "compat/records")
     for name in names:
         relative = name + ".py"
@@ -106,7 +104,6 @@ def render(output, params_path):
             destination.parent.mkdir(parents=True)
         shutil.copyfile(str(source), str(destination))
         files["./python/gemulator/" + relative] = "./gemulator/" + relative
-    files["./params.json"] = "./params.json"
     write(output / "pyscript.json", json.dumps({"files": files, "sync_main_only": True}, indent=2))
     for name in ("app.js", "styles.css", "theme.js"):
         source = ROOT / "static" / name
@@ -122,7 +119,7 @@ def render(output, params_path):
     html = html.replace("进度暂存于内存 · 重启后重置", "进度暂存于此标签页 · 刷新可继续")
     html = html.replace("局面数据也可以通过 /api/state 获取。", "游戏规则与 AI 在浏览器中运行。")
     write(output / "index.html", html)
-    for name in ("bridge.mjs", "worker.py", "micropython-loader.mjs", "search-pool.mjs", "search-worker.mjs"):
+    for name in ("bridge.mjs", "worker.py", "micropython-loader.mjs", "inference.mjs"):
         shutil.copyfile(str(ROOT / "static/web" / name), str(output / name))
     vendor = ROOT / "static/web/vendor"
     if not (vendor / "manifest.json").is_file():
@@ -145,7 +142,7 @@ def render(output, params_path):
     shutil.copyfile(str(vendor / "manifest.json"), str(output / "vendor/manifest.json"))
     write(output / "_headers", '/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n')
     manifest = {"engine": "micropython", "runtime": {folder: item["version"] for folder, item in vendor_manifest.items()},
-                "params_source": params_path.name, "params_ids": [policy.fingerprint for policy in player_params(policies)],
+                "model_source": model_path.name, "search": "mcts",
                 "training_included": False, "files": {}}
     for source in sorted(output.rglob("*")):
         if source.is_file() and source.name != "build-manifest.json":
@@ -155,7 +152,7 @@ def render(output, params_path):
     write(output / "build-manifest.json", json.dumps(manifest, indent=2))
 
 
-def build(output, params_path):
+def build(output, model_path=DEFAULT_MODEL):
     output = checked_output(output)
     if not output.parent.is_dir():
         output.parent.mkdir(parents=True)
@@ -163,7 +160,7 @@ def build(output, params_path):
     # TemporaryDirectory creates a known directory inside the checked parent.
     with TemporaryDirectory(prefix="." + output.name + "-build-", dir=str(output.parent)) as temporary:
         staging = Path(temporary) / "site"
-        render(staging, params_path)
+        render(staging, model_path)
         checked_output(output)
         if output.is_dir():
             for target in sorted(output.rglob("*"), key=lambda path: len(path.parts), reverse=True):
@@ -188,9 +185,9 @@ def build(output, params_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "dist/static")
-    parser.add_argument("--params", type=Path, default=ROOT / "config/ai_params_best.json")
+    parser.add_argument("--ai-model", type=Path, default=DEFAULT_MODEL)
     args = parser.parse_args()
-    output, archive = build(args.output, args.params)
+    output, archive = build(args.output, args.ai_model)
     print("Static site:", output)
     print("Archive:", archive)
 

@@ -1,0 +1,290 @@
+"""PUCT over complete turns and reproducibly sampled hidden cards."""
+
+import math
+from collections import namedtuple
+
+from ...compat import dataclass, perf_counter, random
+from ...engine import RuleError, score
+from .action_ids import action_indices, noble_slots
+from .board import encode_board, prepare_draw
+from .rules import advance, check_cancelled, describe, legal_moves, public_view, reservations, sample_position
+
+WORLD_SEEDS = (31416, 1, 14142, 42, 27183, 2, 16180, 7, 22361, 13, 17321, 17)
+
+
+@dataclass(frozen=True, slots=True)
+class SearchSettings:
+    __annotations__ = {
+        "simulations": int, "worlds": int, "cpuct": float, "fpu": float, "fpu_root": float,
+        "dirichlet_alpha": float, "prior_temperature": float, "forced_playouts": bool,
+        "forced_playouts_k": float, "full_probability": float, "full_ratio": int,
+        "temperature_start": float, "temperature_end": float, "temperature_half_life": int,
+        "arena_temperature_turns": int, "max_turns": int, "trim_tree": bool,
+    }
+    _record_fields = tuple(__annotations__)
+    simulations = 800
+    worlds = 3
+    cpuct = 0.8
+    fpu = 0.0593
+    fpu_root = 0.0593
+    dirichlet_alpha = 0.3
+    prior_temperature = 1.1
+    forced_playouts = True
+    forced_playouts_k = 1.5
+    full_probability = 0.25
+    full_ratio = 5
+    temperature_start = 1.25
+    temperature_end = 0.8
+    temperature_half_life = 6
+    arena_temperature_turns = -1
+    max_turns = 124  # A self-play training safeguard. Zero disables it.
+    trim_tree = True
+
+    def __post_init__(self):
+        integers = (self.simulations, self.worlds, self.full_ratio, self.temperature_half_life,
+                    self.arena_temperature_turns, self.max_turns)
+        if (any(type(n) is not int for n in integers) or min(self.simulations, self.full_ratio) < 1
+                or not 0 <= self.worlds <= len(WORLD_SEEDS) or self.temperature_half_life == 0
+                or self.arena_temperature_turns < -1 or self.max_turns < 0 or self.max_turns % 2):
+            raise ValueError("Invalid search budget, world count, temperature half-life, or even turn limit.")
+        values = (self.cpuct, self.fpu, self.fpu_root, self.dirichlet_alpha, self.prior_temperature,
+                  self.forced_playouts_k, self.full_probability, self.temperature_start, self.temperature_end)
+        if (any(not math.isfinite(x) for x in values) or self.cpuct <= 0 or self.prior_temperature <= 0
+                or self.forced_playouts_k < 0 or not 0 <= self.full_probability <= 1
+                or min(self.temperature_start, self.temperature_end) < 0):
+            raise ValueError("Invalid search exploration or temperature setting.")
+
+    def selfplay_temperature(self, ply):
+        half = self.temperature_half_life
+        if half < 0:
+            return self.temperature_start if ply <= -half else self.temperature_end
+        return self.temperature_end + (self.temperature_start - self.temperature_end) * 0.5 ** (ply / half)
+
+    def arena_temperature(self, ply):
+        if self.arena_temperature_turns >= 0:
+            return 0.5 if ply <= self.arena_temperature_turns else 0.0
+        return 0.5 * 0.5 ** (ply / abs(self.temperature_half_life))
+
+
+@dataclass
+class Decision:
+    __annotations__ = {"action": dict, "explanation": str, "stats": dict}
+    _record_fields = ("action", "explanation", "stats")
+
+
+SearchResult = namedtuple("SearchResult", ("decision", "policy_target", "q", "full_search", "board", "action_specs"))
+
+
+def terminal_winners(game, limit=0):
+    if game["phase"] == "finished":
+        return tuple(game["winners"])
+    if limit and game["phase"] == "action" and game["turn"] > limit:
+        turns = sum(player["turns"] for player in game["players"])
+        if turns >= limit and turns % 2 == 0:
+            ranks = [(score(player), -len(player["cards"])) for player in game["players"]]
+            return tuple(seat for seat, rank in enumerate(ranks) if rank == max(ranks))
+    return ()
+
+
+def outcome(winners, actor):
+    if len(winners) == 2:
+        return 0.01, 0.01
+    return (1.0, -1.0) if actor in winners else (-1.0, 1.0)
+
+
+def _distribution(weights, temperature=1.0):
+    top = max(weights)
+    if not top:
+        return (1 / len(weights),) * len(weights)
+    scaled = [weight / top if temperature == 1 else (weight / top) ** (1 / temperature) for weight in weights]
+    total = sum(scaled)
+    return tuple(weight / total for weight in scaled)
+
+
+class _Node:
+    __slots__ = ("board", "actor", "moves", "encoded", "actions", "priors", "q", "visits", "edge_q", "children", "n")
+
+    def __init__(self, board, moves, encoded, actions, priors, values):
+        self.board = board
+        self.actor = board["current_player"]
+        self.moves, self.encoded, self.actions, self.priors, self.q = moves, encoded, actions, priors, values
+        self.visits = [0] * len(moves)
+        self.edge_q = [0.0] * len(moves)
+        self.children = {}
+        self.n = 0
+
+    def pick(self, settings, force, root, iteration):
+        fpu = self.q[0] - (settings.fpu_root if root else settings.fpu)
+        explore = settings.cpuct * math.sqrt(self.n)
+        explore_fpu = settings.cpuct * math.sqrt(self.n + 1e-8)
+        forced = settings.forced_playouts_k * iteration
+        best, highest = 0, -math.inf
+        for i, (count, prior, estimate) in enumerate(zip(self.visits, self.priors, self.edge_q)):
+            if force and count < int(math.sqrt(prior * forced)):
+                urgency = 1e6 + prior
+            elif count:
+                urgency = estimate + explore * prior / (count + 1)
+            else:
+                urgency = fpu + explore_fpu * prior
+            if urgency > highest:
+                best, highest = i, urgency
+        return best
+
+    def backup(self, index, values):
+        count = self.visits[index]
+        self.edge_q[index] += (values[0] - self.edge_q[index]) / (count + 1)
+        self.visits[index] = count + 1
+        self.q = tuple(q + (v - q) / (self.n + 2) for q, v in zip(self.q, values))
+        self.n += 1
+
+    def counts(self, settings, prune):
+        counts = self.visits.copy()
+        if not prune or not self.n:
+            return counts
+        best = max(range(len(counts)), key=lambda i: counts[i])
+        exploration = settings.cpuct * math.sqrt(self.n)
+        target = self.edge_q[best] + exploration * self.priors[best] / (counts[best] + 1)
+        for i, count in enumerate(counts):
+            gap = target - self.edge_q[i]
+            if count and i != best and gap > 0:
+                force_count = int(math.sqrt(settings.forced_playouts_k * self.priors[i] * self.n))
+                minimum = math.ceil(exploration * self.priors[i] / gap - 1)
+                counts[i] = min(count, max(count - force_count, minimum, 0))
+        return [count if count > 1 else 0 for count in counts]
+
+
+class MCTSSearch:
+    """One model and a reusable tree scoped to a game."""
+
+    def __init__(self, model, *, settings=None, seed=0, selfplay=False, noble_order=None):
+        self.model = model
+        self.settings = SearchSettings() if settings is None else settings
+        self.rng = random.Random(seed)
+        self.selfplay = selfplay
+        self.noble_order = noble_order
+        self.nodes = {}
+        self.last_cleaning = 0
+        self.game = None
+        self.roots = ()
+
+    def _node(self, board):
+        actor, turn = board["current_player"], board["turn"]
+        encoded = encode_board(board, self.noble_order)
+        # Packed bytes also distribute similar token allocations across MicroPython buckets.
+        phase = ("action", "return_tokens", "choose_noble", "finished").index(board["phase"])
+        key = encoded + bytes((actor, phase, board["final_round"])) + turn.to_bytes(4, "little")
+        node = self.nodes.get(key)
+        if node is not None:
+            return node, False
+        winners = terminal_winners(board, self.settings.max_turns)
+        if winners:
+            node = _Node(board, (), encoded, (), (), outcome(winners, actor))
+        else:
+            moves = legal_moves(board)
+            actions = action_indices(board, moves, noble_slots(board, self.noble_order))
+            priors, values = self.model.predict_actions(encoded, actions)
+            node = _Node(board, moves, encoded, actions, priors, values)
+        self.nodes[key] = node
+        return node, True
+
+    def _noise(self, root):
+        alpha = self.settings.dirichlet_alpha
+        if not alpha:
+            return
+        if alpha < 0:
+            alpha = 10 / len(root.moves)
+        noise = tuple(self.rng.gammavariate(alpha, 1) for _ in root.moves)
+        priors = _distribution(root.priors, self.settings.prior_temperature)
+        root.priors = tuple(0.75 * prior + 0.25 * weight for prior, weight in zip(priors, _distribution(noise)))
+
+    def _simulate(self, root, universe, forced, iteration, cancelled):
+        path, node, expanded = [], root, False
+        while node.moves and not expanded:
+            check_cancelled(cancelled)
+            index = node.pick(self.settings, forced and not path, not path, iteration)
+            path.append((node, index))
+            move = node.moves[index]
+            kind = move["action"]
+            draws = kind == "reserve" or (kind == "buy" and move["card_id"] not in node.board["players"][node.actor]["reserved"])
+            seed = universe if draws else 0
+            key = (index, seed)
+            child = node.children.get(key)
+            if child is None:
+                child, expanded = self._node(advance(prepare_draw(node.board, move, seed), move))
+                node.children[key] = child
+            node = child
+        actor, values = node.actor, node.q
+        for parent, index in reversed(path):
+            if parent.actor != actor:
+                values = values[1], values[0]
+            parent.backup(index, values)
+            actor = parent.actor
+
+    def search(self, view, *, temperature=None, cancelled=None, greedy=False, details=True):
+        if view["phase"] == "finished" or view["viewer"] != view["current_player"]:
+            raise RuleError("需要从行动方视角分析尚未结束的对局。")
+        check_cancelled(cancelled)
+        start = perf_counter()
+        actor, turn = view["current_player"], view["turn"]
+        view = public_view(view, keep_actor=True)
+        if temperature is None:
+            temperature = self.settings.selfplay_temperature(turn) if self.selfplay else 0
+        if not math.isfinite(temperature) or temperature < 0:
+            raise ValueError("Action temperature must be finite and nonnegative.")
+        full = not self.selfplay or self.rng.random() < self.settings.full_probability
+        if view["id"] != self.game or (full and self.selfplay):
+            self.nodes.clear()
+            self.last_cleaning = 0
+            self.game = view["id"]
+        budget = self.settings.simulations if full else max(1, self.settings.simulations // self.settings.full_ratio)
+        forced = full and self.settings.forced_playouts
+        seeds = WORLD_SEEDS[:min(self.settings.worlds, budget)] or (-1,)
+        world_roots = [None] * len(seeds)
+        hidden_actor = any(cid is None for _, cid in reservations(view["players"][actor]))
+        hidden = hidden_actor or any(cid is None for _, cid in reservations(view["players"][1 - actor]))
+        common = None if hidden else sample_position(view, random.Random(seeds[0]))
+        initial_nodes = len(self.nodes)
+        for step in range(budget):
+            check_cancelled(cancelled)
+            slot = step % len(seeds)
+            seed = seeds[slot]
+            root = world_roots[slot]
+            if root is None:
+                position = sample_position(view, random.Random(seed)) if hidden else common
+                root, expanded = self._node(position)
+                world_roots[slot] = root
+                if expanded:
+                    if full and self.selfplay and root.moves:
+                        self._noise(root)
+                    continue
+            self._simulate(root, seed, forced, root.n + 1 if hidden else step, cancelled)
+
+        self.roots = tuple(zip(seeds, world_roots))
+        first = world_roots[0]
+        if not first.moves:
+            raise RuleError("没有合法行动。")
+        # The actor's hidden hand can differ only in a spectator analysis.
+        # Its public recommendations are assembled from the sampled roots separately.
+        distinct = [first] if hidden_actor else list({id(root): root for root in world_roots}.values())
+        counts = tuple(map(sum, zip(*(root.counts(self.settings, forced) for root in distinct))))
+        policy = _distribution(counts)
+        q = tuple(sum(values) / len(world_roots) for values in zip(*(root.q for root in world_roots)))
+        if temperature <= 0.02:
+            top = max(counts)
+            indices = [i for i, visits in enumerate(counts) if visits == top]
+            chosen = indices[0] if greedy else indices[int(self.rng.random() * len(indices))]
+        else:
+            choices = _distribution(counts, temperature)
+            chosen = (max(range(len(choices)), key=lambda i: choices[i]) if greedy else
+                      self.rng.choices(range(len(choices)), choices)[0])
+        plan = first.moves[chosen]
+        nodes = len(self.nodes) - initial_nodes
+        if self.settings.trim_tree and turn > self.last_cleaning + 20:
+            self.nodes = {key: node for key, node in self.nodes.items() if node.board["turn"] >= turn - 5}
+            self.last_cleaning = turn
+        visits = sum(root.visits[chosen] for root in distinct)
+        value = sum(root.edge_q[chosen] * root.visits[chosen] for root in distinct) / visits if visits else q[0]
+        stats = {"method": "mcts", "backend": self.model.backend if hasattr(self.model, "backend") else "numpy",
+                 "value": value, "nodes": nodes, "root_candidates": len(first.moves),
+                 "simulations": budget, "samples": len(seeds), "elapsed_ms": round((perf_counter() - start) * 1000)}
+        return SearchResult(Decision(plan, describe(plan) if details else "", stats), policy, q, full, first.encoded, first.actions)
