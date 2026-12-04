@@ -55,7 +55,6 @@ let aiRestart = null;
 let bonusAnchor = null;
 let bonusHideTimer;
 const AI_LEVEL_NAMES = {
-  fast: "快速思考",
   standard: "标准思考",
   strong: "深度思考",
   extreme: "极限思考",
@@ -65,6 +64,7 @@ const AI_LEVEL_STORAGE = "gemulator.ai-level";
 function savedAILevel(key) {
   try {
     const value = localStorage.getItem(`${AI_LEVEL_STORAGE}.${key}`);
+    if (value === "fast") return "standard";
     if (Object.hasOwn(AI_LEVEL_NAMES, value)) return value;
   } catch {
     // Games remain playable when browser storage is unavailable.
@@ -198,6 +198,17 @@ function formatAIScore(value) {
   return `${value > 0 ? "+" : ""}${value.toFixed(1)}`;
 }
 
+function formatAIVisits(visits) {
+  if (!Number.isInteger(visits) || visits < 0) return "";
+  return visits ? `访问 ${visits} 次` : "访问 0 次（单步估值）";
+}
+
+function formatActionScore(item) {
+  return [formatAIScore(item.score), formatAIVisits(item.visits)]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function returnedTokensText(action) {
   return TOKEN_COLORS.filter((color) => action?.return_tokens?.[color] > 0)
     .map((color) => `${GEMS[color].name} ×${action.return_tokens[color]}`)
@@ -224,10 +235,12 @@ function ratingMarkup(id, deck = false) {
   const label = deck
     ? "盲抽期望"
     : `AI · ${item.best_action === "buy" ? "购入" : "预留"}`;
+  const ratedAction = item.alternatives?.[item.best_action] ?? item;
+  const summary = `${label} ${formatActionScore(ratedAction)}`;
   const choices = Object.entries(item.alternatives || {})
     .map(
       ([action, alternative]) =>
-        `${action === "buy" ? "购买" : "预留"} ${formatAIScore(alternative.score)}${returnedTokensText(alternative.action) ? `，建议归还 ${returnedTokensText(alternative.action)}` : ""}`,
+        `${action === "buy" ? "购买" : "预留"} ${formatActionScore(alternative)}${returnedTokensText(alternative.action) ? `，建议归还 ${returnedTokensText(alternative.action)}` : ""}`,
     )
     .join("；");
   const description =
@@ -239,7 +252,10 @@ function ratingMarkup(id, deck = false) {
     deck && Math.abs(item.score) >= 10
       ? `${item.score > 0 ? "+" : ""}${Math.round(item.score)}`
       : formatAIScore(item.score);
-  return `<span class="ai-card-rating" title="${escapeHTML(`${label} ${formatAIScore(item.score)}；${description}`)}" aria-label="${label} ${formatAIScore(item.score)}"><span>${label}</span><strong>${displayScore}</strong></span>`;
+  const visits = Number.isInteger(ratedAction.visits)
+    ? `<small class="ai-card-visits">${ratedAction.visits}次</small>`
+    : "";
+  return `<span class="ai-card-rating" title="${escapeHTML(`${summary}；${description}`)}" aria-label="${escapeHTML(summary)}"><span>${label}</span><strong>${displayScore}</strong>${visits}</span>`;
 }
 
 function refreshRatingBadges() {
@@ -272,7 +288,7 @@ function refreshRatingBadges() {
     const choices = Object.entries(item.alternatives || {})
       .map(
         ([action, value]) =>
-          `<div class="card-ai-option"><span>${action === "buy" ? "购买" : "预留"}评分：${formatAIScore(value.score)}</span>${reserveReturnMarkup(value.action)}</div>`,
+          `<div class="card-ai-option"><span>${action === "buy" ? "购买" : "预留"}评分：${formatActionScore(value)}</span>${reserveReturnMarkup(value.action)}</div>`,
       )
       .join("");
     $("#card-detail").insertAdjacentHTML(
@@ -600,7 +616,14 @@ function renderReplayTakeValue() {
     );
     if (option) {
       const returns = option.action.return_tokens;
-      message = `<div class="replay-take-score-line"><span>组合评分</span><strong id="replay-take-score">${formatAIScore(option.score)}</strong></div><p>${AI_LEVEL_NAMES[replay.analysis.level]} · ${escapeHTML(state.players[replay.analysis.actor].name)}的行动</p>${returns ? `<div class="replay-take-returns"><span>建议归还</span>${costChips(returns)}</div>` : "<p>无需归还宝石</p>"}`;
+      const details = [
+        AI_LEVEL_NAMES[replay.analysis.level],
+        `${escapeHTML(state.players[replay.analysis.actor].name)}的行动`,
+        formatAIVisits(option.visits),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      message = `<div class="replay-take-score-line"><span>组合评分</span><strong id="replay-take-score">${formatAIScore(option.score)}</strong></div><p>${details}</p>${returns ? `<div class="replay-take-returns"><span>建议归还</span>${costChips(returns)}</div>` : "<p>无需归还宝石</p>"}`;
     } else message = "此组合暂无评分，请重新评估。";
   }
   if (result.innerHTML !== message) result.innerHTML = message;
@@ -762,15 +785,22 @@ function usesPublicAnalysis(analysis) {
   );
 }
 
+function setReplayActualEvaluation(item) {
+  const score = $("#replay-actual-score");
+  const visits = $("#replay-actual-visits");
+  score.hidden = !Number.isFinite(item?.score);
+  score.textContent = score.hidden ? "" : formatAIScore(item.score);
+  visits.textContent = score.hidden ? "" : formatAIVisits(item.visits);
+  visits.hidden = !visits.textContent;
+}
+
 function renderActualOperation() {
   renderWinRate();
   const box = $("#replay-actual");
   const entry = replay && liveState.log[replay.step + 1];
   box.hidden = !replay || !showReplayScores || replay.loading ||
     (!entry && (state.phase === "finished" || !replay.analysis?.win_rate));
-  const score = $("#replay-actual-score");
-  score.hidden = true;
-  score.textContent = "";
+  setReplayActualEvaluation();
   $("#replay-actual-note").textContent = "";
   $("#replay-decision-context").textContent = "";
   if (box.hidden) return;
@@ -778,11 +808,7 @@ function renderActualOperation() {
     $("#replay-actual-title").textContent = "当前局面";
     $("#replay-actual-description").textContent = "";
     $("#replay-actual-label").textContent = "复盘重算评分";
-    const value = replay.analysis?.recommendation?.score;
-    if (Number.isFinite(value)) {
-      score.textContent = formatAIScore(value);
-      score.hidden = false;
-    }
+    setReplayActualEvaluation(replay.analysis?.recommendation);
     return;
   }
   $("#replay-actual-title").textContent = `实际下一步 · 操作 ${entry.step}`;
@@ -809,7 +835,7 @@ function renderActualOperation() {
   const recorded = actual.decision;
   const context = [];
   if (recorded) {
-    const parts = [AI_LEVEL_NAMES[recorded.level] || recorded.level];
+    const parts = [AI_LEVEL_NAMES[recorded.level] || "旧版思考"];
     if (Number.isFinite(recorded.simulations))
       parts.push(`${recorded.simulations} 次模拟`);
     if (Number.isFinite(recorded.score))
@@ -845,8 +871,7 @@ function renderActualOperation() {
     return;
   }
   label.textContent = actual.expected ? "复盘重算期望评分" : "复盘重算评分";
-  score.textContent = formatAIScore(actual.score);
-  score.hidden = false;
+  setReplayActualEvaluation(actual);
   const notes = [];
   if (actual.action?.action === "reserve" && returnedTokensText(actual.action))
     notes.push(`实际归还：${returnedTokensText(actual.action)}`);
@@ -900,10 +925,11 @@ function renderReplayAnalysis() {
     return;
   }
   const analysis = replay.analysis;
-  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · ${analysis.stats.simulations} 次模拟 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
+  const visited = analysis.actions.filter((item) => item.visits > 0).length;
+  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · ${analysis.stats.simulations} 次模拟 · 已访问 ${visited}/${analysis.actions.length} 个候选 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
   $("#replay-score-result").hidden = false;
   $("#replay-score-best").textContent = analysis.recommendation
-    ? `AI 建议：${analysis.recommendation.explanation} 评分 ${formatAIScore(analysis.recommendation.score)}`
+    ? `AI 建议：${analysis.recommendation.explanation} · 评分 ${formatActionScore(analysis.recommendation)}`
     : "当前没有可按公开信息比较的具体行动。";
 }
 

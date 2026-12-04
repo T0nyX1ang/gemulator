@@ -71,7 +71,7 @@ def validate_action(body):
 
 def _ai_levels(levels):
     if not isinstance(levels, list) or len(levels) != 2 or any(not isinstance(item, str) or item not in LEVELS for item in levels):
-        raise RequestError("ai_levels 必须是两个 fast、standard、strong 或 extreme 组成的列表，按先手、后手排列。")
+        raise RequestError("ai_levels 须按先手、后手提供两个档位，每个档位须为 standard、strong 或 extreme。")
     return levels
 
 
@@ -92,7 +92,7 @@ def validate_new_game(body):
         raise RequestError("controllers 必须是两个 human 或 ai 组成的列表。")
     level = body.get("ai_level", "strong")
     if not isinstance(level, str) or level not in LEVELS:
-        raise RequestError("ai_level 必须为 fast、standard、strong 或 extreme。")
+        raise RequestError("ai_level 必须为 standard、strong 或 extreme。")
     levels = _ai_levels(body.get("ai_levels", [level, level]))
     return dict(body, names=names, controllers=controllers, ai_level=level, ai_levels=levels)
 
@@ -121,7 +121,7 @@ def validate_analysis_cancel(body):
         if not isinstance(body[key], str) or not body[key]:
             raise RequestError(f"{key} 必须是非空字符串。")
     if not isinstance(body["level"], str) or body["level"] not in LEVELS:
-        raise RequestError("level 必须为 fast、standard、strong 或 extreme。")
+        raise RequestError("level 必须为 standard、strong 或 extreme。")
     if "request_id" in body and (not isinstance(body["request_id"], str) or not 1 <= len(body["request_id"]) <= 100):
         raise RequestError("request_id 须为 1 至 100 个字符的字符串。")
     return body
@@ -162,7 +162,7 @@ def validate_position(query, analysis=False):
     if analysis:
         level = _single(query, "level", ANALYSIS_LEVEL)
         if not isinstance(level, str) or level not in LEVELS:
-            raise RequestError("level 必须为 fast、standard、strong 或 extreme。")
+            raise RequestError("level 必须为 standard、strong 或 extreme。")
         arguments["level"] = level
         mode = _single(query, "mode", "actions")
         if mode != "actions":
@@ -322,8 +322,12 @@ class Application:
         initial.setdefault("id", uuid4().hex)
         initial.setdefault("revision", 1)
         _saved_board(initial)
+        # Retired preferences affect future moves only, not recorded searches.
+        levels = value["ai_levels"]
+        if isinstance(levels, list):
+            levels = ["standard" if level == "fast" else level for level in levels]
         settings = validate_new_game({"revision": 1, "names": [p["name"] for p in initial["players"]],
-                                      "controllers": value["controllers"], "ai_levels": value["ai_levels"]})
+                                      "controllers": value["controllers"], "ai_levels": levels})
         prepared = GameStore()
         initial["log"] = [{"turn": 1, "player_id": None,
                            "message": f"对局开始，{initial['players'][0]['name']}先手。"}]
@@ -334,7 +338,8 @@ class Application:
         decisions = {}
         if value.get("ai_method") == "mcts":
             decisions = {int(key): deepcopy(item) for key, item in value.get("ai_decisions", {}).items()}
-        if any(not 1 <= key <= len(value["actions"]) or not isinstance(item, dict) or item.get("level") not in LEVELS
+        if any(not 1 <= key <= len(value["actions"]) or not isinstance(item, dict)
+               or (item.get("level") != "fast" and item.get("level") not in LEVELS)
                or (item.get("evaluation_source") != "turn_plan" and "score" not in item) for key, item in decisions.items()):
             raise ValueError("Invalid AI decision history")
         for step, command in enumerate(value["actions"], 1):

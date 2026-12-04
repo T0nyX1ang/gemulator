@@ -7,7 +7,7 @@ from .mcts.board import encode_board, prepare_draw
 from .mcts.rules import advance, check_cancelled, describe, legal_moves, public_view, reservations, sample_position
 from .mcts.search import WORLD_SEEDS, MCTSSearch, SearchSettings, terminal_winners
 
-LEVELS = {"fast": 100, "standard": 200, "strong": 400, "extreme": 800}
+LEVELS = {"standard": 400, "strong": 800, "extreme": 1600}
 ANALYSIS_LEVEL = "extreme"
 
 

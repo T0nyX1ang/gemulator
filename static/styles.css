@@ -3039,6 +3039,11 @@ select:focus-visible {
   color: var(--text-strong, #365c45);
 }
 
+.replay-actual-visits {
+  color: var(--text-secondary, #718067);
+  font-variant-numeric: tabular-nums;
+}
+
 .replay-take-value {
   padding: 12px;
   margin-top: 8px;
@@ -3135,6 +3140,17 @@ select:focus-visible {
   font:
     600 11px Georgia,
     serif;
+  white-space: nowrap;
+}
+
+.ai-card-rating .ai-card-visits {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: inherit;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  opacity: .8;
   white-space: nowrap;
 }
 
@@ -3864,6 +3880,10 @@ select:focus-visible {
     font-size: clamp(4px, 12cqw, 7px);
   }
 
+  .player-reserved-cards .ai-card-rating .ai-card-visits {
+    display: none;
+  }
+
   .player-reserved-cards .gem-card > .ai-card-rating {
     padding: 0;
   }
@@ -3944,6 +3964,24 @@ select:focus-visible {
 
   .market .deck-count {
     font-size: 14px;
+  }
+
+  .market .deck:has(.ai-card-rating) {
+    gap: 2px;
+    padding-block: 2px;
+  }
+
+  .market .deck:has(.ai-card-rating) > :is(.level-dots, .deck-icon) {
+    display: none;
+  }
+
+  .market .deck .ai-card-rating {
+    padding-block: 0;
+    line-height: 1.1;
+  }
+
+  .market .deck .ai-card-visits {
+    font-size: 6px;
   }
 }
 

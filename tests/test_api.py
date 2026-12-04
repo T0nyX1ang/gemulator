@@ -97,7 +97,7 @@ class APITests(unittest.TestCase):
 
     def create_ai_game(self, controllers):
         before = self.client.get("/api/state").json()
-        response = self.client.post("/api/new-game", json={"revision": before["revision"], "controllers": controllers, "ai_level": "fast", "seed": 42})
+        response = self.client.post("/api/new-game", json={"revision": before["revision"], "controllers": controllers, "ai_level": "standard", "seed": 42})
         self.assertEqual(response.status_code, 200)
         return response.json()
 
@@ -190,9 +190,9 @@ class APITests(unittest.TestCase):
     def test_live_strength_validation_and_unchanged_settings_do_not_cancel_work(self):
         state = self.create_ai_game(["ai", "human"])
         job = self.server.store.begin_ai_step(state["revision"])
-        for values in ({}, {"ai_levels": None}, {"ai_levels": ["fast"]},
-                       {"ai_levels": ["fast", "unknown"]}, {"ai_levels": [True, "fast"]},
-                       {"ai_levels": ["fast", "strong"], "running": 1}):
+        for values in ({}, {"ai_levels": None}, {"ai_levels": ["standard"]},
+                       {"ai_levels": ["standard", "unknown"]}, {"ai_levels": [True, "standard"]},
+                       {"ai_levels": ["standard", "fast"]}, {"ai_levels": ["standard", "strong"], "running": 1}):
             with self.subTest(values=values):
                 response = self.client.post("/api/ai-control", json=dict(values, revision=state["revision"]))
                 self.assertEqual(response.status_code, 422, response.text)

@@ -212,12 +212,9 @@
             >
             <label class="replay-level-control"
               >复盘思考强度<select id="replay-ai-level">
-                <option value="extreme" selected>
-                  极限思考
-                </option>
-                <option value="strong">深度思考</option>
                 <option value="standard">标准思考</option>
-                <option value="fast">快速思考</option>
+                <option value="strong">深度思考</option>
+                <option value="extreme" selected>极限思考</option>
               </select></label
             >
             <button id="replay-scores-retry" class="button outline" hidden>
@@ -237,7 +234,8 @@
             <p id="replay-actual-description"></p>
             <p class="replay-actual-evaluation">
               <span id="replay-actual-label"></span
-              ><strong id="replay-actual-score" hidden></strong>
+              ><strong id="replay-actual-score" hidden></strong
+              ><span id="replay-actual-visits" class="replay-actual-visits" hidden></span>
             </p>
             <p class="replay-score-note">
               <span id="replay-actual-note"></span
@@ -248,8 +246,8 @@
             <p id="replay-score-best"></p>
           </div>
           <p class="replay-score-note">
-            AI 按搜索访问次数推荐行动。评分表示行动方的局面估值，评估操作 N 时请查看操作 N−1。
-            后的局面。复盘比较全部可识别行动，与实战的候选范围、完成深度或已知手牌可能不同。
+            AI 优先推荐访问次数最多的行动。访问 0 次表示只评估走完这一步的局面。
+            评估操作 N 时，请查看操作 N−1 后的局面。
           </p>
         </div>
       </section>
@@ -271,18 +269,16 @@
           >
             <label id="ai-level-field-0" hidden
               >先手 AI 思考强度<select id="ai-level-0">
-                <option value="extreme">极限思考</option>
-                <option value="strong" selected>深度思考</option>
                 <option value="standard">标准思考</option>
-                <option value="fast">快速思考</option>
+                <option value="strong" selected>深度思考</option>
+                <option value="extreme">极限思考</option>
               </select></label
             >
             <label id="ai-level-field-1" hidden
               >后手 AI 思考强度<select id="ai-level-1">
-                <option value="extreme">极限思考</option>
-                <option value="strong" selected>深度思考</option>
                 <option value="standard">标准思考</option>
-                <option value="fast">快速思考</option>
+                <option value="strong" selected>深度思考</option>
+                <option value="extreme">极限思考</option>
               </select></label
             >
           </div>
