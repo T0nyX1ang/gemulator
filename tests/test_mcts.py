@@ -12,11 +12,11 @@ from gemulator.ai.mcts.action_ids import INDEXED_ACTIONS, action_indices, noble_
 from gemulator.ai.mcts.board import encode_board, prepare_draw, symmetries
 from gemulator.ai.mcts.features import _action_parts
 from gemulator.ai.mcts.policy import Model
-from gemulator.ai.mcts.rules import advance, legal_moves
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings
 from gemulator.ai.training.mcts import TrainingSettings, _pack, _play_batch, _unpack, fit_weights, play_match
 from gemulator.ai.training.optimization import AdamW, TrainingExample
 from gemulator.catalog import CARDS, COLORS, TOKEN_COLORS
+from gemulator.rules import advance, legal_moves
 from tests.scenarios import act, give_tokens, grant, mixed_reservation_position
 
 

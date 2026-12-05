@@ -20,11 +20,11 @@ from gemulator import engine
 from gemulator.ai.mcts.board import symmetries
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, read_state, state_bytes
 from gemulator.ai.mcts.policy import Model
-from gemulator.ai.mcts.rules import advance
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, outcome, terminal_winners
 from gemulator.ai.training.files import atomic_write_bytes, write_json
 from gemulator.ai.training.optimization import AdamW, TrainingExample
 from gemulator.ai.training.products import ParallelProducts
+from gemulator.rules import advance
 
 _LENGTH = struct.Struct("<I")
 _REPLAY_MAGIC = b"MCTSR1\n"

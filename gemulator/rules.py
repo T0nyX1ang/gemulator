@@ -1,17 +1,8 @@
-"""Complete legal turns and sampled positions for tree search."""
+"""Complete legal turns, player views, and hidden-position reconstruction."""
 
 from gemulator.catalog import CARDS, COLOR_NAMES, COLORS, TOKEN_COLORS
 from gemulator.compat import lru_cache
 from gemulator.engine import RuleError, _card_totals, _eligible_noble_ids, apply_action, default_payment, legal_actions, price
-
-
-class SearchStopped(Exception):
-    pass
-
-
-def check_cancelled(cancelled):
-    if cancelled is not None and cancelled():
-        raise SearchStopped()
 
 
 def reservations(player):
