@@ -15,19 +15,11 @@ from threading import Timer
 from urllib.parse import parse_qs, unquote, urlsplit
 import webbrowser
 
-if __package__:
-    from .gemulator.compat import read_bytes, is_relative_to
-    from .gemulator.storage import GameStore
-    from .gemulator.api import API_ERRORS, Application, RequestError, error_response, _reject_constant
-    from .gemulator.ai.runtime import load_model
-    from .gemulator.ai.mcts.checkpoint import DEFAULT_MODEL
-else:
-    # Direct execution from an independently copied game directory.
-    from gemulator.compat import read_bytes, is_relative_to
-    from gemulator.storage import GameStore
-    from gemulator.api import API_ERRORS, Application, RequestError, error_response, _reject_constant
-    from gemulator.ai.runtime import load_model
-    from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL
+from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL
+from gemulator.ai.runtime import load_model
+from gemulator.api import API_ERRORS, Application, RequestError, error_response, _reject_constant
+from gemulator.compat import read_bytes, is_relative_to
+from gemulator.storage import GameStore
 
 ROOT = Path(__file__).resolve().parent
 STATIC_ROOT = ROOT / "static"

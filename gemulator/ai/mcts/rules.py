@@ -1,8 +1,8 @@
 """Complete legal turns and sampled positions for tree search."""
 
-from ...catalog import CARDS, COLOR_NAMES, COLORS, TOKEN_COLORS
-from ...compat import lru_cache
-from ...engine import RuleError, _card_totals, _eligible_noble_ids, apply_action, default_payment, legal_actions, price
+from gemulator.catalog import CARDS, COLOR_NAMES, COLORS, TOKEN_COLORS
+from gemulator.compat import lru_cache
+from gemulator.engine import RuleError, _card_totals, _eligible_noble_ids, apply_action, default_payment, legal_actions, price
 
 
 class SearchStopped(Exception):

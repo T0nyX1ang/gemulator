@@ -1,12 +1,11 @@
-"""Shared two-player MCTS weights and training graph."""
+"""Shared MCTS model weights and neural layers."""
 
 import math
 import random
-from dataclasses import dataclass
 from operator import itemgetter, mul
 
-from .board import COLUMNS, ROWS
-from .checkpoint import read_state
+from gemulator.ai.mcts.board import COLUMNS, ROWS
+from gemulator.ai.mcts.checkpoint import read_state
 
 _SIZE = ROWS * COLUMNS
 _SIGNED = tuple(range(128)) + tuple(range(-128, 0))
@@ -43,13 +42,6 @@ def _inference_products(left, right):
 
 def _products_in_order(*pairs):
     return tuple(_row_products(left, right) for left, right in pairs)
-
-
-class _TrainingTape(list):
-    def __init__(self, products, vectorized):
-        super().__init__()
-        self.products = _products_in_order if products is None else products
-        self.vectorized = vectorized
 
 
 class _Tensor:
@@ -211,29 +203,27 @@ def _reorder(source, mapper, inverse, tape):
 
 
 def _depth_layout(rows):
-    if isinstance(rows, list):
-        return [[value for row in rows for value in row[i::COLUMNS]] for i in range(COLUMNS)]
-    return rows.reshape(len(rows), -1, COLUMNS).transpose(2, 0, 1).reshape(COLUMNS, -1)
+    return [[value for row in rows for value in row[i::COLUMNS]] for i in range(COLUMNS)]
 
 
 def _channel_layout(rows, batch):
-    if isinstance(rows, list):
-        return [[row[i] for i in range(start, start + batch) for row in rows]
-                for start in range(0, len(rows[0]), batch)]
-    return rows.reshape(COLUMNS, -1, batch).transpose(1, 2, 0).reshape(-1, batch * COLUMNS)
+    return [[row[i] for i in range(start, start + batch) for row in rows]
+            for start in range(0, len(rows[0]), batch)]
 
 
 def _head_layout(rows):
-    if isinstance(rows, list):
-        return [row[i::COLUMNS] for row in rows for i in range(COLUMNS)]
-    return rows.reshape(len(rows), -1, COLUMNS).transpose(0, 2, 1).reshape(len(rows) * COLUMNS, -1)
+    return [row[i::COLUMNS] for row in rows for i in range(COLUMNS)]
 
 
 def _unflatten(rows):
-    if isinstance(rows, list):
-        return [[value for column in zip(*rows[i:i + COLUMNS]) for value in column]
-                for i in range(0, len(rows), COLUMNS)]
-    return rows.reshape(-1, COLUMNS, rows.shape[1]).transpose(0, 2, 1).reshape(len(rows) // COLUMNS, -1)
+    return [[value for column in zip(*rows[i:i + COLUMNS]) for value in column]
+            for i in range(0, len(rows), COLUMNS)]
+
+
+def _flatten_head(source, tape):
+    if tape is not None and tape.vectorized is not None:
+        return _reorder(source, tape.vectorized.head_layout, tape.vectorized.unflatten, tape)
+    return _reorder(source, _head_layout, _unflatten, tape)
 
 
 def _pool(source, use_max, tape):
@@ -297,12 +287,15 @@ class _Residual:
     def __call__(self, source, tape):
         x = _activate(self.expand_norm(self.expand(source, tape), tape), self.activation, tape)
         batch = len(x.rows[0]) // COLUMNS
+        vectorized = tape.vectorized if tape is not None else None
+        depth_layout = _depth_layout if vectorized is None else vectorized.depth_layout
+        channel_layout = _channel_layout if vectorized is None else vectorized.channel_layout
 
         def restore(rows):
-            return _channel_layout(rows, batch)
+            return channel_layout(rows, batch)
 
-        depth = self.depth(_reorder(x, _depth_layout, restore, tape), tape)
-        x = _reorder(depth, restore, _depth_layout, tape)
+        depth = self.depth(_reorder(x, depth_layout, restore, tape), tape)
+        x = _reorder(depth, restore, depth_layout, tape)
         x = _activate(self.depth_norm(x, tape), self.activation, tape)
         pooled = _pool(x, self.use_max, tape)
         gate = _activate(self.squeeze(pooled, tape), "relu", tape)
@@ -310,35 +303,11 @@ class _Residual:
         return _add(source, self.project_norm(self.project(_scale(x, gate, tape), tape), tape), tape)
 
 
-def _dropout(source, probability, rng, tape):
-    if not probability:
-        return source
-    factor = 1 / (1 - probability)
-    if tape.vectorized is not None:
-        rows, backward = tape.vectorized.dropout(source, probability, rng, factor)
-        return _Tensor(rows, tape, backward)
-    mask = [[factor if rng.random() >= probability else 0.0 for _ in row] for row in source.rows]
-
-    def multiply(rows):
-        return [[a * b for a, b in zip(row, factors)] for row, factors in zip(rows, mask)]
-
-    return _Tensor(multiply(source.rows), tape, lambda gradient: source.add_gradient(multiply(gradient)))
-
-
 def _log_softmax(logits):
     top = max(logits)
     shifted = [value - top for value in logits]
     normalizer = math.log(sum(math.exp(value) for value in shifted))
     return tuple(value - normalizer for value in shifted)
-
-
-@dataclass(frozen=True, slots=True)
-class TrainingExample:
-    board: bytes
-    actions: tuple[int, ...]
-    policy: tuple
-    outcome: tuple
-    q: tuple
 
 
 class _Network:
@@ -355,7 +324,7 @@ class _Network:
         self.backend = backend
         self._inference = None
         if backend == "numpy":
-            from ._numpy import load_numpy
+            from gemulator.ai.backend.numpy_inference import load_numpy
             load_numpy()
         self._rng = random.Random(seed)
         self._parameters, self._buffers = {}, {}
@@ -386,9 +355,7 @@ class _Network:
         if not boards or any(len(board) != _SIZE for board in boards):
             raise ValueError("MCTS expects one or more flat 56×7 boards.")
         if tape is not None and tape.vectorized is not None:
-            from ._numpy import board_array
-
-            rows = board_array(boards).transpose(1, 0, 2).reshape(ROWS, -1)
+            rows = tape.vectorized.board_rows(boards)
         else:
             decoded = [tuple(map(_SIGNED.__getitem__, board)) if isinstance(board, bytes) else board for board in boards]
             rows = [[value for board in decoded for value in board[i:i + COLUMNS]] for i in range(0, _SIZE, COLUMNS)]
@@ -396,14 +363,14 @@ class _Network:
         return self.trunk(self.first_norm(first, tape), tape)
 
     def _policy_input(self, trunk, tape=None):
-        return _reorder(self.pi_block(trunk, tape), _head_layout, _unflatten, tape)
+        return _flatten_head(self.pi_block(trunk, tape), tape)
 
     def _policy_features(self, trunk, tape=None):
         policy = self._policy_input(trunk, tape)
         return _activate(self.pi_dense(policy, tape), "relu", tape)
 
     def _value_logits(self, trunk, tape=None):
-        value = _reorder(self.v_block(trunk, tape), _head_layout, _unflatten, tape)
+        value = _flatten_head(self.v_block(trunk, tape), tape)
         return self.v_out(_activate(self.v_dense(value, tape), "leaky", tape), tape)
 
     def predict_actions(self, board, actions):
@@ -441,48 +408,3 @@ class _Network:
     @classmethod
     def load(cls, path, *, backend="python"):
         return cls.from_dict(read_state(path), backend=backend)
-
-
-class AdamW:
-    def __init__(self, model, *, beta2=0.999, weight_decay=0.01):
-        self.model = model
-        self.beta2 = beta2
-        self.weight_decay = weight_decay
-        self.moments = {}
-        self.step_number = 0
-        self._vector_update = None
-        if model.backend == "numpy":
-            from ._numpy import adamw_update
-            self._vector_update = adamw_update
-
-    def step(self, rate, beta1):
-        self.model._inference = None
-        self.step_number += 1
-        beta2 = self.beta2
-        correction1 = 1 - beta1 ** self.step_number
-        correction2 = 1 - beta2 ** self.step_number
-        complement1, complement2 = 1 - beta1, 1 - beta2
-        decay = 1 - rate * self.weight_decay
-        for name, parameter in self.model._parameters.items():
-            if parameter.gradient is None:
-                continue
-            if self._vector_update is not None:
-                updated, moments = self._vector_update(
-                    parameter.rows, parameter.gradient, self.moments.get(name),
-                    rate, beta1, beta2, correction1, correction2, decay)
-                parameter.rows[:] = updated
-                self.moments[name] = moments
-                parameter.gradient = None
-                continue
-            first, second = self.moments.get(name, (None, None))
-            if first is None:
-                first = [[0.0] * len(row) for row in parameter.rows]
-                second = [[0.0] * len(row) for row in parameter.rows]
-                self.moments[name] = first, second
-            for row, grad, mean, square in zip(parameter.rows, parameter.gradient, first, second):
-                for i, delta in enumerate(grad):
-                    mean[i] = beta1 * mean[i] + complement1 * delta
-                    square[i] = beta2 * square[i] + complement2 * delta * delta
-                    denominator = math.sqrt(square[i] / correction2) + 1e-8
-                    row[i] = row[i] * decay - rate * (mean[i] / correction1) / denominator
-            parameter.gradient = None

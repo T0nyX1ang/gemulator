@@ -1,15 +1,15 @@
 """Process-local game state with atomic actions and detached public snapshots."""
 
-from .ai import (
+from gemulator.ai import (
     ANALYSIS_LEVEL,
     LEVELS,
     SearchStopped,
     analyze_position,
     choose_action,
 )
-from .ai.mcts.rules import describe, turn_steps
-from .compat import Event, Lock, OrderedDict, deepcopy, uuid4
-from .engine import RuleError, apply_action, default_payment, new_game, snapshot
+from gemulator.ai.mcts.rules import describe, turn_steps
+from gemulator.compat import Event, Lock, OrderedDict, deepcopy, uuid4
+from gemulator.engine import RuleError, apply_action, default_payment, new_game, snapshot
 
 
 class StaleStateError(ValueError):

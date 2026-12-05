@@ -1,9 +1,9 @@
-"""Opt-in float64 vectorization for the MCTS network's existing weights."""
+"""NumPy inference with the same weights as the standard-library model."""
 
 import os
 from functools import lru_cache
 
-from .board import COLUMNS, ROWS
+from gemulator.ai.mcts.board import COLUMNS, ROWS
 
 
 @lru_cache(maxsize=1)
@@ -30,15 +30,14 @@ def board_array(boards):
     return encoded.reshape(-1, ROWS, COLUMNS)
 
 
-def adamw_update(rows, gradient, moments, rate, beta1, beta2, correction1, correction2, decay):
+def condition_rows(rows, columns, features):
     np = load_numpy()
-    gradient = np.asarray(gradient, dtype=np.float64)
-    first, second = moments if moments is not None else (np.zeros_like(gradient), np.zeros_like(gradient))
-    first = beta1 * first + (1 - beta1) * gradient
-    second = beta2 * second + (1 - beta2) * gradient * gradient
-    updated = np.asarray(rows, dtype=np.float64) * decay
-    updated -= rate * (first / correction1) / (np.sqrt(second / correction2) + 1e-8)
-    return (updated.tolist() if isinstance(rows, list) else updated), (first, second)
+    indices = np.asarray(columns, dtype=np.intp)
+    return np.concatenate((rows[:, indices], np.asarray(features, dtype=np.float64).T), axis=0), indices
+
+
+def relu(rows):
+    return load_numpy().maximum(rows, 0)
 
 
 def _dense(layer):
@@ -102,8 +101,14 @@ class Inference:
         self.first = _normalized_linear(model.first, model.first_norm)
         self.trunk = _Residual(model.trunk)
         self.policy, self.value = _Residual(model.pi_block), _Residual(model.v_block)
-        self.policy_dense, self.policy_out = _dense(model.pi_dense), _dense(model.pi_out)
+        self.policy_dense = _dense(model.pi_dense)
         self.value_dense, self.value_out = _dense(model.v_dense), _dense(model.v_out)
+        self.heads = {model.pi_out: _dense(model.pi_out), model.targets: _dense(model.targets)}
+        self.heads.update((layer, _dense(layer)) for layers in model.variants for layer in layers)
+
+    def linear(self, layer, rows):
+        weight, bias = self.heads[layer]
+        return (rows.T @ weight + bias).T
 
     def trunk_output(self, boards):
         weight, shift = self.first
@@ -115,7 +120,7 @@ class Inference:
     def policy_features(self, trunk):
         np = load_numpy()
         weight, shift = self.policy_dense
-        return np.maximum(self.policy_input(trunk) @ weight + shift, 0)
+        return np.maximum(self.policy_input(trunk) @ weight + shift, 0).T
 
     def values(self, trunk):
         np = load_numpy()

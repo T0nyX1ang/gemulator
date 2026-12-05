@@ -3,11 +3,11 @@
 import math
 from collections import namedtuple
 
-from ...compat import dataclass, perf_counter, random
-from ...engine import RuleError, score
-from .action_ids import action_indices, noble_slots
-from .board import encode_board, prepare_draw
-from .rules import advance, check_cancelled, describe, legal_moves, public_view, reservations, sample_position
+from gemulator.ai.mcts.action_ids import action_indices, noble_slots
+from gemulator.ai.mcts.board import encode_board, prepare_draw
+from gemulator.ai.mcts.rules import advance, check_cancelled, describe, legal_moves, public_view, reservations, sample_position
+from gemulator.compat import dataclass, perf_counter, random
+from gemulator.engine import RuleError, score
 
 WORLD_SEEDS = (31416, 1, 14142, 42, 27183, 2, 16180, 7, 22361, 13, 17321, 17)
 

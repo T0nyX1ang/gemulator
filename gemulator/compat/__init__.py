@@ -1,5 +1,5 @@
 """Compatibility API shared by native Python and the browser."""
-from ._runtime import (
+from gemulator.compat._runtime import (
     IS_MICROPYTHON,
     Event,
     Lock,
@@ -14,7 +14,7 @@ from ._runtime import (
     read_bytes,
     uuid4,
 )
-from .records import asdict, dataclass
+from gemulator.compat.records import asdict, dataclass
 
 __all__ = (
     "IS_MICROPYTHON", "Event", "Lock", "OrderedDict", "combinations", "deepcopy", "is_relative_to",

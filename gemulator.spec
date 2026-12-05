@@ -18,6 +18,7 @@ ENTRY.write_bytes((ROOT / 'main.py').read_bytes())
 BUNDLED_MODEL = ENTRY.parent / 'config' / 'expert-30u.json.gz'
 BUNDLED_MODEL.parent.mkdir(parents=True, exist_ok=True)
 BUNDLED_MODEL.write_bytes(AI_MODEL.read_bytes())
+OFFLINE_MODULES = ('gemulator.ai.training', 'gemulator.ai.backend.numpy_training')
 
 a = Analysis(
     [str(ENTRY)],
@@ -34,18 +35,19 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[
-        'training',
-        'scripts',
-        'tests',
-        'gemulator.ai.mcts._numpy_training',
-    ],
+    excludes=[*OFFLINE_MODULES, 'scripts', 'tests'],
     noarchive=False,
     optimize=0,
 )
-missing = {'gemulator.api', 'gemulator.ai.mcts.search', 'gemulator.ai.mcts.hierarchical_policy', 'numpy'} - {name for name, _, _ in a.pure}
+modules = {name for name, _, _ in a.pure}
+required = {'gemulator.api', 'gemulator.ai.mcts.search', 'gemulator.ai.mcts.policy',
+            'gemulator.ai.backend.numpy_inference', 'numpy'}
+missing = required - modules
 if missing:
     raise RuntimeError(f'Missing game modules in EXE analysis: {sorted(missing)}')
+included = {name for name in modules if any(name == root or name.startswith(root + '.') for root in OFFLINE_MODULES)}
+if included:
+    raise RuntimeError(f'Offline training modules included in EXE analysis: {sorted(included)}')
 pyz = PYZ(a.pure)
 
 exe = EXE(

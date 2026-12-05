@@ -1,16 +1,16 @@
 """Replay storage and HTTP checks; historical reads never change the live game."""
 
-from copy import deepcopy
 import json
 import random
-from threading import Thread
 import unittest
+from copy import deepcopy
+from threading import Thread
 from unittest.mock import patch
 
-from main import create_server
-from scripts.http_client import Client
 from gemulator.ai import Decision
 from gemulator.catalog import CARDS, COLOR_NAMES
+from main import create_server
+from scripts.http_client import Client
 
 
 class ReplayTests(unittest.TestCase):

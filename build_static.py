@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import zipfile
 
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL
-from gemulator.ai.mcts.hierarchical_policy import Model
+from gemulator.ai.mcts.policy import Model
 from scripts.pack_model import write_browser_model
 
 ROOT = Path(__file__).resolve().parent
@@ -43,7 +43,7 @@ def checked_output(output):
     # Canonicalize the path before checking source/output overlap.
     output = Path(os.path.realpath(str(output.absolute())))
     protected = (ROOT / name for name in (
-        "gemulator", "config", "static", "training", "scripts", "tests",
+        "gemulator", "config", "static", "scripts", "tests",
         ".git", ".venv", ".uv-cache", ".vscode"))
     if output == ROOT or output in ROOT.parents:
         raise ValueError("Build output cannot replace the project root or its parents")
@@ -92,6 +92,7 @@ def render(output, model_path):
         output.mkdir(parents=True)
     write_browser_model(Model.load(model_path), output / "model.bin")
     files = {}
+    # Only the browser runtime is needed; model packing happens on the host.
     names = ("__init__", "api", "catalog", "engine", "storage",
              "ai/__init__", "ai/runtime", "ai/mcts/__init__", "ai/mcts/action_ids", "ai/mcts/board",
              "ai/mcts/browser", "ai/mcts/features", "ai/mcts/rules", "ai/mcts/search", "compat/__init__",

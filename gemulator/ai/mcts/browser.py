@@ -4,7 +4,7 @@ import json
 
 from js import gemulatorPredict
 
-from .features import _layout, _target_features, _variant_features
+from gemulator.ai.mcts.features import _layout, _target_features, _variant_features
 
 
 class BrowserModel:

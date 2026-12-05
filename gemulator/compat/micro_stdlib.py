@@ -8,7 +8,7 @@ import time
 from collections import OrderedDict as OrderedDict
 from copy import deepcopy as deepcopy
 
-from .bounded_cache import lru_cache as lru_cache
+from gemulator.compat.bounded_cache import lru_cache as lru_cache
 
 
 def perf_counter():

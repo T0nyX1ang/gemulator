@@ -2,12 +2,12 @@
 
 import math
 
-from . import action_ids as ids
-from ._numpy import Inference, _dense, load_numpy
-from .features import (
+from gemulator.ai.backend.numpy_inference import Inference, condition_rows
+from gemulator.ai.backend.numpy_inference import relu as numpy_relu
+from gemulator.ai.mcts import action_ids as ids
+from gemulator.ai.mcts.features import (
     _HIDDEN,
     _MAIN_TARGETS,
-    _OTHER,
     _POLICY_STRUCTURE,
     _TARGET_FEATURES,
     _VARIANT_FEATURES,
@@ -15,31 +15,27 @@ from .features import (
     _target_features,
     _variant_features,
 )
-from .network import _activate, _dropout, _Linear, _log_softmax, _Network, _Tensor, _TrainingTape
+from gemulator.ai.mcts.network import _activate, _Linear, _log_softmax, _Network, _Tensor
 
 
 def _condition(source, columns, features, tape):
     """Concatenate fixed feature rows with context columns, accumulating repeated gradients."""
+    if tape is not None and tape.vectorized is not None:
+        rows, backward = tape.vectorized.condition(source, columns, features)
+        return _Tensor(rows, tape, backward)
+    if not isinstance(source.rows, list):
+        rows, _ = condition_rows(source.rows, columns, features)
+        return _Tensor(rows)
     width = len(source.rows)
-    if isinstance(source.rows, list):
-        rows = [[row[i] for i in columns] for row in source.rows]
-        rows.extend(map(list, zip(*features, strict=True)))
+    rows = [[row[i] for i in columns] for row in source.rows]
+    rows.extend(map(list, zip(*features, strict=True)))
 
-        def backward(gradient):
-            expanded = [[0.0] * len(row) for row in source.rows]
-            for result, changes in zip(expanded, gradient[:width], strict=True):
-                for i, change in zip(columns, changes, strict=True):
-                    result[i] += change
-            source.add_gradient(expanded)
-    else:
-        np = load_numpy()
-        indices = np.asarray(columns, dtype=np.intp)
-        rows = np.concatenate((source.rows[:, indices], np.asarray(features, dtype=np.float64).T), axis=0)
-
-        def backward(gradient):
-            expanded = np.zeros_like(source.rows)
-            np.add.at(expanded.T, indices, gradient[:width].T)
-            source.add_gradient(expanded)
+    def backward(gradient):
+        expanded = [[0.0] * len(row) for row in source.rows]
+        for result, changes in zip(expanded, gradient[:width], strict=True):
+            for i, change in zip(columns, changes, strict=True):
+                result[i] += change
+        source.add_gradient(expanded)
     return _Tensor(rows, tape, backward)
 
 
@@ -53,21 +49,6 @@ def _conditional_logs(groups, category, targets):
     for (kind, slots), type_log in zip(groups, _masked_logs(category, tuple(kind for kind, _ in groups)), strict=True):
         target_logs = _masked_logs(targets, tuple(target for target, _ in slots))
         yield kind, type_log, slots, target_logs
-
-
-def _zeros(rows):
-    return [[0.0] * len(row) for row in rows] if isinstance(rows, list) else load_numpy().zeros_like(rows)
-
-
-class _HierarchicalInference(Inference):
-    def __init__(self, model):
-        super().__init__(model)
-        self.heads = {model.pi_out: self.policy_out, model.targets: _dense(model.targets)}
-        self.heads.update((layer, _dense(layer)) for layers in model.variants for layer in layers)
-
-    def linear(self, layer, source):
-        weight, bias = self.heads[layer]
-        return _Tensor((source.rows.T @ weight + bias).T)
 
 
 class Model(_Network):
@@ -100,16 +81,18 @@ class Model(_Network):
 
     def _numpy_inference(self):
         if self._inference is None:
-            self._inference = _HierarchicalInference(self)
+            self._inference = Inference(self)
         return self._inference
 
     def _heads(self, boards, actions, layouts, hidden, tape=None):
         if tape is None and self.backend == "numpy":
-            np = load_numpy()
-            linear = self._numpy_inference().linear
+            project = self._numpy_inference().linear
+
+            def linear(layer, source):
+                return _Tensor(project(layer, source.rows))
 
             def relu(source):
-                return _Tensor(np.maximum(source.rows, 0))
+                return _Tensor(numpy_relu(source.rows))
         else:
             def linear(layer, source):
                 return layer(source, tape)
@@ -150,7 +133,7 @@ class Model(_Network):
         if self.backend == "numpy":
             inference = self._numpy_inference()
             trunk = inference.trunk_output(boards)
-            hidden = _Tensor(inference.policy_features(trunk).T)
+            hidden = _Tensor(inference.policy_features(trunk))
             values = inference.values(trunk).tolist()
         else:
             trunk = self._trunk_output(boards)
@@ -180,73 +163,11 @@ class Model(_Network):
         logits = self._value_logits(self._trunk_output(boards))
         return tuple(tuple(map(math.tanh, row)) for row in zip(*logits.rows, strict=True))
 
-    def _policy_loss(self, trunk, samples, tape):
-        boards, actions = zip(*((sample.board, tuple(sample.actions)) for sample in samples), strict=True)
-        layouts = tuple(_layout(legal) for legal in actions)
-        for sample in samples:
-            if len(sample.actions) != len(sample.policy):
-                raise ValueError("Hierarchical MCTS needs a policy target per legal action.")
-        hidden = self._policy_features(trunk, tape)
-        category, target, variants, outputs = self._heads(boards, actions, layouts, hidden, tape)
-        dcategory, dtarget = _zeros(category.rows), _zeros(target.rows)
-        dvariants = [[0.0] * len(legal) for legal in actions]
-        loss, scale = 0.0, 1 / len(samples)
-        for column, (sample, (groups, _)) in enumerate(zip(samples, layouts, strict=True)):
-            expected = sample.policy
-            mass = sum(expected)
-            for kind, type_log, slots, logs in _conditional_logs(groups, tuple(row[column] for row in category.rows),
-                                                                  _Column(target.rows, column)):
-                slot_masses = [sum(expected[index] for index in leaves) for _, leaves in slots]
-                type_mass = sum(slot_masses)
-                if kind != _OTHER:
-                    dcategory[kind][column] = scale * (mass * math.exp(type_log) - type_mass)
-                for (group, leaves), target_log, group_mass in zip(slots, logs, slot_masses, strict=True):
-                    if len(slots) > 1:
-                        dtarget[group][column] = scale * (type_mass * math.exp(target_log) - group_mass)
-                    joint = type_log + target_log
-                    for index, variant_log in zip(leaves, _masked_logs(variants[column], leaves), strict=True):
-                        probability = expected[index]
-                        if probability:
-                            loss += probability * (math.log(probability) - joint - variant_log)
-                        dvariants[column][index] = scale * (group_mass * math.exp(variant_log) - probability)
-        category.add_gradient(dcategory)
-        target.add_gradient(dtarget)
-        for output, locations in outputs:
-            gradient = [[dvariants[column][index] for column, index in locations]]
-            output.add_gradient(gradient if isinstance(output.rows, list) else load_numpy().asarray(gradient))
-        return loss
-
     def gradients(self, samples, *, q_weight, rng, products=None):
         """Train the shared features and both heads from the same positions."""
-        if not samples:
-            raise ValueError("MCTS training needs at least one example.")
-        boards = tuple(sample.board for sample in samples)
-        vectorized = None
-        if self.backend == "numpy":
-            from . import _numpy_training as vectorized
+        from gemulator.ai.training.optimization import gradients
 
-        self._inference = None
-        for parameter in self._parameters.values():
-            parameter.gradient = None
-        tape = _TrainingTape(products, vectorized)
-        trunk = self._trunk_output(boards, tape)
-        features = _dropout(trunk, self.dropout, rng, tape)
-        policy_loss = self._policy_loss(features, samples, tape)
-        logits = self._value_logits(features, tape)
-        values = [tuple(map(math.tanh, row)) for row in zip(*logits.rows, strict=True)]
-        errors = [tuple(estimate - (z + q_weight * q) / (1 + q_weight)
-                        for estimate, z, q in zip(value, sample.outcome, sample.q, strict=True))
-                  for value, sample in zip(values, samples, strict=True)]
-        derivatives = [tuple(error * (1 - estimate ** 2) / len(samples)
-                             for error, estimate in zip(row, value, strict=True))
-                       for row, value in zip(errors, values, strict=True)]
-        gradient = list(map(list, zip(*derivatives, strict=True)))
-        logits.add_gradient(gradient if vectorized is None else load_numpy().asarray(gradient))
-        for node in reversed(tape):
-            if node.gradient is not None:
-                node.backward(node.gradient)
-        value_loss = sum(0.5 * error ** 2 for row in errors for error in row)
-        return {"policy": policy_loss / len(samples), "value": value_loss / len(samples)}
+        return gradients(self, samples, q_weight=q_weight, rng=rng, products=products)
 
 
 class _Column:

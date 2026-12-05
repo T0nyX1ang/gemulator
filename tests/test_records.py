@@ -1,11 +1,11 @@
 """Portable record imports are validated and replace a live game atomically."""
-from copy import deepcopy
 import json
-from threading import Thread
 import unittest
+from copy import deepcopy
+from threading import Thread
 
-from gemulator.api import Application
 from gemulator.ai import choose_action
+from gemulator.api import Application
 from gemulator.storage import StaleStateError
 from main import create_server
 from scripts.http_client import Client

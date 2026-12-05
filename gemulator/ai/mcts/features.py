@@ -1,8 +1,8 @@
 """Input features for the shared, hierarchical action policy."""
 
-from ...compat import IS_MICROPYTHON, lru_cache
-from . import action_ids as ids
-from .board import COLUMNS
+from gemulator.ai.mcts import action_ids as ids
+from gemulator.ai.mcts.board import COLUMNS
+from gemulator.compat import IS_MICROPYTHON, lru_cache
 
 _BUY, _RESERVE, _TAKE, _OTHER = range(4)
 _RESERVE_TARGET = len(ids._BUY_SLOTS)
