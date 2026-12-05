@@ -7,9 +7,9 @@ from gemulator.ai import (
     analyze_position,
     choose_action,
 )
-from gemulator.ai.mcts.rules import describe, turn_steps
 from gemulator.compat import Event, Lock, OrderedDict, deepcopy, uuid4
 from gemulator.engine import RuleError, apply_action, default_payment, new_game, snapshot
+from gemulator.rules import describe, turn_steps
 
 
 class StaleStateError(ValueError):

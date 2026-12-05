@@ -93,9 +93,9 @@ def render(output, model_path):
     write_browser_model(Model.load(model_path), output / "model.bin")
     files = {}
     # Only the browser runtime is needed; model packing happens on the host.
-    names = ("__init__", "api", "catalog", "engine", "storage",
+    names = ("__init__", "api", "catalog", "engine", "rules", "storage",
              "ai/__init__", "ai/runtime", "ai/mcts/__init__", "ai/mcts/action_ids", "ai/mcts/board",
-             "ai/mcts/browser", "ai/mcts/features", "ai/mcts/rules", "ai/mcts/search", "compat/__init__",
+             "ai/mcts/browser", "ai/mcts/features", "ai/mcts/search", "compat/__init__",
              "compat/_runtime", "compat/bounded_cache", "compat/micro_stdlib", "compat/records")
     for name in names:
         relative = name + ".py"

@@ -5,11 +5,20 @@ from collections import namedtuple
 
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.board import encode_board, prepare_draw
-from gemulator.ai.mcts.rules import advance, check_cancelled, describe, legal_moves, public_view, reservations, sample_position
 from gemulator.compat import dataclass, perf_counter, random
 from gemulator.engine import RuleError, score
+from gemulator.rules import advance, describe, legal_moves, public_view, reservations, sample_position
 
 WORLD_SEEDS = (31416, 1, 14142, 42, 27183, 2, 16180, 7, 22361, 13, 17321, 17)
+
+
+class SearchStopped(Exception):
+    pass
+
+
+def check_cancelled(cancelled):
+    if cancelled is not None and cancelled():
+        raise SearchStopped()
 
 
 @dataclass(frozen=True, slots=True)
