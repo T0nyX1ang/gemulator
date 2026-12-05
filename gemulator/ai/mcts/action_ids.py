@@ -1,8 +1,8 @@
 """Stable policy indices for complete Gemulator turns."""
 
-from ...catalog import COLORS, TOKEN_COLORS
-from ...compat import combinations
-from ...engine import default_payment
+from gemulator.catalog import COLORS, TOKEN_COLORS
+from gemulator.compat import combinations
+from gemulator.engine import default_payment
 
 
 def _counts(indices, size):

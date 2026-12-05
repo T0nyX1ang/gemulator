@@ -70,9 +70,10 @@ uv run --extra speedup python -m scripts.train_mcts train --run .artifacts/mcts-
 | `main.py`、`gemulator.spec` | 服务入口与 EXE 打包 |
 | `gemulator/engine.py`、`gemulator/catalog.py` | 双人规则与基础版卡牌 |
 | `gemulator/api.py`、`gemulator/storage.py` | 接口、内存对局与复盘 |
-| `gemulator/ai/`、`config/expert-30u.json.gz` | MCTS、神经网络与默认权重 |
+| `gemulator/ai/mcts/`、`config/expert-30u.json.gz` | MCTS、策略与价值网络、默认权重 |
+| `gemulator/ai/backend/` | NumPy 推理与训练运算；EXE 只包含推理部分 |
 | `static/`、`build_static.py`、`serve_static.py` | 共享 UI、静态打包与预览 |
-| `training/`、`scripts/train_mcts.py` | 离线自对弈、训练与权重对战 |
+| `gemulator/ai/training/`、`scripts/train_mcts.py` | 离线自对弈、训练与权重对战，不随两个版本打包 |
 
 ## API 参数
 

@@ -1,5 +1,5 @@
 """The record operations used by shared search code."""
-from ._runtime import IS_MICROPYTHON
+from gemulator.compat._runtime import IS_MICROPYTHON
 
 if not IS_MICROPYTHON:
     from dataclasses import asdict, dataclass

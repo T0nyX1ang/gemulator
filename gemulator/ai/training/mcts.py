@@ -19,13 +19,12 @@ from time import perf_counter
 from gemulator import engine
 from gemulator.ai.mcts.board import symmetries
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, read_state, state_bytes
-from gemulator.ai.mcts.hierarchical_policy import Model
-from gemulator.ai.mcts.network import AdamW, TrainingExample
+from gemulator.ai.mcts.policy import Model
 from gemulator.ai.mcts.rules import advance
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, outcome, terminal_winners
-
-from .files import atomic_write_bytes, write_json
-from .products import ParallelProducts
+from gemulator.ai.training.files import atomic_write_bytes, write_json
+from gemulator.ai.training.optimization import AdamW, TrainingExample
+from gemulator.ai.training.products import ParallelProducts
 
 _LENGTH = struct.Struct("<I")
 _REPLAY_MAGIC = b"MCTSR1\n"
@@ -278,7 +277,7 @@ def fit_weights(model, examples, settings, seed, *, jobs=1):
     pool = ParallelProducts(jobs, min(len(examples), settings.batch_size)) if jobs > 1 and model.backend == "python" else nullcontext()
     arrays = nullcontext()
     if model.backend == "numpy":
-        from gemulator.ai.mcts._numpy_training import parameter_arrays
+        from gemulator.ai.backend.numpy_training import parameter_arrays
         arrays = parameter_arrays(model)
     with pool as products, arrays:
         for _ in range(settings.epochs):

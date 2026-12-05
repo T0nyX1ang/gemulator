@@ -1,11 +1,11 @@
 """Shared playing and replay evaluation for the native and browser games."""
 
-from ..catalog import COLORS
-from ..compat import IS_MICROPYTHON, lru_cache, perf_counter, random
-from .mcts.action_ids import action_indices, noble_slots
-from .mcts.board import encode_board, prepare_draw
-from .mcts.rules import advance, check_cancelled, describe, legal_moves, public_view, reservations, sample_position
-from .mcts.search import WORLD_SEEDS, MCTSSearch, SearchSettings, terminal_winners
+from gemulator.ai.mcts.action_ids import action_indices, noble_slots
+from gemulator.ai.mcts.board import encode_board, prepare_draw
+from gemulator.ai.mcts.rules import advance, check_cancelled, describe, legal_moves, public_view, reservations, sample_position
+from gemulator.ai.mcts.search import WORLD_SEEDS, MCTSSearch, SearchSettings, terminal_winners
+from gemulator.catalog import COLORS
+from gemulator.compat import IS_MICROPYTHON, lru_cache, perf_counter, random
 
 LEVELS = {"standard": 400, "strong": 800, "extreme": 1600}
 ANALYSIS_LEVEL = "extreme"
@@ -14,11 +14,11 @@ ANALYSIS_LEVEL = "extreme"
 @lru_cache(maxsize=2)
 def load_model(path=None, backend="auto"):
     if IS_MICROPYTHON:
-        from .mcts.browser import BrowserModel
+        from gemulator.ai.mcts.browser import BrowserModel
         return BrowserModel()
-    from .mcts._numpy import load_numpy
-    from .mcts.checkpoint import DEFAULT_MODEL
-    from .mcts.hierarchical_policy import Model
+    from gemulator.ai.backend.numpy_inference import load_numpy
+    from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL
+    from gemulator.ai.mcts.policy import Model
     if backend == "auto":
         try:
             load_numpy()

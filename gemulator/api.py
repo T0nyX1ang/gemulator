@@ -1,10 +1,10 @@
 """Shared game API for HTTP and browser workers, without transport dependencies."""
 
-from .ai import ANALYSIS_LEVEL, LEVELS, Decision
-from .catalog import CARDS, NOBLES, TOKEN_COLORS
-from .compat import deepcopy, uuid4
-from .engine import RuleError, apply_action
-from .storage import DEFAULT_CONTROLLERS, GameStore, StaleStateError
+from gemulator.ai import ANALYSIS_LEVEL, LEVELS, Decision
+from gemulator.catalog import CARDS, NOBLES, TOKEN_COLORS
+from gemulator.compat import deepcopy, uuid4
+from gemulator.engine import RuleError, apply_action
+from gemulator.storage import DEFAULT_CONTROLLERS, GameStore, StaleStateError
 
 ACTIONS = {"take", "buy", "reserve", "return_tokens", "choose_noble", "pass"}
 _METHODS = {

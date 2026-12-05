@@ -8,7 +8,7 @@ __all__ = (
 )
 
 if IS_MICROPYTHON:
-    from .micro_stdlib import Event, Lock, OrderedDict, combinations, deepcopy, lru_cache, perf_counter, random, uuid4
+    from gemulator.compat.micro_stdlib import Event, Lock, OrderedDict, combinations, deepcopy, lru_cache, perf_counter, random, uuid4
 else:
     import random
     from collections import OrderedDict

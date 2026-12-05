@@ -1,9 +1,9 @@
 """MCTS board encoding, draw simulation, and training symmetries."""
 
-from ...catalog import CARDS, COLORS, NOBLES, TOKEN_COLORS
-from ...compat import lru_cache
-from ...engine import _card_totals
-from .action_ids import noble_slots, permute_action_indices
+from gemulator.ai.mcts.action_ids import noble_slots, permute_action_indices
+from gemulator.catalog import CARDS, COLORS, NOBLES, TOKEN_COLORS
+from gemulator.compat import lru_cache
+from gemulator.engine import _card_totals
 
 ROWS, COLUMNS = 56, 7
 TIERS = ("1", "2", "3")

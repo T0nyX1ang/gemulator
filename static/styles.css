@@ -3211,7 +3211,9 @@ select:focus-visible {
 }
 
 .deck .ai-card-rating strong {
+  font-family: Arial, sans-serif;
   font-size: 9px;
+  font-variant-numeric: tabular-nums;
   letter-spacing: -0.2px;
 }
 
@@ -3756,11 +3758,9 @@ select:focus-visible {
 
 .gem-card > .ai-card-rating strong {
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: clamp(6px, 12cqw, 17px);
+  font-size: clamp(5px, 10cqw, 17px);
   line-height: 1;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: lining-nums tabular-nums;
 }
 
 .market .gem-card > .ai-card-rating {
@@ -3968,7 +3968,7 @@ select:focus-visible {
 
   .market .deck:has(.ai-card-rating) {
     gap: 2px;
-    padding-block: 2px;
+    padding: 2px 1px;
   }
 
   .market .deck:has(.ai-card-rating) > :is(.level-dots, .deck-icon) {
@@ -3978,6 +3978,10 @@ select:focus-visible {
   .market .deck .ai-card-rating {
     padding-block: 0;
     line-height: 1.1;
+  }
+
+  .market .deck .ai-card-rating strong {
+    font-size: 7px;
   }
 
   .market .deck .ai-card-visits {

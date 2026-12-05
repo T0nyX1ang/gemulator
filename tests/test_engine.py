@@ -1,13 +1,12 @@
-from tests.scenarios import act, grant_card, give_tokens, put_on_market, assert_components
+import random
+import unittest
 from collections import Counter
 from copy import deepcopy
-import random
-
-import unittest
 from unittest.mock import patch
 
-from gemulator.catalog import CARDS, NOBLES, COLORS, empty_tokens
+from gemulator.catalog import CARDS, COLORS, NOBLES, empty_tokens
 from gemulator.engine import RuleError, apply_action, bonuses, legal_actions, new_game, score, snapshot
+from tests.scenarios import act, assert_components, give_tokens, grant_card, put_on_market
 
 
 class EngineTests(unittest.TestCase):

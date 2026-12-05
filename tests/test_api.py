@@ -1,16 +1,15 @@
 """HTTP integration checks using only Python's standard library."""
 
-from concurrent.futures import ThreadPoolExecutor
-from threading import Thread
-from threading import Event
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Thread
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from main import create_server
-from scripts.http_client import Client
 from gemulator.ai import Decision
 from gemulator.api import API_ERRORS, error_response
+from main import create_server
+from scripts.http_client import Client
 
 
 class APITests(unittest.TestCase):

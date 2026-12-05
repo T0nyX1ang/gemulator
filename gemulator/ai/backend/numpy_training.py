@@ -2,8 +2,49 @@
 
 from contextlib import contextmanager
 
-from ._numpy import load_numpy
-from .board import COLUMNS
+from gemulator.ai.backend.numpy_inference import board_array, condition_rows, load_numpy
+from gemulator.ai.mcts.board import COLUMNS, ROWS
+
+
+def board_rows(boards):
+    return board_array(boards).transpose(1, 0, 2).reshape(ROWS, -1)
+
+
+def depth_layout(rows):
+    return rows.reshape(len(rows), -1, COLUMNS).transpose(2, 0, 1).reshape(COLUMNS, -1)
+
+
+def channel_layout(rows, batch):
+    return rows.reshape(COLUMNS, -1, batch).transpose(1, 2, 0).reshape(-1, batch * COLUMNS)
+
+
+def head_layout(rows):
+    return rows.reshape(len(rows), -1, COLUMNS).transpose(0, 2, 1).reshape(len(rows) * COLUMNS, -1)
+
+
+def unflatten(rows):
+    return rows.reshape(-1, COLUMNS, rows.shape[1]).transpose(0, 2, 1).reshape(len(rows) // COLUMNS, -1)
+
+
+def zeros_like(rows):
+    return load_numpy().zeros_like(rows)
+
+
+def gradient_array(rows):
+    return load_numpy().asarray(rows)
+
+
+def condition(source, columns, features):
+    np = load_numpy()
+    rows, indices = condition_rows(source.rows, columns, features)
+    width = len(source.rows)
+
+    def backward(gradient):
+        expanded = np.zeros_like(source.rows)
+        np.add.at(expanded.T, indices, gradient[:width].T)
+        source.add_gradient(expanded)
+
+    return rows, backward
 
 
 @contextmanager
@@ -124,3 +165,14 @@ def dropout(source, probability, rng, factor):
                        dtype=np.bool_, count=rows.size).reshape(rows.shape)
     factors = mask * factor
     return rows * factors, lambda gradient: source.add_gradient(gradient * factors)
+
+
+def adamw_update(rows, gradient, moments, rate, beta1, beta2, correction1, correction2, decay):
+    np = load_numpy()
+    gradient = np.asarray(gradient, dtype=np.float64)
+    first, second = moments if moments is not None else (np.zeros_like(gradient), np.zeros_like(gradient))
+    first = beta1 * first + (1 - beta1) * gradient
+    second = beta2 * second + (1 - beta2) * gradient * gradient
+    updated = np.asarray(rows, dtype=np.float64) * decay
+    updated -= rate * (first / correction1) / (np.sqrt(second / correction2) + 1e-8)
+    return (updated.tolist() if isinstance(rows, list) else updated), (first, second)

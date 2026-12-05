@@ -8,8 +8,8 @@ from concurrent.futures import ProcessPoolExecutor
 from itertools import chain
 
 from gemulator.ai.mcts.board import COLUMNS, ROWS
-from gemulator.ai.mcts.hierarchical_policy import Model
 from gemulator.ai.mcts.network import _dot, _products_in_order, _row_products
+from gemulator.ai.mcts.policy import Model
 
 _MIN_PRODUCT = 200_000
 _MIN_PARALLEL_WORK = 500_000

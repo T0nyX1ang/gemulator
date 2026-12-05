@@ -1,8 +1,8 @@
 """Rules engine, independent of HTTP and storage. All state is JSON serializable."""
 
-from .catalog import CARDS, COLOR_NAMES, COLORS, NOBLES, TOKEN_COLORS, empty_tokens
-from .compat import combinations, deepcopy, lru_cache, random, uuid4
-from .compat import merge_maps as _merge_maps
+from gemulator.catalog import CARDS, COLOR_NAMES, COLORS, NOBLES, TOKEN_COLORS, empty_tokens
+from gemulator.compat import combinations, deepcopy, lru_cache, random, uuid4
+from gemulator.compat import merge_maps as _merge_maps
 
 _CARD_COSTS = {card_id: tuple(card["cost"][color] for color in COLORS) for card_id, card in CARDS.items()}
 _CARD_BONUSES = {card_id: COLORS.index(card["bonus"]) for card_id, card in CARDS.items()}

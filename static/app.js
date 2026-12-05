@@ -248,10 +248,7 @@ function ratingMarkup(id, deck = false) {
     (deck
       ? "按未知牌抽样计算，不使用真实牌堆顺序。"
       : "当前可执行操作的搜索评分。");
-  const displayScore =
-    deck && Math.abs(item.score) >= 10
-      ? `${item.score > 0 ? "+" : ""}${Math.round(item.score)}`
-      : formatAIScore(item.score);
+  const displayScore = formatAIScore(item.score);
   const visits = Number.isInteger(ratedAction.visits)
     ? `<small class="ai-card-visits">${ratedAction.visits}次</small>`
     : "";
