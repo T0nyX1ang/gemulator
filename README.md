@@ -54,9 +54,11 @@ uv run --no-dev python serve_static.py
 
 两种版本默认加载 `config/expert-30u.json.gz`。先手和后手共享权重，模型以当前行动方编码局面。MCTS 综合策略先验、访问次数与局面估值，搜索完整合法行动，包括支付组合、选贵族、换币和预留时归还宝石。
 
-AI 先做一步必胜检查。先手需要保证触发终局后，所有可能的补牌、盲预留及后手回应都无法追平或反超。后手按最后一手的实际结算确认胜利。唯一必胜招直接执行，有多招时按 MCTS 评分选择。同分时由发展卡数量判定胜负。
+AI 先做一步必胜检查。先手触发终局后，求解器仍会检查后手最后一回合能否追平或反超。同分时按已购发展卡数量判定。声望达到 7 或进入最后一轮时，标准、深度和极限思考分别可检查该方接下来的 2、3、4 个完整回合。归还宝石和选择贵族计入同一个回合。
 
-找不到必胜招时，先手会筛查后手下一手的致胜购牌。有确定败招且存在能挡住全部致胜购牌的走法时，AI 只搜索这些防守走法。复盘对已证明的招法显示 `+100.0` 或 `-100.0` 以及「一步必胜」或「一步必败」。API 对应评分包含 `forced_win: true` 或 `forced_loss: true`。比较多个必胜招时，`mcts_score` 记录用于比较的搜索评分。
+必胜求解器验证对手的合法应对和所有可能的补牌。对手的盲预留保留在同级未见牌池中。找到唯一必胜首着时直接执行，有多手时按 MCTS 评分选择。AI 优先避开已证实会输的走法。标准、深度和极限的多手验证对每方分别限 3,000、7,000、13,000 个搜索节点，计时预算分别为 120、220、350 毫秒。
+
+复盘分别报告双方的必胜检查结果，可展开一条示例路线或反例。超时、节点用尽或分析所需的私有信息不可见时显示「未判定」。已证实的走法显示 `+100.0` 或 `-100.0`，对应评分包含 `forced_win` 或 `forced_loss` 及 `mate_depth`。当前胜率依旧来自模型的公开信息估计，必胜证明单独展示。
 
 | 思考强度 | 参数值 | 每次搜索的模拟预算 |
 | --- | --- | ---: |
@@ -83,7 +85,7 @@ uv run --extra speedup python -m scripts.train_mcts train --run .artifacts/mcts-
 | `gemulator/engine.py`、`gemulator/catalog.py` | 双人规则与基础版卡牌 |
 | `gemulator/rules.py` | 完整回合的枚举与执行、局面视角 |
 | `gemulator/api.py`、`gemulator/storage.py` | 接口、内存对局与复盘 |
-| `gemulator/ai/bruteforce/` | 一步必胜检查与购牌必败筛查 |
+| `gemulator/ai/bruteforce/` | 一步终局检查、多回合必胜证明与盘面分析 |
 | `gemulator/ai/mcts/`、`config/expert-30u.json.gz` | MCTS、策略与价值网络、默认权重 |
 | `gemulator/ai/backend/` | NumPy 推理与训练运算；EXE 只包含推理部分 |
 | `static/`、`build_static.py`、`serve_static.py` | 共享 UI、静态打包与预览 |
@@ -97,7 +99,7 @@ uv run --extra speedup python -m scripts.train_mcts train --run .artifacts/mcts-
 | --- | --- |
 | `GET /api/state` | 可选 `viewer`（`0` 或 `1`） |
 | `GET /api/replay` | `step` 从 `0` 开始，可选 `viewer`、`game_id`、`session_id` |
-| `GET /api/replay-analysis` | 同复盘接口，另可传 `level`、`request_id`，`mode` 默认为 `actions`。返回推荐行动、复盘估值和 `win_rate.probabilities` |
+| `GET /api/replay-analysis` | 同复盘接口，另可传 `level`、`request_id`，`mode` 默认为 `actions`。返回推荐行动、复盘估值、`win_rate.probabilities` 和双方的 `mate` 分析 |
 | `POST /api/actions` | `revision`、`player_id`、`action`，以及行动所需的 `tokens`、`card_id`、`level`、`payment`、`noble_id` 或 `return_tokens` |
 | `POST /api/new-game` | `revision`，可选 `names`、`controllers`、`seed`、`ai_levels`。`null` 或省略种子时使用系统随机源 |
 | `POST /api/ai-step` | `revision`，可选 `automatic`。设为 `true` 时仅在自动对局启用后落子 |

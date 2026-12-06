@@ -158,7 +158,8 @@ class GameStore:
         stats = actual["decision"]
         level = stats.pop("level")
         stats.update(method=stats.get("method", "mcts"), value=stats.pop("score"))
-        explanation = explain_action(action, stats.get("defense"), forced_win=stats.get("forced_win") is True)
+        explanation = explain_action(action, stats.get("defense"), forced_win=stats.get("forced_win") is True,
+                                     mate_depth=stats.get("mate_depth"))
         return {"action": action, "explanation": explanation, "turn": self._entries[step]["turn"],
                 "level": level, "stats": stats}
 
@@ -315,7 +316,8 @@ class GameStore:
             # Validate the full plan before committing any part to the record.
             transitions = list(turn_steps(self._game, decision.action))
             stats = decision.stats
-            keys = ("simulations", "samples", "nodes", "elapsed_ms", "root_candidates", "backend", "defense", "forced_win", "mcts_score")
+            keys = ("simulations", "samples", "nodes", "elapsed_ms", "root_candidates", "backend", "defense",
+                    "forced_win", "mate_depth", "mcts_score")
             metadata = {key: stats[key] for key in keys if key in stats}
             if stats.get("method") == "bruteforce":
                 metadata["method"] = "bruteforce"

@@ -122,17 +122,64 @@ def _takes(actor, selections, holdings, distinct):
             yield dict(action, return_tokens=_tokens(returned))
 
 
-def legal_moves(game, *, distinct=True):
-    """Include payment variants, all mandatory returns and each noble choice."""
-    actor = game["current_player"]
+_MOVE_ORDER = ("take", "buy", "reserve", "reserve_deck", "pass")
+
+def _move_plans(game, actor, player, holdings, order, distinct, buy_cards):
+    available = legal_actions(game)
+    for kind in order:
+        if kind == "take":
+            yield from _takes(actor, available["take"], holdings, distinct)
+        elif kind == "buy":
+            for cid in available["buy"]:
+                if buy_cards is not None and cid not in buy_cards:
+                    continue
+                buy = {"action": "buy", "player_id": actor, "card_id": cid}
+                yield buy
+                if holdings[-1]:
+                    costs = price(player, cid)
+                    standard = _counts(default_payment(player, cid))
+                    for paid in _payments(tuple(costs[c] for c in COLORS), holdings):
+                        if paid != standard:
+                            yield dict(buy, payment=dict(zip(TOKEN_COLORS, paid)))
+        elif kind in ("reserve", "reserve_deck"):
+            field = "card_id" if kind == "reserve" else "level"
+            targets = available[kind]
+            if targets and sum(holdings) == 10 and game["bank"]["gold"]:
+                returns = tuple(_tokens(paid) for paid in _returns(holdings[:-1] + (holdings[-1] + 1,)))
+                for target in targets:
+                    reserve = {"action": "reserve", "player_id": actor, field: target}
+                    for paid in returns:
+                        yield dict(reserve, return_tokens=paid)
+            else:
+                for target in targets:
+                    yield {"action": "reserve", "player_id": actor, field: target}
+        elif kind == "pass" and available["pass"]:
+            yield {"action": "pass", "player_id": actor}
+
+def iter_legal_moves(game, *, distinct=True, order=_MOVE_ORDER, buy_cards=None):
+    """Generate complete turns in the requested order, computing each group on demand."""
+    actor, phase = game["current_player"], game["phase"]
+    if phase == "finished":
+        return
     player = game["players"][actor]
-    phase = game["phase"]
     owned = _card_totals(tuple(player["cards"]))[0]
     nobles = tuple(game["nobles"])
-    holdings = _counts(player["tokens"])
-    by_bonus = {}
+    if phase == "choose_noble":
+        for noble in _eligible_noble_ids(owned, nobles):
+            yield {"action": phase, "player_id": actor, "noble_id": noble}
+        return
 
-    def with_noble(move, bonus=None):
+    holdings = _counts(player["tokens"])
+    if phase == "return_tokens":
+        moves = ({"action": phase, "player_id": actor, "tokens": _tokens(paid)} for paid in _returns(holdings))
+    else:
+        moves = _move_plans(game, actor, player, holdings, order, distinct, buy_cards)
+    if not nobles or max(owned) < 2:
+        yield from moves
+        return
+    by_bonus = {}
+    for move in moves:
+        bonus = CARDS[move["card_id"]]["bonus"] if move["action"] == "buy" else None
         if bonus not in by_bonus:
             discounts = tuple(n + int(c == bonus) for c, n in zip(COLORS, owned)) if bonus else owned
             by_bonus[bonus] = _eligible_noble_ids(discounts, nobles)
@@ -143,39 +190,10 @@ def legal_moves(game, *, distinct=True):
         else:
             yield move
 
-    if phase == "return_tokens":
-        return tuple(plan for paid in _returns(holdings)
-                     for plan in with_noble({"action": phase, "player_id": actor, "tokens": _tokens(paid)}))
-    if phase == "choose_noble":
-        return tuple({"action": phase, "player_id": actor, "noble_id": n} for n in _eligible_noble_ids(owned, nobles))
-    if phase != "action":
-        return ()
 
-    available = legal_actions(game)
-    moves = list(_takes(actor, available["take"], holdings, distinct))
-    for cid in available["buy"]:
-        buy = {"action": "buy", "player_id": actor, "card_id": cid}
-        moves.append(buy)
-        if holdings[-1]:
-            costs = price(player, cid)
-            standard = _counts(default_payment(player, cid))
-            for paid in _payments(tuple(costs[c] for c in COLORS), holdings):
-                if paid != standard:
-                    moves.append(dict(buy, payment=dict(zip(TOKEN_COLORS, paid))))
-    reserve = {"action": "reserve", "player_id": actor}
-    targets = [dict(reserve, card_id=cid) for cid in available["reserve"]]
-    targets.extend(dict(reserve, level=tier) for tier in available["reserve_deck"])
-    if targets and sum(holdings) == 10 and game["bank"]["gold"]:
-        returns = [_tokens(paid) for paid in _returns(holdings[:-1] + (holdings[-1] + 1,))]
-        moves.extend(dict(move, return_tokens=paid) for move in targets for paid in returns)
-    else:
-        moves.extend(targets)
-    if available["pass"]:
-        moves.append({"action": "pass", "player_id": actor})
-    if not nobles or max(owned) < 2:
-        return tuple(moves)
-    return tuple(plan for move in moves for plan in with_noble(move, CARDS[move["card_id"]]["bonus"]
-                                                             if move["action"] == "buy" else None))
+def legal_moves(game, *, distinct=True):
+    """Include payment variants, all mandatory returns and each noble choice."""
+    return tuple(iter_legal_moves(game, distinct=distinct))
 
 
 def turn_steps(game, move, *, simulate=False):
