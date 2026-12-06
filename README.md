@@ -16,6 +16,14 @@ uv run --no-dev python main.py
 
 记录以增量 JSON 保存开局、每步行动和实战评分摘要，可在 EXE 和静态版之间互导。旧版 `schema: 2` 记录会重新回放行动，并用现有模型重算评分。文件包含真实牌堆顺序与盲抽卡牌。原生版进度保存在服务内存，静态版进度保存在当前浏览器标签页。
 
+导出的 JSON 可以转换为 BGA 棋谱所用的 Splendor KIFU v1.2 格式。
+
+```powershell
+uv run python -m scripts.convert_kifu "gemulator-record.json" -o "match.kifu"
+```
+
+省略 `-o` 时在原文件旁生成同名 `.kifu`。转换会保留实际补牌、盲抽和支付，沿用目标棋谱的 90 张卡牌编号、标准 10 位贵族编号及 `WUGRKD` 宝石顺序。若录像停在拿取宝石后等待归还，请完成归还后再导出。
+
 ## 打包
 
 ### Windows EXE
@@ -46,13 +54,17 @@ uv run --no-dev python serve_static.py
 
 两种版本默认加载 `config/expert-30u.json.gz`。先手和后手共享权重，模型以当前行动方编码局面。MCTS 综合策略先验、访问次数与局面估值，搜索完整合法行动，包括支付组合、选贵族、换币和预留时归还宝石。
 
+AI 先做一步必胜检查。先手需要保证触发终局后，所有可能的补牌、盲预留及后手回应都无法追平或反超。后手按最后一手的实际结算确认胜利。唯一必胜招直接执行，有多招时按 MCTS 评分选择。同分时由发展卡数量判定胜负。
+
+找不到必胜招时，先手会筛查后手下一手的致胜购牌。有确定败招且存在能挡住全部致胜购牌的走法时，AI 只搜索这些防守走法。复盘对已证明的招法显示 `+100.0` 或 `-100.0` 以及「一步必胜」或「一步必败」。API 对应评分包含 `forced_win: true` 或 `forced_loss: true`。比较多个必胜招时，`mcts_score` 记录用于比较的搜索评分。
+
 | 思考强度 | 参数值 | 每次搜索的模拟预算 |
 | --- | --- | ---: |
 | 标准思考 | `standard` | 400 |
 | 深度思考 | `strong` | 800 |
 | 极限思考 | `extreme` | 1600 |
 
-落子与复盘共用这三档预算。复盘显示各候选的评分和搜索访问次数，访问 0 次的行动只评估执行后的局面。盲抽估值来自当时可见信息下的牌堆采样。双方胜率按先手、后手、平局排列，局面估值换算时采用约 2% 的平局先验，并随双方估值差增大而降低。
+需要 MCTS 时，落子与复盘共用这三档预算。复盘显示各候选的评分和搜索访问次数。尚未判定胜负且访问 0 次的行动使用执行后的局面估值。盲抽估值来自当时可见信息下的牌堆采样。双方胜率按先手、后手、平局排列，局面估值换算时采用约 2% 的平局先验，并随双方估值差增大而降低。
 
 ### 自对弈训练
 
@@ -71,6 +83,7 @@ uv run --extra speedup python -m scripts.train_mcts train --run .artifacts/mcts-
 | `gemulator/engine.py`、`gemulator/catalog.py` | 双人规则与基础版卡牌 |
 | `gemulator/rules.py` | 完整回合的枚举与执行、局面视角 |
 | `gemulator/api.py`、`gemulator/storage.py` | 接口、内存对局与复盘 |
+| `gemulator/ai/bruteforce/` | 一步必胜检查与购牌必败筛查 |
 | `gemulator/ai/mcts/`、`config/expert-30u.json.gz` | MCTS、策略与价值网络、默认权重 |
 | `gemulator/ai/backend/` | NumPy 推理与训练运算；EXE 只包含推理部分 |
 | `static/`、`build_static.py`、`serve_static.py` | 共享 UI、静态打包与预览 |

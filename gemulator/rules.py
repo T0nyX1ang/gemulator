@@ -22,17 +22,21 @@ def public_view(view, *, keep_actor=False):
     return dict(view, viewer=view["current_player"], players=players)
 
 
-def sample_position(view, rng):
+def unseen_cards_by_level(view):
+    """List the cards that could be in a deck or an undisclosed reservation."""
     visible = {c["id"] for row in view["market"].values() for c in row}
     for player in view["players"]:
         visible.update(c["id"] for c in player["cards"])
         visible.update(cid for _, cid in reservations(player) if cid is not None)
-    decks = {tier: [] for tier in ("1", "2", "3")}
+    unseen = {tier: [] for tier in ("1", "2", "3")}
     for cid, card in CARDS.items():
         if cid not in visible:
-            decks[str(card["level"])].append(cid)
-    for tier in ("1", "2", "3"):
-        rng.shuffle(decks[tier])
+            unseen[str(card["level"])].append(cid)
+    return unseen
+
+
+def position_from_decks(view, decks):
+    """Deal hidden reservations from the supplied decks and build a legal board."""
     players = []
     for player in view["players"]:
         held = [cid if cid is not None else decks[str(level)].pop() for level, cid in reservations(player)]
@@ -44,6 +48,13 @@ def sample_position(view, rng):
                 id="sample", players=players, decks=decks, bank=view["bank"].copy(), log=[],
                 market={tier: [c["id"] for c in view["market"][tier]] for tier in decks},
                 nobles=[n["id"] for n in view["nobles"]])
+
+
+def sample_position(view, rng):
+    decks = unseen_cards_by_level(view)
+    for tier in ("1", "2", "3"):
+        rng.shuffle(decks[tier])
+    return position_from_decks(view, decks)
 
 
 def _counts(tokens):

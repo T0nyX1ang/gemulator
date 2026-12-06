@@ -4,6 +4,9 @@ from gemulator.catalog import CARDS, COLOR_NAMES, COLORS, NOBLES, TOKEN_COLORS, 
 from gemulator.compat import combinations, deepcopy, lru_cache, random, uuid4
 from gemulator.compat import merge_maps as _merge_maps
 
+TARGET_SCORE = 15
+NOBLE_POINTS = 3
+
 _CARD_COSTS = {card_id: tuple(card["cost"][color] for color in COLORS) for card_id, card in CARDS.items()}
 _CARD_BONUSES = {card_id: COLORS.index(card["bonus"]) for card_id, card in CARDS.items()}
 
@@ -59,7 +62,7 @@ def bonuses(player):
 
 
 def score(player):
-    return _card_totals(tuple(player["cards"]))[1] + 3 * len(player["nobles"])
+    return _card_totals(tuple(player["cards"]))[1] + NOBLE_POINTS * len(player["nobles"])
 
 
 def price(player, card_id):
@@ -191,7 +194,7 @@ def _claim_noble(game, noble_id, record_log=True):
 def _finish_turn(game, record_log=True):
     player = game["players"][game["current_player"]]
     player["turns"] += 1
-    if score(player) >= 15:
+    if score(player) >= TARGET_SCORE:
         game["final_round"] = True
     if game["final_round"] and game["current_player"] == 1:
         ranking = [(score(p), -len(p["cards"])) for p in game["players"]]

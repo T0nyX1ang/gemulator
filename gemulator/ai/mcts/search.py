@@ -122,13 +122,17 @@ class _Node:
         self.children = {}
         self.n = 0
 
-    def pick(self, settings, force, root, iteration):
+    def pick(self, settings, force, root, iteration, choices=None):
         fpu = self.q[0] - (settings.fpu_root if root else settings.fpu)
         explore = settings.cpuct * math.sqrt(self.n)
         explore_fpu = settings.cpuct * math.sqrt(self.n + 1e-8)
         forced = settings.forced_playouts_k * iteration
         best, highest = 0, -math.inf
-        for i, (count, prior, estimate) in enumerate(zip(self.visits, self.priors, self.edge_q)):
+        if choices is None:
+            entries = enumerate(zip(self.visits, self.priors, self.edge_q))
+        else:
+            entries = ((i, (self.visits[i], prior, self.edge_q[i])) for i, prior in choices)
+        for i, (count, prior, estimate) in entries:
             if force and count < int(math.sqrt(prior * forced)):
                 urgency = 1e6 + prior
             elif count:
@@ -206,11 +210,11 @@ class MCTSSearch:
         priors = _distribution(root.priors, self.settings.prior_temperature)
         root.priors = tuple(0.75 * prior + 0.25 * weight for prior, weight in zip(priors, _distribution(noise)))
 
-    def _simulate(self, root, universe, forced, iteration, cancelled):
+    def _simulate(self, root, universe, forced, iteration, cancelled, root_choices):
         path, node, expanded = [], root, False
         while node.moves and not expanded:
             check_cancelled(cancelled)
-            index = node.pick(self.settings, forced and not path, not path, iteration)
+            index = node.pick(self.settings, forced and not path, not path, iteration, root_choices if not path else None)
             path.append((node, index))
             move = node.moves[index]
             kind = move["action"]
@@ -229,7 +233,8 @@ class MCTSSearch:
             parent.backup(index, values)
             actor = parent.actor
 
-    def search(self, view, *, temperature=None, cancelled=None, greedy=False, details=True):
+    def search(self, view, *, temperature=None, cancelled=None, greedy=False, details=True, root_choices=None):
+        """Optionally restrict root visits to a subset of legal move indices."""
         if view["phase"] == "finished" or view["viewer"] != view["current_player"]:
             raise RuleError("需要从行动方视角分析尚未结束的对局。")
         check_cancelled(cancelled)
@@ -249,6 +254,7 @@ class MCTSSearch:
         forced = full and self.settings.forced_playouts
         seeds = WORLD_SEEDS[:min(self.settings.worlds, budget)] or (-1,)
         world_roots = [None] * len(seeds)
+        world_choices = [None] * len(seeds)
         hidden_actor = any(cid is None for _, cid in reservations(view["players"][actor]))
         hidden = hidden_actor or any(cid is None for _, cid in reservations(view["players"][1 - actor]))
         common = None if hidden else sample_position(view, random.Random(seeds[0]))
@@ -262,11 +268,14 @@ class MCTSSearch:
                 position = sample_position(view, random.Random(seed)) if hidden else common
                 root, expanded = self._node(position)
                 world_roots[slot] = root
+                if full and self.selfplay and expanded and root.moves:
+                    self._noise(root)
+                if root_choices is not None:
+                    weights = _distribution(tuple(root.priors[i] for i in root_choices))
+                    world_choices[slot] = tuple((index, weights[i]) for i, index in enumerate(root_choices))
                 if expanded:
-                    if full and self.selfplay and root.moves:
-                        self._noise(root)
                     continue
-            self._simulate(root, seed, forced, root.n + 1 if hidden else step, cancelled)
+            self._simulate(root, seed, forced, root.n + 1 if hidden else step, cancelled, world_choices[slot])
 
         self.roots = tuple(zip(seeds, world_roots))
         first = world_roots[0]
@@ -276,7 +285,12 @@ class MCTSSearch:
         # Its public recommendations are assembled from the sampled roots separately.
         distinct = [first] if hidden_actor else list({id(root): root for root in world_roots}.values())
         counts = tuple(map(sum, zip(*(root.counts(self.settings, forced) for root in distinct))))
+        candidates = range(len(counts)) if root_choices is None else root_choices
+        counts = tuple(counts[i] for i in candidates) if root_choices is not None else counts
         policy = _distribution(counts)
+        if root_choices is not None:
+            probabilities = {index: policy[i] for i, index in enumerate(candidates)}
+            policy = tuple(probabilities.get(i, 0.0) for i in range(len(first.moves)))
         q = tuple(sum(values) / len(world_roots) for values in zip(*(root.q for root in world_roots)))
         if temperature <= 0.02:
             top = max(counts)
@@ -286,6 +300,7 @@ class MCTSSearch:
             choices = _distribution(counts, temperature)
             chosen = (max(range(len(choices)), key=lambda i: choices[i]) if greedy else
                       self.rng.choices(range(len(choices)), choices)[0])
+        chosen = candidates[chosen]
         plan = first.moves[chosen]
         nodes = len(self.nodes) - initial_nodes
         if self.settings.trim_tree and turn > self.last_cleaning + 20:
