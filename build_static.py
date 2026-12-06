@@ -94,7 +94,7 @@ def render(output, model_path):
     files = {}
     # Only the browser runtime is needed; model packing happens on the host.
     names = ("__init__", "api", "catalog", "engine", "rules", "storage",
-             "ai/__init__", "ai/runtime", "ai/mcts/__init__", "ai/mcts/action_ids", "ai/mcts/board",
+             "ai/__init__", "ai/runtime", "ai/bruteforce/__init__", "ai/mcts/__init__", "ai/mcts/action_ids", "ai/mcts/board",
              "ai/mcts/browser", "ai/mcts/features", "ai/mcts/search", "compat/__init__",
              "compat/_runtime", "compat/bounded_cache", "compat/micro_stdlib", "compat/records")
     for name in names:

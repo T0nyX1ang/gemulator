@@ -40,7 +40,7 @@ a = Analysis(
     optimize=0,
 )
 modules = {name for name, _, _ in a.pure}
-required = {'gemulator.api', 'gemulator.rules', 'gemulator.ai.mcts.search', 'gemulator.ai.mcts.policy',
+required = {'gemulator.api', 'gemulator.rules', 'gemulator.ai.bruteforce', 'gemulator.ai.mcts.search', 'gemulator.ai.mcts.policy',
             'gemulator.ai.backend.numpy_inference', 'numpy'}
 missing = required - modules
 if missing:

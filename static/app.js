@@ -198,13 +198,16 @@ function formatAIScore(value) {
   return `${value > 0 ? "+" : ""}${value.toFixed(1)}`;
 }
 
-function formatAIVisits(visits) {
+function formatAIVisits({ visits, forced_win, forced_loss }) {
   if (!Number.isInteger(visits) || visits < 0) return "";
+  if (forced_win) return `访问 ${visits} 次（一步必胜）`;
+  if (forced_loss) return `访问 ${visits} 次（一步必败）`;
   return visits ? `访问 ${visits} 次` : "访问 0 次（单步估值）";
 }
 
 function formatActionScore(item) {
-  return [formatAIScore(item.score), formatAIVisits(item.visits)]
+  return [formatAIScore(item.score), formatAIVisits(item),
+    Number.isFinite(item.mcts_score) ? `MCTS 评分 ${formatAIScore(item.mcts_score)}` : ""]
     .filter(Boolean)
     .join(" · ");
 }
@@ -616,7 +619,7 @@ function renderReplayTakeValue() {
       const details = [
         AI_LEVEL_NAMES[replay.analysis.level],
         `${escapeHTML(state.players[replay.analysis.actor].name)}的行动`,
-        formatAIVisits(option.visits),
+        formatAIVisits(option),
       ]
         .filter(Boolean)
         .join(" · ");
@@ -787,7 +790,7 @@ function setReplayActualEvaluation(item) {
   const visits = $("#replay-actual-visits");
   score.hidden = !Number.isFinite(item?.score);
   score.textContent = score.hidden ? "" : formatAIScore(item.score);
-  visits.textContent = score.hidden ? "" : formatAIVisits(item.visits);
+  visits.textContent = score.hidden ? "" : formatAIVisits(item);
   visits.hidden = !visits.textContent;
 }
 

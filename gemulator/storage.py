@@ -7,9 +7,10 @@ from gemulator.ai import (
     analyze_position,
     choose_action,
 )
+from gemulator.ai.runtime import explain_action
 from gemulator.compat import Event, Lock, OrderedDict, deepcopy, uuid4
 from gemulator.engine import RuleError, apply_action, default_payment, new_game, snapshot
-from gemulator.rules import describe, turn_steps
+from gemulator.rules import turn_steps
 
 
 class StaleStateError(ValueError):
@@ -156,8 +157,9 @@ class GameStore:
             action = dict(action, followups=actual["followups"])
         stats = actual["decision"]
         level = stats.pop("level")
-        stats.update(method="mcts", value=stats.pop("score"))
-        return {"action": action, "explanation": describe(action), "turn": self._entries[step]["turn"],
+        stats.update(method=stats.get("method", "mcts"), value=stats.pop("score"))
+        explanation = explain_action(action, stats.get("defense"), forced_win=stats.get("forced_win") is True)
+        return {"action": action, "explanation": explanation, "turn": self._entries[step]["turn"],
                 "level": level, "stats": stats}
 
     def cancel_analysis(self, step, viewer, game_id, session_id, level, request_id=None):
@@ -313,7 +315,10 @@ class GameStore:
             # Validate the full plan before committing any part to the record.
             transitions = list(turn_steps(self._game, decision.action))
             stats = decision.stats
-            metadata = {key: stats[key] for key in ("simulations", "samples", "nodes", "elapsed_ms", "root_candidates", "backend") if key in stats}
+            keys = ("simulations", "samples", "nodes", "elapsed_ms", "root_candidates", "backend", "defense", "forced_win", "mcts_score")
+            metadata = {key: stats[key] for key in keys if key in stats}
+            if stats.get("method") == "bruteforce":
+                metadata["method"] = "bruteforce"
             metadata.update(level=level, score=stats.get("value"))
             first_step = len(self._entries)
             for step, (before, after, command) in enumerate(transitions):
