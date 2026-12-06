@@ -11,27 +11,10 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gemulator.api import _saved_board, validate_action
+from gemulator.api import _saved_board, record_components, validate_action
 from gemulator.catalog import CARDS, TOKEN_COLORS
 from gemulator.engine import apply_action, bonuses, default_payment, score
 
-# Matched by level, bonus, prestige and cost (cards), or by requirements
-# (nobles), against csplendor 7973a67, the engine used in the KIFU sample.
-# https://github.com/kuboyoo/csplendor/tree/7973a673f399d3a9157ddd1353472d605124c9d6/src
-_CARD_NUMBERS = (
-    # Level 1: c001 through c040.
-    21, 22, 19, 20, 17, 18, 16, 23, 5, 6, 3, 4, 1, 2, 0, 7,
-    29, 30, 27, 28, 25, 26, 24, 31, 37, 38, 35, 36, 33, 34, 32, 39,
-    13, 14, 11, 12, 9, 10, 8, 15,
-    # Level 2: c041 through c070.
-    52, 53, 56, 55, 54, 57, 40, 41, 43, 44, 42, 45, 58, 59, 62,
-    61, 60, 63, 65, 64, 68, 67, 66, 69, 46, 47, 50, 49, 48, 51,
-    # Level 3: c071 through c090.
-    78, 79, 80, 81, 70, 71, 72, 73, 82, 83, 84, 85, 86, 87, 88, 89,
-    74, 75, 76, 77,
-)
-CARD_IDS = {f"c{index:03d}": number for index, number in enumerate(_CARD_NUMBERS, 1)}
-NOBLE_IDS = {f"n{index:02d}": number for index, number in enumerate((4, 2, 0, 1, 3, 7, 9, 8, 6, 10), 1)}
 _GEMS = tuple(zip(TOKEN_COLORS, "WUGRKD", strict=True))
 _TIERS = ("1", "2", "3")
 _EXPORT_DATE = re.compile(r"gemulator-record-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)")
@@ -46,25 +29,29 @@ def _letters(tokens):
     return "".join(symbol * tokens.get(color, 0) for color, symbol in _GEMS)
 
 
-def _ids(items, mapping):
-    return ",".join(str(mapping[item]) for item in items)
+def _number(identifier):
+    return int(identifier[1:])
+
+
+def _ids(items):
+    return ",".join(str(_number(item)) for item in items)
 
 
 def _position(game):
     rows = []
     for tier in _TIERS:
-        slots = [str(CARD_IDS[cid]) for cid in game["market"][tier]]
+        slots = [str(_number(cid)) for cid in game["market"][tier]]
         slots.extend(["-"] * (4 - len(slots)))
         rows.append(f"L{tier}[{','.join(slots)}]")
     spn = [f"bank:{_counts(game['bank'])}", f"visible:{''.join(rows)}",
            "decks:" + ",".join(str(len(game["decks"][tier])) for tier in _TIERS),
-           f"nobles:[{_ids(game['nobles'], NOBLE_IDS)}]"]
+           f"nobles:[{_ids(game['nobles'])}]"]
     for seat, player in enumerate(game["players"]):
         public = set(player.get("public_reserved", ()))
-        reserved = ",".join(f"{'' if cid in public else '?C'}{CARD_IDS[cid]}" for cid in player["reserved"])
+        reserved = ",".join(f"{'' if cid in public else '?C'}{_number(cid)}" for cid in player["reserved"])
         spn.append(f"P{seat}:gems:{_counts(player['tokens'])};bonuses:{_counts(bonuses(player), include_gold=False)};"
-                   f"points:{score(player)};nobles:[{_ids(player['nobles'], NOBLE_IDS)}];"
-                   f"reserved:[{reserved}];bought:[{_ids(player['cards'], CARD_IDS)}]")
+                   f"points:{score(player)};nobles:[{_ids(player['nobles'])}];"
+                   f"reserved:[{reserved}];bought:[{_ids(player['cards'])}]")
     spn.append(str(game["current_player"]))
     return " | ".join(spn)
 
@@ -85,13 +72,13 @@ def _move(before, after, action):
     if kind == "return_tokens":
         return _return_move(action["tokens"])
     if kind == "choose_noble":
-        return f"noble:N{NOBLE_IDS[action['noble_id']]}"
+        return f"noble:N{_number(action['noble_id'])}"
     if kind == "pass":
         return "pass"
 
     cid = action.get("card_id")
     tier = str(CARDS[cid]["level"] if cid else action["level"])
-    target = f"C{CARD_IDS[cid]}" if cid else f"L{tier}"
+    target = f"C{_number(cid)}" if cid else f"L{tier}"
     if kind == "buy":
         payment = action.get("payment")
         if payment is None:
@@ -101,7 +88,7 @@ def _move(before, after, action):
         move = f"reserve:{target}"
     deck = before["decks"][tier]
     if len(after["decks"][tier]) < len(deck):
-        move += f" # reveal:C{CARD_IDS[deck[-1]]}"
+        move += f" # reveal:C{_number(deck[-1])}"
     return move
 
 
@@ -133,19 +120,16 @@ def _replay(game, actions):
 
 
 def render_kifu(record, *, date=None, source_sha256=None):
-    """Replay a schema-2 export and render its opening, moves and result."""
-    if not isinstance(record, dict) or type(record.get("schema")) is not int or record["schema"] != 2:
-        raise ValueError("需要宝石模拟器导出的 schema 2 JSON 录像。")
-    if not isinstance(record.get("initial"), dict) or not isinstance(record.get("actions"), list):
-        raise ValueError("录像缺少有效的初始局面或行动列表。")
-    initial = dict(record["initial"], log=[])
+    """Replay a Gemulator export and render its opening, moves and result."""
+    initial, actions = record_components(record)
+    initial["log"] = []
     initial.setdefault("id", "gemulator-kifu")
     initial.setdefault("revision", 1)
     _saved_board(initial)
     if initial["phase"] == "choose_noble":
         raise ValueError("KIFU 初始局面无法表示待选贵族，请从更早的局面导出。")
 
-    moves, final = _replay(initial, record["actions"])
+    moves, final = _replay(initial, actions)
     headers = ["Format: Splendor KIFU v1.2", "Players: 2"]
     for seat, player in enumerate(initial["players"]):
         name = " ".join(player["name"].splitlines())
@@ -155,7 +139,7 @@ def render_kifu(record, *, date=None, source_sha256=None):
     headers.append("Event: Gemulator")
     if source_sha256 is not None:
         headers.append(f"SourceSHA256: {source_sha256}")
-    headers.extend(("SourceBuild: Gemulator schema 2", "Engine: Gemulator", "SimplePaymentMode: 0"))
+    headers.extend((f"SourceBuild: Gemulator schema {record['schema']}", "Engine: Gemulator", "SimplePaymentMode: 0"))
 
     result = "ONGOING"
     if final["phase"] == "finished":
@@ -190,7 +174,7 @@ def main(argv=None):
         text = render_kifu(json.loads(data.decode("utf-8-sig")), date=_date(args.record),
                            source_sha256=hashlib.sha256(data).hexdigest())
         output.write_text(text, encoding="utf-8", newline="\n")
-    except (OSError, KeyError, TypeError, ValueError) as error:
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
         parser.exit(1, f"转换失败，{error}\n")
     print(output)
 

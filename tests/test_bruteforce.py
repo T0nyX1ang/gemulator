@@ -30,10 +30,10 @@ def _avoid_scoring_market(game, player):
 
 def _late_game():
     game = engine.new_game(seed=42)
-    for cid in ("c072", "c074", "c078"):
+    for cid in ("c79", "c81", "c73"):
         grant(game, 1, cid)
     second = game["players"][1]
-    give_tokens(game, 1, {"blue": engine.price(second, "c008")["blue"]})
+    give_tokens(game, 1, {"blue": engine.price(second, "c23")["blue"]})
     _avoid_scoring_market(game, second)
     return game
 
@@ -48,7 +48,7 @@ def _show(game, cid, slot=0):
 class PurchaseDefenseTests(unittest.TestCase):
     def test_requires_a_block_in_live_play_and_replay_even_with_a_full_hand(self):
         game = _late_game()
-        _show(game, "c008")
+        _show(game, "c23")
         give_tokens(game, 0, {"white": 2, "blue": 1, "green": 2, "red": 2, "black": 2, "gold": 1})
         view = engine.snapshot(game)
         take = next(move for move in legal_moves(game) if move["action"] == "take")
@@ -57,7 +57,7 @@ class PurchaseDefenseTests(unittest.TestCase):
         decision = choose_action(view, "standard", model=model)
         replay = analyze_position(view, "standard", model=model, actual_operation=actual)
         self.assertEqual(decision.stats["defense"], "blocked")
-        self.assertEqual(decision.action["card_id"], "c008")
+        self.assertEqual(decision.action["card_id"], "c23")
         self.assertEqual(decision.action["action"], "reserve")
         self.assertEqual(sum(decision.action["return_tokens"].values()), 1)
         self.assertEqual(replay["recommendation"]["action"], decision.action)
@@ -77,7 +77,7 @@ class PurchaseDefenseTests(unittest.TestCase):
 
         reports = []
         harmless = next(cid for cid in game["decks"]["1"] if not CARDS[cid]["points"])
-        for hidden in ("c008", harmless):
+        for hidden in ("c23", harmless):
             other = deepcopy(game)
             other["decks"]["1"].remove(hidden)
             other["players"][1]["reserved"] = [hidden]
@@ -91,19 +91,19 @@ class PurchaseDefenseTests(unittest.TestCase):
 
     def test_tie_requires_fewer_cards_for_a_forced_loss(self):
         game = _late_game()
-        _show(game, "c008")
-        _show(game, "c016", slot=1)
-        for cid in ("c073", "c082", "c086"):
+        _show(game, "c23")
+        _show(game, "c07", slot=1)
+        for cid in ("c80", "c85", "c89"):
             grant(game, 0, cid)
-        give_tokens(game, 0, {"red": engine.price(game["players"][0], "c016")["red"]})
-        for extra_card, expected_winners, expected_status in ((None, [0, 1], SAFE), ("c001", [1], FORCED_LOSS)):
+        give_tokens(game, 0, {"red": engine.price(game["players"][0], "c07")["red"]})
+        for extra_card, expected_winners, expected_status in ((None, [0, 1], SAFE), ("c21", [1], FORCED_LOSS)):
             with self.subTest(extra_card=extra_card):
                 if extra_card:
                     grant(game, 0, extra_card)
                 plans = legal_moves(game)
-                buy = next(i for i, move in enumerate(plans) if move["action"] == "buy" and move["card_id"] == "c016")
+                buy = next(i for i, move in enumerate(plans) if move["action"] == "buy" and move["card_id"] == "c07")
                 after = advance(game, plans[buy])
-                reply = {"action": "buy", "player_id": 1, "card_id": "c008"}
+                reply = {"action": "buy", "player_id": 1, "card_id": "c23"}
                 self.assertEqual(advance(after, reply)["winners"], expected_winners)
                 self.assertEqual(purchase_loss_statuses(engine.snapshot(game))[buy], expected_status)
 
@@ -111,14 +111,14 @@ class PurchaseDefenseTests(unittest.TestCase):
 class WinningMoveTests(unittest.TestCase):
     def test_only_winning_reply_skips_model_inference(self):
         game = _late_game()
-        _show(game, "c008")
+        _show(game, "c23")
         game["current_player"] = 1
         view = engine.snapshot(game)
         decision = choose_action(view, "standard", model=object())
         replay = analyze_position(view, "standard", model=_TakeFirstModel())
         self.assertEqual(decision.stats["method"], "bruteforce")
         self.assertEqual(decision.stats["simulations"], 0)
-        self.assertEqual(decision.action["card_id"], "c008")
+        self.assertEqual(decision.action["card_id"], "c23")
         self.assertEqual(advance(game, decision.action)["winners"], [1])
         self.assertEqual(replay["recommendation"]["action"], decision.action)
         self.assertTrue(replay["recommendation"]["forced_win"])
@@ -126,22 +126,22 @@ class WinningMoveTests(unittest.TestCase):
 
     def test_first_seat_checks_possible_ties_from_a_refill_or_blind_reserve(self):
         game = _late_game()
-        for cid in ("c073", "c082", "c086"):
+        for cid in ("c80", "c85", "c89"):
             grant(game, 0, cid)
         first, second = game["players"]
-        give_tokens(game, 0, {"red": engine.price(first, "c016")["red"]})
+        give_tokens(game, 0, {"red": engine.price(first, "c07")["red"]})
         _avoid_scoring_market(game, second)
-        _show(game, "c016")
-        buy = {"action": "buy", "player_id": 0, "card_id": "c016"}
+        _show(game, "c07")
+        buy = {"action": "buy", "player_id": 0, "card_id": "c07"}
         harmless = next(cid for cid in game["decks"]["1"] if not CARDS[cid]["points"])
         game["decks"]["1"].remove(harmless)
         game["decks"]["1"].append(harmless)
-        self.assertNotIn("c008", advance(game, buy)["market"]["1"])
+        self.assertNotIn("c23", advance(game, buy)["market"]["1"])
         self.assertNotIn(buy, winning_moves(engine.snapshot(game)).values())
 
         row = game["market"]["1"]
-        row[row.index("c016")] = game["decks"]["1"].pop()
-        first["reserved"].append("c016")
+        row[row.index("c07")] = game["decks"]["1"].pop()
+        first["reserved"].append("c07")
         self.assertIn(buy, winning_moves(engine.snapshot(game)).values())
         second["reserved"].append(next(cid for cid in game["decks"]["1"] if not CARDS[cid]["points"]))
         game["decks"]["1"].remove(second["reserved"][0])
@@ -150,10 +150,10 @@ class WinningMoveTests(unittest.TestCase):
     def test_noble_from_a_quiet_reply_can_prevent_a_win(self):
         game = engine.new_game(seed=42)
         game["nobles"] = ["n08"]
-        for cid in ("c073", "c078", "c082"):
+        for cid in ("c80", "c73", "c85"):
             grant(game, 0, cid)
         red = next(cid for cid, card in CARDS.items() if card["bonus"] == "red" and card["points"] == 2)
-        for cid in ("c074", "c086", red):
+        for cid in ("c81", "c89", red):
             grant(game, 1, cid)
         for color in ("green", "red", "black"):
             zeroes = [cid for cid, card in CARDS.items() if card["bonus"] == color and not card["points"]]
@@ -162,10 +162,10 @@ class WinningMoveTests(unittest.TestCase):
         first, second = game["players"]
         for cid in [cid for cid, card in CARDS.items() if not card["points"] and cid not in second["cards"]][:5]:
             grant(game, 0, cid)
-        give_tokens(game, 0, {"red": engine.price(first, "c016")["red"]})
+        give_tokens(game, 0, {"red": engine.price(first, "c07")["red"]})
         _avoid_scoring_market(game, second)
-        _show(game, "c016")
-        buy = {"action": "buy", "player_id": 0, "card_id": "c016"}
+        _show(game, "c07")
+        buy = {"action": "buy", "player_id": 0, "card_id": "c07"}
         reply = advance(game, buy)
         take = next(move for move in legal_moves(reply) if move["action"] == "take")
         self.assertEqual(advance(reply, take)["winners"], [0, 1])
@@ -174,15 +174,15 @@ class WinningMoveTests(unittest.TestCase):
 
     def test_multiple_wins_rank_by_root_evaluation_before_visits(self):
         game = engine.new_game(seed=42)
-        for cid in ("c073", "c078", "c082"):
+        for cid in ("c80", "c73", "c85"):
             grant(game, 0, cid)
         first = game["players"][0]
-        give_tokens(game, 0, {"blue": engine.price(first, "c008")["blue"], "red": engine.price(first, "c016")["red"]})
+        give_tokens(game, 0, {"blue": engine.price(first, "c23")["blue"], "red": engine.price(first, "c07")["red"]})
         _avoid_scoring_market(game, first)
-        _show(game, "c008")
-        _show(game, "c016", slot=1)
+        _show(game, "c23")
+        _show(game, "c07", slot=1)
         view = engine.snapshot(game)
-        self.assertEqual({move["card_id"] for move in winning_moves(view).values()}, {"c008", "c016"})
+        self.assertEqual({move["card_id"] for move in winning_moves(view).values()}, {"c23", "c07"})
 
         class Model(_TakeFirstModel):
             def predict_actions(self, board, actions):
@@ -199,8 +199,8 @@ class WinningMoveTests(unittest.TestCase):
             decision = choose_action(view, "standard", model=model)
             replay = analyze_position(view, "standard", model=model)
         scored = [item for item in replay["actions"] if item.get("forced_win")]
-        self.assertEqual([item["action"]["card_id"] for item in scored], ["c016", "c008"])
+        self.assertEqual([item["action"]["card_id"] for item in scored], ["c07", "c23"])
         self.assertEqual([item["visits"] for item in scored], [1, 1])
         self.assertEqual(decision.action, replay["recommendation"]["action"])
-        self.assertEqual(decision.action["card_id"], "c016")
+        self.assertEqual(decision.action["card_id"], "c07")
         self.assertGreater(scored[0]["mcts_score"], scored[1]["mcts_score"])

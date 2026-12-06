@@ -7,6 +7,7 @@ from gemulator.engine import RuleError, apply_action
 from gemulator.storage import DEFAULT_CONTROLLERS, GameStore, StaleStateError
 
 ACTIONS = {"take", "buy", "reserve", "return_tokens", "choose_noble", "pass"}
+RECORD_SCHEMA = 3
 _METHODS = {
     "/api/state": "GET", "/api/replay": "GET",
     "/api/replay-analysis": "GET", "/api/actions": "POST", "/api/new-game": "POST",
@@ -179,6 +180,17 @@ def _reject_constant(value):
     raise ValueError(f"Invalid JSON constant: {value}")
 
 
+def record_components(value):
+    """Read the opening and actions with the current catalog IDs."""
+    if not isinstance(value, dict) or type(value.get("schema")) is not int or value["schema"] != RECORD_SCHEMA:
+        raise ValueError("Unknown saved game format")
+    initial = deepcopy(value["initial"])
+    actions = value["actions"]
+    if not isinstance(initial, dict) or not isinstance(actions, list):
+        raise ValueError("Invalid incremental game record")
+    return initial, actions
+
+
 def _saved_board(board):
     """Validate private board fields and the two-player component inventory."""
     def require(condition):
@@ -302,7 +314,7 @@ class Application:
             if not resume:
                 initial.pop("id", None)
                 initial.pop("revision", None)
-            result = {"schema": 2, "initial": initial,
+            result = {"schema": RECORD_SCHEMA, "initial": initial,
                       "actions": [deepcopy({key: value for key, value in entry["action"].items() if key != "player_id"})
                                   for entry in store._entries[1:]],
                       "controllers": store._controllers.copy(), "ai_levels": store._ai_levels.copy()}
@@ -316,9 +328,7 @@ class Application:
 
     @staticmethod
     def _restore_incremental(value):
-        initial = deepcopy(value["initial"])
-        if not isinstance(initial, dict) or not isinstance(value["actions"], list):
-            raise ValueError("Invalid incremental game record")
+        initial, actions = record_components(value)
         initial.setdefault("id", uuid4().hex)
         initial.setdefault("revision", 1)
         _saved_board(initial)
@@ -338,11 +348,11 @@ class Application:
         decisions = {}
         if value.get("ai_method") == "mcts":
             decisions = {int(key): deepcopy(item) for key, item in value.get("ai_decisions", {}).items()}
-        if any(not 1 <= key <= len(value["actions"]) or not isinstance(item, dict)
+        if any(not 1 <= key <= len(actions) or not isinstance(item, dict)
                or (item.get("level") != "fast" and item.get("level") not in LEVELS)
                or (item.get("evaluation_source") != "turn_plan" and "score" not in item) for key, item in decisions.items()):
             raise ValueError("Invalid AI decision history")
-        for step, command in enumerate(value["actions"], 1):
+        for step, command in enumerate(actions, 1):
             if not isinstance(command, dict):
                 raise ValueError("Invalid recorded action")
             command = dict(command)
@@ -378,8 +388,6 @@ class Application:
         # Prepare and validate off the current table; commit only after success.
         names = ("_game", "_controllers", "_ai_levels", "_ai_running", "_last_ai", "_session_id", "_history", "_entries")
         try:
-            if not isinstance(value, dict) or type(value.get("schema")) is not int or value["schema"] != 2:
-                raise ValueError("Unknown saved game format")
             prepared = self._restore_incremental(value)
             prepared.read()
         except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):

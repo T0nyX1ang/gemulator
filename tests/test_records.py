@@ -72,7 +72,7 @@ class GameRecordTests(unittest.TestCase):
         before = self.server.application.export_session()
         variants = []
         for change in (
-            lambda r: r.update(schema=1),
+            lambda r: r.update(schema=2),
             lambda r: r["actions"][1].update(player_id=0),
             lambda r: r["initial"]["bank"].update(white=99),
             lambda r: r["actions"][0].update(tokens={"gold": 1}),
@@ -216,7 +216,7 @@ class GameRecordTests(unittest.TestCase):
 
     def test_portable_record_is_opening_and_actions_only_with_regenerated_messages(self):
         record = self.source.request("/api/record/export")
-        self.assertEqual(record["schema"], 2)
+        self.assertEqual(record["schema"], 3)
         self.assertNotIn("resume", record)
         self.assertNotIn("state", record)
         self.assertNotIn("id", record["initial"])
@@ -262,7 +262,7 @@ class GameRecordTests(unittest.TestCase):
             state = source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
         state = source.request("/api/ai-control", "POST", body={"revision": state["revision"], "running": False})
         saved = json.loads(json.dumps(source.export_session()))
-        self.assertEqual(saved["schema"], 2)
+        self.assertEqual(saved["schema"], 3)
         self.assertEqual(saved["ai_method"], "mcts")
         self.assertNotIn("last_ai", saved["resume"])
         restored = Application()
@@ -288,13 +288,14 @@ class GameRecordTests(unittest.TestCase):
         saved = self.client.get("/api/record/export").json()
         self.assertEqual(saved["ai_decisions"]["1"], decision)
 
-    def test_old_records_rebuild_the_board_and_discard_alien_scores(self):
+    def test_import_rebuilds_the_board_and_discards_non_mcts_scores(self):
         record = deepcopy(self.record)
         record["ai_decisions"] = {"1": {"score": 2401}}
         after = self.upload(record)
         self.assertEqual(after.status_code, 200)
         self.assertEqual(after.json()["history_length"], 3)
         self.assertFalse(self.server.store._ai_decisions)
+        self.assertEqual(self.client.get("/api/record/export").json(), self.record)
 
 
 if __name__ == "__main__":
