@@ -85,7 +85,7 @@ def mixed_reservation_position(owner=1):
 def crowded_game(actor, nobles=True):
     game = new_game(seed=42)
     game["current_player"] = actor
-    game["nobles"] = ["n01", "n02"] if nobles else []
+    game["nobles"] = ["n04", "n02"] if nobles else []
     for color in COLORS:
         game["players"][actor]["tokens"][color] = 2
         game["bank"][color] -= 2

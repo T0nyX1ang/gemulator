@@ -85,7 +85,7 @@ function readSavedSession() {
   const read = (key) => {
     try {
       const session = JSON.parse(sessionStorage.getItem(key) || "null");
-      const incremental = session?.schema === 2 && session.initial &&
+      const incremental = session?.schema === 3 && session.initial &&
         !Array.isArray(session.initial) && typeof session.initial === "object" && Array.isArray(session.actions);
       if (incremental) return session;
     } catch (_) {

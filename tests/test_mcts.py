@@ -74,7 +74,7 @@ class MCTSTests(unittest.TestCase):
         self.assertGreater(len(first.action_specs), 81)
 
     def test_full_hand_merges_equivalent_exchanges_before_scoring(self):
-        game = engine.new_game(seed=3)
+        game = engine.new_game(seed=15)
         give_tokens(game, 0, dict.fromkeys(COLORS, 2))
         raw = tuple(legal_moves(game, distinct=False))
         moves = tuple(legal_moves(game))
@@ -89,8 +89,8 @@ class MCTSTests(unittest.TestCase):
 
     def test_indexed_noble_and_payment_choices_follow_the_card_slot(self):
         game = engine.new_game(seed=8)
-        game["nobles"] = ["n06", "n10", "n03"]
-        card = "c017"
+        game["nobles"] = ["n07", "n10", "n00"]
+        card = "c29"
         row, deck = game["market"]["1"], game["decks"]["1"]
         if card not in row:
             deck[deck.index(card)], row[0] = row[0], card
@@ -115,7 +115,7 @@ class MCTSTests(unittest.TestCase):
         self.assertEqual(shifted, action_indices(changed, moves, slots))
 
     def test_policy_keeps_all_moves_and_balances_each_level(self):
-        game = engine.new_game(seed=3)
+        game = engine.new_game(seed=15)
         give_tokens(game, 0, dict(zip(TOKEN_COLORS, (2, 2, 2, 2, 1, 1), strict=True)))
         source = Model(seed=2, dropout=0)
         model = Model.from_dict(source.to_dict())

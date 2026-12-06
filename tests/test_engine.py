@@ -69,10 +69,11 @@ class EngineTests(unittest.TestCase):
 
     def test_complete_base_catalog_and_setup(self):
         assert Counter(c["level"] for c in CARDS.values()) == {1: 40, 2: 30, 3: 20}
-        assert len(NOBLES) == 10
+        assert list(CARDS) == [f"c{i:02d}" for i in range(90)]
+        assert list(NOBLES) == [f"n{i:02d}" for i in range(12) if i not in (5, 11)]
         assert Counter(c["bonus"] for c in CARDS.values()) == dict.fromkeys(COLORS, 18)
-        assert CARDS["c001"]["cost"] == {"white": 1, "blue": 1, "green": 1, "red": 1, "black": 0}
-        assert CARDS["c090"]["cost"] == {"white": 0, "blue": 0, "green": 7, "red": 3, "black": 0}
+        assert CARDS["c21"]["cost"] == {"white": 1, "blue": 1, "green": 1, "red": 1, "black": 0}
+        assert CARDS["c77"]["cost"] == {"white": 0, "blue": 0, "green": 7, "red": 3, "black": 0}
         game = new_game(seed=42)
         assert len(game["nobles"]) == 3
         assert [len(game["decks"][str(level)]) for level in (1, 2, 3)] == [36, 26, 16]
@@ -189,10 +190,10 @@ class EngineTests(unittest.TestCase):
 
     def test_buy_spends_gold_and_returns_tokens_to_bank(self):
         game = new_game()
-        put_on_market(game, "c001")
+        put_on_market(game, "c21")
         give_tokens(game, 0, {"white": 1, "blue": 1, "green": 1, "gold": 1})
-        game = act(game, "buy", card_id="c001")
-        assert game["players"][0]["cards"] == ["c001"]
+        game = act(game, "buy", card_id="c21")
+        assert game["players"][0]["cards"] == ["c21"]
         assert sum(game["players"][0]["tokens"].values()) == 0
         assert bonuses(game["players"][0])["black"] == 1
         assert game["bank"]["gold"] == 5
@@ -204,7 +205,7 @@ class EngineTests(unittest.TestCase):
 
     def test_noble_selection_is_mandatory_and_only_one_can_visit(self):
         game = new_game()
-        game["nobles"] = ["n01", "n02"]
+        game["nobles"] = ["n04", "n02"]
         for color in ("white", "blue", "green"):
             for card_id in [c for c, data in CARDS.items() if data["bonus"] == color][:4]:
                 grant_card(game, 0, card_id)
@@ -212,10 +213,10 @@ class EngineTests(unittest.TestCase):
         assert game["phase"] == "choose_noble"
         assert game["current_player"] == 0
         with self.assertRaises(RuleError):
-            act(game, "choose_noble", noble_id="n03")
+            act(game, "choose_noble", noble_id="n00")
         game = act(game, "choose_noble", noble_id="n02")
         assert game["players"][0]["nobles"] == ["n02"]
-        assert game["nobles"] == ["n01"]
+        assert game["nobles"] == ["n04"]
         assert game["current_player"] == 1
 
 

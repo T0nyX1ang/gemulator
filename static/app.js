@@ -1636,7 +1636,7 @@ async function importRecord(file) {
     } catch (_) {
       throw new Error("无法读取记录，请选择导出的 JSON 文件。");
     }
-    const incremental = record?.schema === 2 && record.initial && !Array.isArray(record.initial)
+    const incremental = record?.schema === 3 && record.initial && !Array.isArray(record.initial)
       && typeof record.initial === "object" && Array.isArray(record.actions);
     if (!incremental)
       throw new Error("记录格式不受支持，请选择宝石模拟器导出的 JSON 文件。");

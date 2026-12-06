@@ -8,17 +8,9 @@ from gemulator.engine import _card_totals
 ROWS, COLUMNS = 56, 7
 TIERS = ("1", "2", "3")
 
-# Compatibility indices, expressed in Gemulator's existing catalog IDs.
-# The checkpoint uses its own deck bit positions, independent of catalog order.
-_DECK_IDS = (
-    ((15, 13, 14, 11, 12, 9, 10, 16), (39, 37, 38, 35, 36, 33, 34, 40),
-     (7, 5, 6, 3, 4, 1, 2, 8), (23, 21, 22, 19, 20, 17, 18, 24), (31, 29, 30, 27, 28, 25, 26, 32)),
-    ((47, 48, 51, 49, 50, 52), (65, 66, 69, 68, 67, 70),
-     (41, 42, 45, 44, 43, 46), (53, 54, 57, 56, 55, 58), (60, 59, 63, 62, 61, 64)),
-    ((75, 76, 77, 78), (87, 88, 89, 90), (71, 72, 73, 74), (79, 80, 81, 82), (83, 84, 85, 86)),
-)
-_DECK_SLOT = {f"c{number:03d}": (group, bit) for tier in _DECK_IDS
-              for group, cards in enumerate(tier) for bit, number in enumerate(cards)}
+# Within each tier, BGA numbers follow the checkpoint's deck mask order.
+_DECK_SLOT = {f"c{first + index:02d}": divmod(index, width)
+              for first, width in ((0, 8), (40, 6), (70, 4)) for index in range(5 * width)}
 _COST = {cid: tuple(card["cost"][c] for c in COLORS) for cid, card in CARDS.items()}
 _CARD = {cid: bytes(_COST[cid] + (0, 0) + tuple(int(c == card["bonus"]) for c in COLORS) + (0, card["points"]))
          for cid, card in CARDS.items()}

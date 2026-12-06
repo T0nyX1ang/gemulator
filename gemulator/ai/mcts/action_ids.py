@@ -43,11 +43,14 @@ _PASS = _RETURN + len(_RETURNS)
 _CHOOSE_NOBLE = (_PASS + 1) * _NOBLE_CHOICES
 INDEXED_ACTIONS = _CHOOSE_NOBLE + 3
 ACTION_ENCODING = "gemulator-turns-v1"
+# Order of the checkpoint's noble rows, expressed in BGA IDs.
+_NOBLE_ORDER = {nid: index for index, nid in enumerate(("n04", "n02", "n00", "n01", "n03", "n07", "n09", "n08", "n06", "n10"))}
 
 
 def noble_slots(game, order=None):
     if order is None:
-        order = sorted(list(game["nobles"]) + [n for player in game["players"] for n in player["nobles"]])
+        active = list(game["nobles"]) + [n for player in game["players"] for n in player["nobles"]]
+        order = sorted(active, key=_NOBLE_ORDER.__getitem__)
     return {noble: slot for slot, noble in enumerate(order)}
 
 

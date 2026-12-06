@@ -85,7 +85,7 @@ def check(page, address):
     page.reload()
     page.wait_for_function("typeof state !== 'undefined' && state?.history_length === 2")
 
-    full = new_game(seed=3)
+    full = new_game(seed=15)
     for color in COLORS:
         full["players"][0]["tokens"][color] = 2
         full["bank"][color] = 2
@@ -94,7 +94,7 @@ def check(page, address):
     report = page.evaluate("""async (initial) => {
         const post = (path, body) => Gemulator.request(path, {method:'POST', body:JSON.stringify(body)});
         let s = await Gemulator.getState();
-        const record = {schema:2, initial, actions:[], controllers:['ai','ai'], ai_levels:['extreme','standard']};
+        const record = {schema:3, initial, actions:[], controllers:['ai','ai'], ai_levels:['extreme','standard']};
         s = await post('/api/record/import', {revision:s.revision, record});
         const started = performance.now();
         s = await post('/api/ai-step', {revision:s.revision});
