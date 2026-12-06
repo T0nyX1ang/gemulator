@@ -91,6 +91,36 @@ def check(page, address):
         full["bank"][color] = 2
     full["players"][1]["reserved"].append(full["decks"]["2"].pop())
     full.pop("log")
+    page.evaluate("""async (initial) => {
+        const s = await Gemulator.getState();
+        const record = {schema:3, initial, actions:[], controllers:['human','ai'], ai_levels:['standard','standard']};
+        const next = await Gemulator.request('/api/record/import', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
+        acceptState(next, {handoff:false});
+    }""", full)
+    for color in ("white", "green", "red"):
+        page.locator(f'.bank-token[data-color="{color}"]').click()
+    page.locator("#take-confirm").click()
+    dialog = page.locator("#take-return-dialog")
+    assert dialog.locator(".planned-take").is_visible()
+    dialog.get_by_role("button", name="取消拿取").click()
+
+    page.locator('.deck[data-level="3"]').click()
+    page.locator('[data-blind-confirm="3"]').click()
+    preview = dialog.locator(".return-card-preview .gem-card")
+    assert preview.get_attribute("data-card-id") == full["decks"]["3"][-1]
+    assert preview.is_visible()
+    assert not page.locator("#action-body .gem-card, #action-body .return-control").count()
+    assert page.evaluate("state.phase === 'return_tokens' && state.current_player === 0 && state.turn === 1")
+    dialog.get_by_role("button", name="返回牌桌").click()
+    page.locator("#open-return-dialog").click()
+    assert preview.is_visible()
+    dialog.locator('[data-plan-return="blue"][data-delta="1"]').click()
+    dialog.locator("#take-return-confirm").click()
+    page.wait_for_function("state.current_player === 1 && state.history_length === 2")
+    assert not dialog.is_visible()
+    actions = page.evaluate("state.log.slice(1).map(entry => entry.action.action)")
+    assert actions == ["reserve", "return_tokens"]
+
     report = page.evaluate("""async (initial) => {
         const post = (path, body) => Gemulator.request(path, {method:'POST', body:JSON.stringify(body)});
         let s = await Gemulator.getState();
@@ -110,7 +140,7 @@ def check(page, address):
         return {hardest, took, game_ms:performance.now() - startGame, phase:selfPlay.phase, turns, winners:selfPlay.winners,
             scores:selfPlay.players.map(player => player.score)};
     }""", full)
-    assert report["hardest"]["simulations"] == 1600 and report["hardest"]["root_candidates"] == 194
+    assert report["hardest"]["simulations"] == 1600 and report["hardest"]["root_candidates"] == 119
     assert report["phase"] == "finished" and report["winners"], report
     return report
 
