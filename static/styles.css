@@ -1510,6 +1510,11 @@ select:focus-visible {
   margin: 0 0 19px;
 }
 
+.return-card-preview {
+  width: min(8rem, 100%);
+  margin: 0 0 12px;
+}
+
 .return-control {
   display: flex;
   justify-content: space-between;
@@ -2991,12 +2996,17 @@ select:focus-visible {
   max-width: 100%;
 }
 
-.replay-ai-panel p {
+.replay-ai-panel p,
+#replay-mate-evidence {
   font-size: 11px;
   line-height: 1.8;
   overflow-wrap: anywhere;
   margin: 8px 0 0;
   color: var(--text-strong, #607455);
+}
+
+#replay-mate-evidence summary {
+  cursor: pointer;
 }
 
 .replay-ai-panel .replay-score-note {
@@ -3076,8 +3086,7 @@ select:focus-visible {
   color: var(--text-secondary, #7e8b70);
 }
 
-.replay-take-returns,
-.reserve-return-plan {
+.replay-take-returns {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -3086,13 +3095,11 @@ select:focus-visible {
   font-size: 10px;
 }
 
-.replay-take-returns > span:first-child,
-.reserve-return-plan > span:first-child {
+.replay-take-returns > span:first-child {
   margin-right: 3px;
 }
 
-.replay-take-returns .cost-chip,
-.reserve-return-plan .cost-chip {
+.replay-take-returns .cost-chip {
   display: inline-flex;
   height: 22px;
   min-width: 22px;

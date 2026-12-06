@@ -124,18 +124,31 @@ def _takes(actor, selections, holdings, distinct):
 
 _MOVE_ORDER = ("take", "buy", "reserve", "reserve_deck", "pass")
 
-def _move_plans(game, actor, player, holdings, order, distinct, buy_cards):
+
+def reserve_needs_return(game):
+    """Reserving while full and collecting gold opens a decision after the draw."""
+    return (game["phase"] == "action" and game["bank"]["gold"] > 0
+            and sum(game["players"][game["current_player"]]["tokens"].values()) == 10)
+
+
+def _move_plans(game, actor, player, holdings, order, distinct, buy_cards, resource_variants):
     available = legal_actions(game)
     for kind in order:
         if kind == "take":
-            yield from _takes(actor, available["take"], holdings, distinct)
+            takes = _takes(actor, available["take"], holdings, distinct)
+            if resource_variants:
+                yield from takes
+            else:
+                take = next(takes, None)
+                if take is not None:
+                    yield take
         elif kind == "buy":
             for cid in available["buy"]:
                 if buy_cards is not None and cid not in buy_cards:
                     continue
                 buy = {"action": "buy", "player_id": actor, "card_id": cid}
                 yield buy
-                if holdings[-1]:
+                if resource_variants and holdings[-1]:
                     costs = price(player, cid)
                     standard = _counts(default_payment(player, cid))
                     for paid in _payments(tuple(costs[c] for c in COLORS), holdings):
@@ -143,21 +156,13 @@ def _move_plans(game, actor, player, holdings, order, distinct, buy_cards):
                             yield dict(buy, payment=dict(zip(TOKEN_COLORS, paid)))
         elif kind in ("reserve", "reserve_deck"):
             field = "card_id" if kind == "reserve" else "level"
-            targets = available[kind]
-            if targets and sum(holdings) == 10 and game["bank"]["gold"]:
-                returns = tuple(_tokens(paid) for paid in _returns(holdings[:-1] + (holdings[-1] + 1,)))
-                for target in targets:
-                    reserve = {"action": "reserve", "player_id": actor, field: target}
-                    for paid in returns:
-                        yield dict(reserve, return_tokens=paid)
-            else:
-                for target in targets:
-                    yield {"action": "reserve", "player_id": actor, field: target}
+            for target in available[kind]:
+                yield {"action": "reserve", "player_id": actor, field: target}
         elif kind == "pass" and available["pass"]:
             yield {"action": "pass", "player_id": actor}
 
-def iter_legal_moves(game, *, distinct=True, order=_MOVE_ORDER, buy_cards=None):
-    """Generate complete turns in the requested order, computing each group on demand."""
+def iter_legal_moves(game, *, distinct=True, order=_MOVE_ORDER, buy_cards=None, resource_variants=True):
+    """Generate legal plans, optionally keeping one take, one return and the default payment."""
     actor, phase = game["current_player"], game["phase"]
     if phase == "finished":
         return
@@ -171,14 +176,21 @@ def iter_legal_moves(game, *, distinct=True, order=_MOVE_ORDER, buy_cards=None):
 
     holdings = _counts(player["tokens"])
     if phase == "return_tokens":
-        moves = ({"action": phase, "player_id": actor, "tokens": _tokens(paid)} for paid in _returns(holdings))
+        payments = _returns(holdings)
+        if not resource_variants:
+            payments = payments[:1]
+        moves = ({"action": phase, "player_id": actor, "tokens": _tokens(paid)} for paid in payments)
     else:
-        moves = _move_plans(game, actor, player, holdings, order, distinct, buy_cards)
+        moves = _move_plans(game, actor, player, holdings, order, distinct, buy_cards, resource_variants)
     if not nobles or max(owned) < 2:
         yield from moves
         return
+    deferred = reserve_needs_return(game)
     by_bonus = {}
     for move in moves:
+        if deferred and move["action"] == "reserve":
+            yield move
+            continue
         bonus = CARDS[move["card_id"]]["bonus"] if move["action"] == "buy" else None
         if bonus not in by_bonus:
             discounts = tuple(n + int(c == bonus) for c, n in zip(COLORS, owned)) if bonus else owned
@@ -192,12 +204,12 @@ def iter_legal_moves(game, *, distinct=True, order=_MOVE_ORDER, buy_cards=None):
 
 
 def legal_moves(game, *, distinct=True):
-    """Include payment variants, all mandatory returns and each noble choice."""
+    """Include payment variants, legal returns and each available noble choice."""
     return tuple(iter_legal_moves(game, distinct=distinct))
 
 
 def turn_steps(game, move, *, simulate=False):
-    """Apply one complete turn through the same rules used by human actions."""
+    """Apply a plan through the next turn or a reservation's return decision."""
     first = {key: value for key, value in move.items() if key != "followups"}
     for command in (first,) + tuple(move.get("followups", ())):
         if game["current_player"] != move["player_id"]:
@@ -205,6 +217,8 @@ def turn_steps(game, move, *, simulate=False):
         after = apply_action(game, command, simulate=simulate, record_log=not simulate)
         yield game, after, command
         game = after
+    if first["action"] == "reserve" and game["phase"] == "return_tokens" and not move.get("followups"):
+        return
     if game["phase"] != "finished" and game["current_player"] == move["player_id"]:
         raise RuleError("搜索计划缺少本回合的必要选择。")
 
@@ -230,6 +244,8 @@ def describe(move):
         detail = ("拿取" if kind == "take" else "归还") + coins(move["tokens"])
     else:
         detail = "选择贵族来访" if kind == "choose_noble" else "跳过回合"
-    if move.get("return_tokens"):
-        detail += "，归还" + coins(move["return_tokens"])
+    returned = move.get("return_tokens") or next((step["tokens"] for step in move.get("followups", ())
+                                                   if step["action"] == "return_tokens"), None)
+    if returned:
+        detail += "，归还" + coins(returned)
     return detail

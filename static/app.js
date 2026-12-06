@@ -201,18 +201,18 @@ function mateDepthLabel(depth = 1) {
   return ["", "一步", "两手", "三手", "四手"][depth] || `${depth} 手`;
 }
 
-function formatAIVisits({ visits, forced_win, forced_loss, mate_depth }) {
+function formatAIVisits({ visits }) {
   if (!Number.isInteger(visits) || visits < 0) return "";
-  if (forced_win) return `访问 ${visits} 次（${mateDepthLabel(mate_depth)}必胜）`;
-  if (forced_loss) return `访问 ${visits} 次（对手${mateDepthLabel(mate_depth)}必胜）`;
   return visits ? `访问 ${visits} 次` : "访问 0 次（单步估值）";
 }
 
+function formatReplayScore(item) {
+  const score = formatAIScore(item.score);
+  return !item.forced_win && score === "+100.0" ? "≥99.9" : score;
+}
+
 function formatActionScore(item) {
-  return [formatAIScore(item.score), formatAIVisits(item),
-    Number.isFinite(item.mcts_score) ? `MCTS 评分 ${formatAIScore(item.mcts_score)}` : ""]
-    .filter(Boolean)
-    .join(" · ");
+  return [formatReplayScore(item), formatAIVisits(item)].filter(Boolean).join(" · ");
 }
 
 function returnedTokensText(action) {
@@ -248,7 +248,7 @@ function ratingMarkup(id, deck = false) {
     (deck
       ? "按未知牌抽样计算，不使用真实牌堆顺序。"
       : "当前可执行操作的搜索评分。");
-  const displayScore = formatAIScore(item.score);
+  const displayScore = formatReplayScore(ratedAction);
   const visits = Number.isInteger(ratedAction.visits)
     ? `<small class="ai-card-visits">${ratedAction.visits}次</small>`
     : "";
@@ -624,7 +624,7 @@ function renderReplayTakeValue() {
       ]
         .filter(Boolean)
         .join(" · ");
-      message = `<div class="replay-take-score-line"><span>组合评分</span><strong id="replay-take-score">${formatAIScore(option.score)}</strong></div><p>${details}</p>${returns ? `<div class="replay-take-returns"><span>建议归还</span>${costChips(returns)}</div>` : "<p>无需归还宝石</p>"}`;
+      message = `<div class="replay-take-score-line"><span>组合评分</span><strong id="replay-take-score">${formatReplayScore(option)}</strong></div><p>${details}</p>${returns ? `<div class="replay-take-returns"><span>建议归还</span>${costChips(returns)}</div>` : "<p>无需归还宝石</p>"}`;
     } else message = "此组合暂无评分，请重新评估。";
   }
   if (result.innerHTML !== message) result.innerHTML = message;
@@ -780,7 +780,7 @@ function setReplayActualEvaluation(item) {
   const score = $("#replay-actual-score");
   const visits = $("#replay-actual-visits");
   score.hidden = !Number.isFinite(item?.score);
-  score.textContent = score.hidden ? "" : formatAIScore(item.score);
+  score.textContent = score.hidden ? "" : formatReplayScore(item);
   visits.textContent = score.hidden ? "" : formatAIVisits(item);
   visits.hidden = !visits.textContent;
 }
@@ -890,19 +890,22 @@ function renderMateAnalysis(mate) {
   const evidence = $("#replay-mate-evidence");
   const line = $("#replay-mate-line");
   const proofs = [mate?.attack, mate?.opponent].filter((item) => item && item.status !== "skipped");
-  summary.hidden = !proofs.length;
-  summary.textContent = proofs.map((item) => {
+  const proved = proofs.find((item) => item.status === "mate" && item.line?.length);
+  const statuses = proofs.filter((item) => item !== proved);
+  summary.hidden = !statuses.length;
+  summary.textContent = statuses.map((item) => {
     const name = state.players[item.attacker].name;
     if (item.status === "mate") return `${name}${mateDepthLabel(item.depth)}必胜`;
     if (item.status === "no_mate") return `${name}在 ${item.checked_depth} 手内无必胜策略`;
     const reason = { time: "达到限时", nodes: "达到节点上限", attacker_private_cards: "攻方盲预留不可见" }[item.reason];
     return `${name}的必胜检查未判定${reason ? `（${reason}）` : ""}`;
   }).join(" · ");
-  const proved = proofs.find((item) => item.status === "mate" && item.line?.length);
   const counter = proofs.find((item) => item.status === "no_mate" && item.refutation)?.refutation;
   const steps = proved?.line ?? (counter ? [counter] : []);
   evidence.hidden = !steps.length;
-  $("#replay-mate-evidence-title").textContent = proved ? "查看必胜示例路线" : "查看能破坏必胜的应手示例";
+  $("#replay-mate-evidence-title").textContent = proved
+    ? `${state.players[proved.attacker].name} · ${mateDepthLabel(proved.depth)}必胜实例路线`
+    : "查看能破坏必胜的应手示例";
   line.replaceChildren(...steps.map((step) => {
     const element = document.createElement("li");
     const player = state.players[step.action.player_id].name;
@@ -970,6 +973,7 @@ function invalidateReplayAnalysis() {
     }).catch(() => {});
   }
   if (replay) {
+    $("#replay-mate-evidence").open = false;
     replay.analysis = null;
     replay.analysisStatus = "idle";
     replay.analysisError = "";

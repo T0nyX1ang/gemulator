@@ -1,24 +1,94 @@
 """State and calculation RPCs served by separate MicroPython workers."""
+import gc
 import json
 
 from pyscript import sync
 
-from gemulator.ai import analyze_position, choose_action
+from gemulator.ai import Decision
+from gemulator.ai.bruteforce.solver import _Position, batch_steps, root_batches
+from gemulator.ai.runtime import analyze_position_steps, choose_action_steps
 from gemulator.api import API_ERRORS, Application, RequestError, error_response
-from gemulator.compat import asdict
+from gemulator.compat import asdict, perf_counter
 
 application = None
+computation = None
+mate_computation = None
+
+
+def continue_computation(result=None):
+    global computation
+    try:
+        work = computation.send(result)
+    except StopIteration as done:
+        computation = None
+        value = done.args[0]
+        return {"result": asdict(value) if isinstance(value, Decision) else value}
+
+    if work is None:
+        gc.collect()
+        return {"paused": True}
+    attacker, depth, plans, jobs, decisive, deadline = work
+    positions, indices, packed = [], {}, []
+    for index, position, move, refills in plans:
+        key = id(position)
+        if key not in indices:
+            indices[key] = len(positions)
+            positions.append((position.board, position.hidden))
+        packed.append((index, indices[key], move, refills))
+    jobs = min(jobs, len(plans))
+    batches = list(root_batches(packed, jobs))
+    remaining_ms = None if deadline is None else max(0, (deadline - perf_counter()) * 1000)
+    return {"mate": {"attacker": attacker, "depth": depth, "jobs": jobs, "decisive": decisive,
+                     "pools": plans[0][1].pools, "positions": positions, "batches": batches,
+                     "remaining_ms": remaining_ms}}
+
+
+def mate_batch(message):
+    global mate_computation
+    pools = {tier: tuple(cards) for tier, cards in message["pools"].items()}
+    positions = {int(index): _Position(board, pools, tuple(hidden))
+                 for index, (board, hidden) in message["positions"].items()}
+    plans = [(index, positions[position], move, refills) for index, position, move, refills in message["plans"]]
+    mate_computation = batch_steps(message["attacker"], message["depth"], plans, message["decisive"])
+    return resume_mate()
+
+
+def resume_mate():
+    global mate_computation
+    try:
+        next(mate_computation)
+    except StopIteration as done:
+        mate_computation = None
+        nodes, results = done.args[0]
+        return {"nodes": nodes, "results": [(index, verdict, line) for index, (verdict, line) in results.items()]}
+    # The WASM port collects only once control returns to JavaScript. Keep
+    # the search suspended so it can resume after that collection.
+    gc.collect()
+    return {"paused": True}
 
 
 def execute(message):
-    global application
+    global application, computation
     operation = message["op"]
     if operation == "compute-turn":
         job = message["job"]
-        return asdict(choose_action(job["view"], job["level"]))
+        computation = choose_action_steps(job["view"], job["level"], jobs=message["jobs"])
+        return continue_computation()
     if operation == "compute-analysis":
         job = message["job"]
-        return analyze_position(job["view"], job["level"], actual_operation=job["actual_operation"])
+        computation = analyze_position_steps(job["view"], job["level"], jobs=message["jobs"],
+                                             actual_operation=job["actual_operation"])
+        return continue_computation()
+    if operation == "resume-compute":
+        reply = message["result"]
+        if reply is None:
+            return continue_computation()
+        results = {index: (verdict, line) for index, verdict, line in reply["results"]}
+        return continue_computation((reply["nodes"], results, reply["jobs"], reply["timed_out"]))
+    if operation == "mate-batch":
+        return mate_batch(message)
+    if operation == "resume-mate":
+        return resume_mate()
     if operation == "initialize":
         application = Application()
         if message.get("session") is not None:

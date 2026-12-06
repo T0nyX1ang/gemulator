@@ -1,36 +1,36 @@
 """Tactical analysis used by both live play and replay."""
 
 from gemulator.ai.bruteforce import FORCED_LOSS, SAFE, _position, purchase_loss_statuses, winning_moves
-from gemulator.ai.bruteforce.solver import MATE, SKIPPED, move_key, solve_mate
+from gemulator.ai.bruteforce.solver import MATE, SKIPPED, mate_steps, move_key, run_search, search_jobs
 from gemulator.rules import describe, legal_moves, reservations
 
-# Depth counts the proving seat's turns. The two seats have separate budgets.
-LIMITS = {"standard": (2, 3000, 0.12), "strong": (3, 7000, 0.22), "extreme": (4, 13000, 0.35)}
+# Depth counts the proving seat's complete turns. Zero disables a budget.
+LIMITS = dict.fromkeys(("standard", "strong", "extreme"), (3, 0, 10))
 _ENDGAME_SCORE = 7
 
 
 def _immediate(seat, move=None):
     line = [] if move is None else [{"action": move, "explanation": describe(move)}]
     return {"status": MATE, "attacker": seat, "depth": 1, "max_depth": 1, "checked_depth": 0,
-            "complete": True, "nodes": 0, "elapsed_ms": 0, "line": line, "refutation": None}
+            "complete": True, "nodes": 0, "elapsed_ms": 0, "jobs": 1, "line": line, "refutation": None}
 
 
-def _probe(view, seat, limits, check_cancelled, min_depth=1):
+def _probe(view, seat, limits, check_cancelled, jobs, min_depth=1):
     depth, nodes, seconds = limits
     if view["players"][seat]["score"] < _ENDGAME_SCORE and not view["final_round"]:
         return {"status": SKIPPED, "attacker": seat, "max_depth": depth, "reason": "score_threshold"}
-    return solve_mate(view, seat, max_depth=depth, min_depth=min_depth, max_nodes=nodes,
-                      time_limit=seconds, classify=True, check_cancelled=check_cancelled)
+    return (yield from mate_steps(view, seat, max_depth=depth, min_depth=min_depth, max_nodes=nodes,
+                                 time_limit=seconds, classify=True, check_cancelled=check_cancelled, jobs=jobs))
 
 
-def analyze_tactics(view, level, *, check_cancelled=None):
-    """Match the proofs to the complete turns used as MCTS root actions."""
+def tactics_steps(view, level, *, check_cancelled=None, jobs=1):
+    """Match tactical proofs to action indices in live play and replay."""
     actor = view["current_player"]
     wins = winning_moves(view, check_cancelled=check_cancelled)
     if wins:
-        attack = _immediate(actor, next(iter(wins.values())))
+        attack = _immediate(actor, wins[min(wins)])
     else:
-        attack = _probe(view, actor, LIMITS[level], check_cancelled, min_depth=2)
+        attack = yield from _probe(view, actor, LIMITS[level], check_cancelled, jobs, min_depth=2)
     wins_found = attack.pop("proven_actions", [])
     opponent, choices, defense, losses = None, None, None, {}
     plans = None
@@ -44,7 +44,7 @@ def analyze_tactics(view, level, *, check_cancelled=None):
         if statuses and len(losses) == len(statuses):
             opponent = _immediate(1 - actor)
         else:
-            opponent = _probe(view, 1 - actor, LIMITS[level], check_cancelled)
+            opponent = yield from _probe(view, 1 - actor, LIMITS[level], check_cancelled, jobs)
         proofs = opponent.pop("proven_actions", [])
         refutation = opponent.get("refutation")
         if refutation is not None:
@@ -78,3 +78,8 @@ def analyze_tactics(view, level, *, check_cancelled=None):
     else:
         choices = tuple(wins)
     return wins, losses, choices, defense, {"attack": attack, "opponent": opponent}
+
+
+def analyze_tactics(view, level, *, check_cancelled=None):
+    steps = tactics_steps(view, level, check_cancelled=check_cancelled, jobs=search_jobs())
+    return run_search(steps, check_cancelled)
