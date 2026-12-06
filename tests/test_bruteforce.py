@@ -5,11 +5,14 @@ from unittest.mock import patch
 from gemulator import engine
 from gemulator.ai import analyze_position, choose_action
 from gemulator.ai.bruteforce import FORCED_LOSS, POSSIBLE_LOSS, SAFE, purchase_loss_statuses, winning_moves
+from gemulator.ai.bruteforce.analysis import LIMITS as MATE_LIMITS
+from gemulator.ai.bruteforce.analysis import analyze_tactics
+from gemulator.ai.bruteforce.solver import MATE, NO_MATE, UNKNOWN, _position, _Search, move_key, solve_mate
 from gemulator.ai.mcts.board import COLUMNS
 from gemulator.ai.runtime import LEVELS
 from gemulator.catalog import CARDS, COLORS
 from gemulator.rules import advance, legal_moves
-from tests.scenarios import give_tokens, grant
+from tests.scenarios import crowded_game, give_tokens, grant
 
 
 class _TakeFirstModel:
@@ -43,6 +46,117 @@ def _show(game, cid, slot=0):
     row, deck = game["market"][tier], game["decks"][tier]
     source = row if cid in row else deck
     source[source.index(cid)], row[slot] = row[slot], cid
+
+
+def _two_turn_game():
+    game = _late_game()
+    game["current_player"] = 1
+    give_tokens(game, 1, {"blue": -1})
+    grant(game, 1, "c23")
+    second = game["players"][1]
+    second["reserved"].append(second["cards"].pop())
+    _avoid_scoring_market(game, second)
+    return game
+
+
+class MateSolverTests(unittest.TestCase):
+    def test_automatic_search_starts_at_seven_prestige(self):
+        game = engine.new_game(seed=42)
+        for cid in ("c70", "c82"):
+            grant(game, 0, cid)
+        skipped = analyze_tactics(engine.snapshot(game), "standard")[-1]["attack"]
+        self.assertEqual((skipped["status"], skipped["reason"]), ("skipped", "score_threshold"))
+
+        grant(game, 0, "c23")
+        searched = analyze_tactics(engine.snapshot(game), "standard")[-1]["attack"]
+        self.assertNotEqual(searched["status"], "skipped")
+        self.assertEqual(searched["max_depth"], 2)
+
+    def test_proves_and_recommends_the_shortest_win_across_both_turns(self):
+        view = engine.snapshot(_two_turn_game())
+        self.assertEqual(solve_mate(view, max_depth=1)["status"], NO_MATE)
+        result = solve_mate(view, max_depth=2, time_limit=0)
+        self.assertEqual((result["status"], result["depth"], result["checked_depth"]), (MATE, 2, 1))
+        self.assertEqual([entry["action"]["player_id"] for entry in result["line"]], [1, 0, 1])
+        self.assertEqual(result["line"][-1]["action"]["card_id"], "c23")
+
+        model = _TakeFirstModel()
+        with patch.dict(LEVELS, standard=12), patch.dict(MATE_LIMITS, standard=(2, 6000, 0)):
+            decision = choose_action(view, "standard", model=model)
+            actual = {"step": 1, "through_step": 1, "action": decision.action, "followups": [], "complete": True}
+            report = analyze_position(view, "standard", model=model, actual_operation=actual)
+        self.assertEqual(decision.stats["mate_depth"], 2)
+        self.assertEqual(report["recommendation"]["action"], decision.action)
+        self.assertEqual(report["recommendation"]["score"], 100.0)
+        self.assertEqual(report["mate"]["attack"]["depth"], 2)
+        self.assertTrue(report["recommendation"]["forced_win"])
+        self.assertEqual(report["actual_operation"]["mate_depth"], 2)
+        self.assertEqual(report["actual_operation"]["score"], 100.0)
+
+    def test_reports_a_defense_and_distinguishes_it_from_proven_losses(self):
+        game = _late_game()
+        _show(game, "c23")
+        result = solve_mate(engine.snapshot(game), attacker=1, max_depth=1, time_limit=0, classify=True)
+        self.assertEqual(result["status"], NO_MATE)
+        self.assertEqual((result["refutation"]["action"]["action"], result["refutation"]["action"]["card_id"]),
+                         ("reserve", "c23"))
+        self.assertTrue(any(item["action"]["action"] == "take" for item in result["proven_actions"]))
+        self.assertNotIn(move_key(result["refutation"]["action"]),
+                         {move_key(item["action"]) for item in result["proven_actions"]})
+
+    def test_blind_replies_do_not_split_the_attackers_information(self):
+        game = _two_turn_game()
+        game["current_player"] = 0
+        view = engine.snapshot(game, 1)
+        position, _ = _position(view, 1)
+        search = _Search(1, 0, 0, None)
+        draw = {"action": "reserve", "player_id": 0, "level": 1}
+        ((child, reveal),) = search.outcomes(position, draw)
+        self.assertIsNone(reveal)
+        self.assertEqual(child.pools, position.pools)
+        self.assertEqual(len(child.hidden), 1)
+
+        refill = {"action": "reserve", "player_id": 1, "card_id": child.board["market"]["1"][0]}
+        branches = list(search.outcomes(child, refill))
+        self.assertEqual({cid for _, cid in branches}, set(child.pools["1"]))
+        for visible, cid in branches:
+            self.assertNotIn(cid, visible.hidden)
+            self.assertNotIn(cid, visible.pools["1"])
+            self.assertIn(cid, visible.board["market"]["1"])
+
+    def test_existing_blind_reservation_and_deck_order_leave_proof_unchanged(self):
+        game = _two_turn_game()
+        results = []
+        for offset in (0, -1):
+            variant = deepcopy(game)
+            variant["players"][0]["reserved"] = [variant["decks"]["1"].pop(offset)]
+            variant["decks"]["1"].reverse()
+            view = engine.snapshot(variant)
+            result = solve_mate(view, max_depth=2, max_nodes=8000, time_limit=0)
+            self.assertEqual(result["status"], MATE)
+            results.append({key: value for key, value in result.items() if key != "elapsed_ms"})
+        self.assertEqual(*results)
+
+    def test_budget_and_unavailable_attacker_information_are_unknown(self):
+        game = _two_turn_game()
+        limited = solve_mate(engine.snapshot(game), max_depth=2, max_nodes=1, time_limit=0)
+        self.assertEqual((limited["status"], limited["checked_depth"], limited["reason"]), (UNKNOWN, 1, "nodes"))
+        hidden = solve_mate(engine.snapshot(game, 0), attacker=1)
+        self.assertEqual((hidden["status"], hidden["reason"]), (UNKNOWN, "attacker_private_cards"))
+        with patch("gemulator.ai.bruteforce.solver.perf_counter", side_effect=(0, 1, 1)):
+            timed = solve_mate(engine.snapshot(game), max_depth=2, time_limit=0.1)
+        self.assertEqual((timed["status"], timed["reason"]), (UNKNOWN, "time"))
+
+    def test_pending_noble_choice_completes_only_one_turn(self):
+        game = crowded_game(1)
+        for cid in ("c81", "c85", "c89"):
+            grant(game, 1, cid)
+        game["phase"] = "choose_noble"
+        result = solve_mate(engine.snapshot(game), max_depth=1)
+        self.assertEqual((result["status"], result["depth"]), (MATE, 1))
+        action = result["line"][0]["action"]
+        self.assertEqual(action["action"], "choose_noble")
+        self.assertEqual(advance(game, action)["winners"], [1])
 
 
 class PurchaseDefenseTests(unittest.TestCase):

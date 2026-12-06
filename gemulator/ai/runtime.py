@@ -1,6 +1,6 @@
 """Shared playing and replay evaluation for the native and browser games."""
 
-from gemulator.ai.bruteforce import FORCED_LOSS, SAFE, purchase_loss_statuses, winning_moves
+from gemulator.ai.bruteforce.analysis import analyze_tactics
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.board import encode_board, prepare_draw
 from gemulator.ai.mcts.search import WORLD_SEEDS, Decision, MCTSSearch, SearchSettings, check_cancelled, terminal_winners
@@ -12,7 +12,9 @@ LEVELS = {"standard": 400, "strong": 800, "extreme": 1600}
 ANALYSIS_LEVEL = "extreme"
 _DEFENSE_REASONS = {"blocked": "挡住对手下一手的致胜购牌",
                     "uncertain": "避开确定会输给对手下一手购牌的走法",
-                    "unavoidable": "对手下一手必有致胜购牌"}
+                    "unavoidable": "对手下一手必有致胜购牌",
+                    "mate_blocked": "避开已经证实的败着",
+                    "mate_unavoidable": "对手有必胜策略"}
 
 
 @lru_cache(maxsize=2)
@@ -37,10 +39,11 @@ def _search(model, level):
     return MCTSSearch(model, settings=SearchSettings(simulations=LEVELS[level], forced_playouts=False, max_turns=0))
 
 
-def explain_action(move, defense=None, *, forced_win=False):
+def explain_action(move, defense=None, *, forced_win=False, mate_depth=None):
     detail = describe(move)
     if forced_win:
-        return f"{detail} · 一步必胜"
+        depth = "一步" if not mate_depth or mate_depth == 1 else f"{mate_depth} 手"
+        return f"{detail} · {depth}必胜"
     reason = _DEFENSE_REASONS.get(defense) if isinstance(defense, str) else None
     return f"{detail} · {reason}" if reason else detail
 
@@ -49,53 +52,45 @@ def _playing_search(view, level, model, cancelled, *, known=None):
     started = perf_counter()
     check_cancelled(cancelled)
     check = None if cancelled is None else lambda: check_cancelled(cancelled)
-    wins = winning_moves(view, check_cancelled=check)
+    wins, losses, choices, defense, tactics = analyze_tactics(view, level, check_cancelled=check)
+    win_depth = tactics["attack"]["depth"] if wins else None
     if len(wins) == 1 and known is None:
         plan = next(iter(wins.values()))
         stats = {"method": "bruteforce", "forced_win": True, "value": 1.0, "simulations": 0, "samples": 0,
-                 "nodes": 0, "elapsed_ms": round((perf_counter() - started) * 1000)}
-        return None, Decision(plan, explain_action(plan, forced_win=True), stats), None
-
-    statuses = () if wins else purchase_loss_statuses(view, check_cancelled=check)
-    losses = tuple(i for i, status in enumerate(statuses) if status == FORCED_LOSS)
-    choices = tuple(wins) if wins else None
-    defense = None
-    if losses:
-        safe = tuple(i for i, status in enumerate(statuses) if status == SAFE)
-        alternatives = tuple(i for i, status in enumerate(statuses) if status != FORCED_LOSS)
-        choices = safe or alternatives or None
-        defense = "blocked" if safe else "uncertain" if alternatives else "unavoidable"
+                 "mate_depth": win_depth, "nodes": tactics["attack"]["nodes"],
+                 "elapsed_ms": round((perf_counter() - started) * 1000)}
+        return None, Decision(plan, explain_action(plan, forced_win=True, mate_depth=win_depth), stats), None, tactics
     tree = _search(load_model() if model is None else model, level)
     decision = tree.search(view, cancelled=cancelled, greedy=True, root_choices=choices).decision
     root_actions = tree.roots[0][1].actions
     win_ids = {root_actions[i]: plan for i, plan in wins.items()}
-    loss_ids = {root_actions[i] for i in losses}
+    loss_ids = {root_actions[i]: depth for i, depth in losses.items()}
     ratings = None
     if known is not None or wins:
         ratings = _ratings(tree, known, cancelled, loss_ids, only=win_ids if known is None else None)
     if wins:
         best = max(win_ids, key=lambda i: (ratings[i]["score"], ratings[i]["visits"], -i))
         decision.action = win_ids[best]
-        decision.explanation = explain_action(decision.action, forced_win=True)
-        decision.stats.update(value=1.0, forced_win=True)
+        decision.explanation = explain_action(decision.action, forced_win=True, mate_depth=win_depth)
+        decision.stats.update(value=1.0, forced_win=True, mate_depth=win_depth)
         if len(wins) > 1:
             decision.stats["mcts_score"] = round(100 * ratings[best]["score"], 2)
         for index in win_ids:
             item = ratings[index]
             if len(wins) > 1:
                 item["mcts_score"] = item["score"]
-            item.update(score=1.0, forced_win=True)
+            item.update(score=1.0, forced_win=True, mate_depth=win_depth)
     if defense:
         decision.stats["defense"] = defense
         decision.explanation = explain_action(decision.action, defense)
-        if defense == "unavoidable":
+        if defense in ("unavoidable", "mate_unavoidable"):
             decision.stats["value"] = -1.0
     decision.stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
-    return tree, decision, ratings
+    return tree, decision, ratings, tactics
 
 
 def choose_action(view, level="strong", *, model=None, cancelled=None):
-    _, decision, _ = _playing_search(view, level, model, cancelled)
+    _, decision, _, _ = _playing_search(view, level, model, cancelled)
     decision.stats["value"] = round(100 * decision.stats["value"], 2)
     return decision
 
@@ -123,7 +118,7 @@ def _ratings(tree, known, cancelled, losses, *, only=None):
     pending, totals = {}, {}
     for index, item in items.items():
         if index in losses:
-            item.update(score=-1.0, forced_loss=True)
+            item.update(score=-1.0, forced_loss=True, mate_depth=losses[index])
             continue
         if item["visits"]:
             item["score"] /= item["visits"]
@@ -158,6 +153,8 @@ def _rating_fields(item):
     for flag in ("forced_win", "forced_loss"):
         if item.get(flag):
             fields[flag] = True
+    if "mate_depth" in item:
+        fields["mate_depth"] = item["mate_depth"]
     if "mcts_score" in item:
         fields["mcts_score"] = round(100 * item["mcts_score"], 2)
     return fields
@@ -201,6 +198,7 @@ def _actual(actual, known, board, ratings, view):
             decision = dict(decision, score=None, private=True)
             decision.pop("mcts_score", None)
             decision.pop("forced_win", None)
+            decision.pop("mate_depth", None)
     result = {"step": actual["step"], "through_step": actual["through_step"], "action": action,
               "followups": followups, "score": None, "decision": decision, "status": "pending",
               "expected": action["action"] == "reserve" and "level" in action}
@@ -231,7 +229,7 @@ def analyze_position(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=None, 
     belief = view if actor == viewer else public_view(view)
     known = {card["id"] for row in belief["market"].values() for card in row}
     known.update(cid for _, cid in reservations(belief["players"][actor]) if cid is not None)
-    tree, decision, ratings = _playing_search(belief, level, model, cancelled, known=known)
+    tree, decision, ratings, result["mate"] = _playing_search(belief, level, model, cancelled, known=known)
     stats = result["stats"] = decision.stats
     board = tree.roots[0][1].board
     ranked = sorted(ratings.items(), key=lambda pair: (0, -pair[1].get("mcts_score", 0), -pair[1]["visits"], pair[0])
@@ -249,8 +247,8 @@ def analyze_position(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=None, 
         else:
             index, = action_indices(board, (selected,), noble_slots(board))
             best = _entry(selected, ratings[index])
-        result["recommendation"] = dict(best, explanation=explain_action(selected, stats.get("defense"),
-                                                                         forced_win=best.get("forced_win", False)))
+        result["recommendation"] = dict(best, explanation=explain_action(
+            selected, stats.get("defense"), forced_win=best.get("forced_win", False), mate_depth=best.get("mate_depth")))
     else:
         result["status"] = "limited"
     stats["value"] = result["recommendation"]["score"] if result["recommendation"] else None

@@ -198,10 +198,14 @@ function formatAIScore(value) {
   return `${value > 0 ? "+" : ""}${value.toFixed(1)}`;
 }
 
-function formatAIVisits({ visits, forced_win, forced_loss }) {
+function mateDepthLabel(depth = 1) {
+  return ["", "一步", "两手", "三手", "四手"][depth] || `${depth} 手`;
+}
+
+function formatAIVisits({ visits, forced_win, forced_loss, mate_depth }) {
   if (!Number.isInteger(visits) || visits < 0) return "";
-  if (forced_win) return `访问 ${visits} 次（一步必胜）`;
-  if (forced_loss) return `访问 ${visits} 次（一步必败）`;
+  if (forced_win) return `访问 ${visits} 次（${mateDepthLabel(mate_depth)}必胜）`;
+  if (forced_loss) return `访问 ${visits} 次（对手${mateDepthLabel(mate_depth)}必胜）`;
   return visits ? `访问 ${visits} 次` : "访问 0 次（单步估值）";
 }
 
@@ -891,6 +895,35 @@ function renderActualOperation() {
   $("#replay-actual-note").textContent = notes.join("；");
 }
 
+function renderMateAnalysis(mate) {
+  const summary = $("#replay-mate-summary");
+  const evidence = $("#replay-mate-evidence");
+  const line = $("#replay-mate-line");
+  const proofs = [mate?.attack, mate?.opponent].filter((item) => item && item.status !== "skipped");
+  summary.hidden = !proofs.length;
+  summary.textContent = proofs.map((item) => {
+    const name = state.players[item.attacker].name;
+    if (item.status === "mate") return `${name}${mateDepthLabel(item.depth)}必胜`;
+    if (item.status === "no_mate") return `${name}在 ${item.checked_depth} 手内无必胜策略`;
+    const reason = { time: "达到限时", nodes: "达到节点上限", attacker_private_cards: "攻方盲预留不可见" }[item.reason];
+    return `${name}的必胜检查未判定${reason ? `（${reason}）` : ""}`;
+  }).join(" · ");
+  const proved = proofs.find((item) => item.status === "mate" && item.line?.length);
+  const counter = proofs.find((item) => item.status === "no_mate" && item.refutation)?.refutation;
+  const steps = proved?.line ?? (counter ? [counter] : []);
+  evidence.hidden = !steps.length;
+  $("#replay-mate-evidence-title").textContent = proved ? "查看必胜示例路线" : "查看能破坏必胜的应手示例";
+  line.replaceChildren(...steps.map((step) => {
+    const element = document.createElement("li");
+    const player = state.players[step.action.player_id].name;
+    const draw = step.action.level ? "示例盲抽" : "示例补牌";
+    const noble = step.action.noble_id ?? step.action.followups?.[0]?.noble_id;
+    element.textContent = [`${player} ${step.explanation}`, step.action.card_id,
+      noble ? `贵族 ${noble}` : "", step.reveal ? `${draw} ${step.reveal}` : ""].filter(Boolean).join(" · ");
+    return element;
+  }));
+}
+
 function renderReplayAnalysis() {
   if (!replay) return;
   renderReplayTakeValue();
@@ -931,6 +964,7 @@ function renderReplayAnalysis() {
   $("#replay-score-best").textContent = analysis.recommendation
     ? `AI 建议：${analysis.recommendation.explanation} · 评分 ${formatActionScore(analysis.recommendation)}`
     : "当前没有可按公开信息比较的具体行动。";
+  renderMateAnalysis(analysis.mate);
 }
 
 function invalidateReplayAnalysis() {
