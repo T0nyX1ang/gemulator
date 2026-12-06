@@ -126,7 +126,7 @@ _NOBLE_ROWS = (
     (10, 3, 3, 0, 0, 3),
 )
 NOBLES = OrderedDict(
-    (f"n{number:02d}", {"id": f"n{number:02d}", "name": f"?? {number:02d}",
+    (f"n{number:02d}", {"id": f"n{number:02d}", "name": f"贵族 {number:02d}",
                        "points": 3, "requirements": dict(zip(COLORS, requirements))})
     for number, *requirements in _NOBLE_ROWS
 )

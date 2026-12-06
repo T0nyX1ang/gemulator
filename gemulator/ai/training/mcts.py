@@ -120,7 +120,7 @@ def play_match(seed, models, search_settings, *, candidate_seat=0, selfplay=Fals
             full_moves += 1
             samples.append((seat, result.board, result.action_specs, result.policy_target, result.q))
         game = advance(game, result.decision.action)
-        turns += 1
+        turns = sum(player["turns"] for player in game["players"])
         winners = terminal_winners(game, search_settings.max_turns)
     examples = []
     for seat, board, actions, target, q in samples:

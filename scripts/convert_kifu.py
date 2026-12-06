@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import re
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -173,7 +174,7 @@ def main(argv=None):
         data = args.record.read_bytes()
         text = render_kifu(json.loads(data.decode("utf-8-sig")), date=_date(args.record),
                            source_sha256=hashlib.sha256(data).hexdigest())
-        output.write_text(text, encoding="utf-8", newline="\n")
+        output.write_text(text, encoding="utf-8", newline=os.linesep)
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
         parser.exit(1, f"转换失败，{error}\n")
     print(output)

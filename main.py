@@ -1,24 +1,24 @@
 """HTTP and desktop entrypoint for gemulator."""
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
 import argparse
 import errno
 import json
 import logging
 import mimetypes
 import os
-from pathlib import Path
 import socket
 import sys
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from multiprocessing import freeze_support
+from pathlib import Path
 from threading import Timer
 from urllib.parse import parse_qs, unquote, urlsplit
-import webbrowser
 
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL
 from gemulator.ai.runtime import load_model
-from gemulator.api import API_ERRORS, Application, RequestError, error_response, _reject_constant
-from gemulator.compat import read_bytes, is_relative_to
+from gemulator.api import API_ERRORS, Application, RequestError, _reject_constant, error_response
+from gemulator.compat import is_relative_to, read_bytes
 from gemulator.storage import GameStore
 
 ROOT = Path(__file__).resolve().parent
@@ -205,4 +205,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    freeze_support()
     main()

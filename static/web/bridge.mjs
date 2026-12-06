@@ -1,4 +1,5 @@
 import { MPWorker } from "./vendor/pyscript/core.js";
+import { createMatePool, mateWorkerLimit } from "./mate-workers.mjs";
 
 await customElements.whenDefined("mpy-script");
 const runtimeURL = new URL("./micropython-loader.mjs", import.meta.url).href;
@@ -32,19 +33,23 @@ async function rpc(worker, message) {
   return response.body;
 }
 
+const evaluateMate = createMatePool(spawn, rpc);
+
 function cancel(kind, job = active[kind]) {
   if (!job || active[kind] !== job) return;
   active[kind] = null;
   workers[kind] = null;
   job.cancelled = true;
-  job.reject(stopped());
+  const error = stopped();
+  job.controller.abort(error);
+  job.reject(error);
   job.worker?.terminate();
 }
 
 async function compute(kind, message, signal) {
   cancel(kind);
   const slot = workers[kind] || (workers[kind] = spawn());
-  const job = { worker: null, cancelled: false };
+  const job = { worker: null, cancelled: false, controller: new AbortController() };
   const interruption = new Promise((_, reject) => {
     job.reject = reject;
   });
@@ -59,7 +64,14 @@ async function compute(kind, message, signal) {
       throw stopped();
     }
     job.worker = worker;
-    return rpc(worker, message);
+    const { signal } = job.controller;
+    let answer = await rpc(worker, { ...message, jobs: mateWorkerLimit });
+    while (answer.mate || answer.paused) {
+      const result = answer.mate ? await evaluateMate(answer.mate, signal) : null;
+      signal.throwIfAborted();
+      answer = await rpc(worker, { op: "resume-compute", result });
+    }
+    return answer.result;
   })();
   try {
     return await Promise.race([calculation, interruption]);
@@ -127,15 +139,19 @@ async function request(url, options = {}) {
   if (path === "/api/ai-step" && method === "POST") {
     let job;
     try {
-      job = await rpc(table, { op: "prepare-ai", body });
-      const result = await compute(
-        "turn",
-        { op: "compute-turn", job },
-        options.signal,
-      );
-      const state = await rpc(table, { op: "complete-ai", id: job.id, result });
-      await persist();
-      return state;
+      let command = body;
+      while (true) {
+        job = await rpc(table, { op: "prepare-ai", body: command });
+        const result = await compute(
+          "turn",
+          { op: "compute-turn", job },
+          options.signal,
+        );
+        const state = await rpc(table, { op: "complete-ai", id: job.id, result });
+        await persist();
+        if (result.action.action !== "reserve" || state.phase !== "return_tokens") return state;
+        command = { ...command, revision: state.revision, session_id: state.session_id };
+      }
     } catch (error) {
       if (job)
         await rpc(table, { op: "cancel-ai", id: job.id }).catch(() => {});

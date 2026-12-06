@@ -65,9 +65,14 @@ class MCTSTests(unittest.TestCase):
         plans = legal_moves(game)
         for plan in plans:
             self.assertIn(plan["action"], ("take", "reserve", "buy"))
-            if plan["action"] in ("take", "reserve"):
-                self.assertEqual(sum(plan["return_tokens"].values()), 3 if plan["action"] == "take" else 1)
             child = advance(game, plan)
+            if plan["action"] == "take":
+                self.assertEqual(sum(plan["return_tokens"].values()), 3)
+            elif plan["action"] == "reserve":
+                self.assertNotIn("return_tokens", plan)
+                self.assertEqual(child["phase"], "return_tokens")
+                self.assertEqual(child["current_player"], 0)
+                child = advance(child, legal_moves(child)[0])
             self.assertEqual(child["current_player"], 1)
             self.assertLessEqual(sum(child["players"][0]["tokens"].values()), 10)
         self.assertAlmostEqual(sum(first.policy_target), 1)
@@ -78,7 +83,7 @@ class MCTSTests(unittest.TestCase):
         give_tokens(game, 0, dict.fromkeys(COLORS, 2))
         raw = tuple(legal_moves(game, distinct=False))
         moves = tuple(legal_moves(game))
-        self.assertEqual((len(raw), len(moves)), (423, 194))
+        self.assertEqual((len(raw), len(moves)), (348, 119))
         self.assertEqual([move for move in raw if move["action"] != "take"],
                          [move for move in moves if move["action"] != "take"])
         self.assertEqual({encode_board(advance(game, move)) for move in raw},
@@ -128,7 +133,7 @@ class MCTSTests(unittest.TestCase):
         settings = SearchSettings(simulations=6, worlds=1)
         result = MCTSSearch(model, settings=settings, seed=4).search(engine.snapshot(game))
         actions, board = result.action_specs, result.board
-        self.assertEqual(len(actions), 251)
+        self.assertEqual(len(actions), 176)
         priors, value = model.predict_actions(board, actions)
         self.assertEqual(value, source.predict_actions(board, actions)[1])
         self.assertAlmostEqual(sum(priors), 1.0)
@@ -154,7 +159,8 @@ class MCTSTests(unittest.TestCase):
         self.assertLess(model.pi_out.bias.gradient[0][1], 0.0)
         self.assertGreater(model.pi_out.bias.gradient[0][0], 0.0)
         self.assertLess(model.targets.bias.gradient[0][_action_parts(selected)[1]], 0.0)
-        self.assertTrue(any(model.variants[1][-1].weight.gradient[0]))
+        # Each reservation is a singleton target before the draw is known.
+        self.assertIsNone(model.variants[1][-1].weight.gradient)
         AdamW(model).step(0.001, 0.9)
         changed, updated_value = model.predict_actions(board, actions)
         self.assertNotEqual(changed, priors)

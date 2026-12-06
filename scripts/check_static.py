@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from gemulator.catalog import COLORS
 from gemulator.engine import new_game
 from serve_static import StaticServer, StaticHandler
+from tests.test_bruteforce import _two_turn_game
 
 
 class Handler(StaticHandler):
@@ -40,6 +41,8 @@ def check(page, address):
     page.goto(address)
     page.wait_for_function("Gemulator.engine === 'micropython' && typeof state !== 'undefined' && state !== null")
     assert page.locator(".gem-card").count() == 12
+    assert page.locator("#nobles .noble-name").all_text_contents() == page.evaluate(
+        "state.nobles.map(({id}) => '贵族 ' + id.slice(1))")
     names = ["标准思考", "深度思考", "极限思考"]
     for select in ("#ai-level-0", "#ai-level-1", "#replay-ai-level"):
         assert [s.strip() for s in page.locator(f"{select} option").all_text_contents()] == names
@@ -84,6 +87,34 @@ def check(page, address):
     page.wait_for_function("replay?.step === 0 && liveState.history_length === 2")
     page.reload()
     page.wait_for_function("typeof state !== 'undefined' && state?.history_length === 2")
+
+    mate_board = _two_turn_game()
+    mate_board.pop("log")
+    page.evaluate("""async (initial) => {
+        const s = await Gemulator.getState();
+        const record = {schema:3, initial, actions:[], controllers:['human','ai'], ai_levels:['strong','strong']};
+        const prepared = await Gemulator.request('/api/record/import', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
+        acceptState(prepared, {handoff:false});
+    }""", mate_board)
+    page.locator("#replay-button").click()
+    page.wait_for_function("replay?.analysisStatus === 'ready'")
+    analysis = page.evaluate("replay.analysis")
+    proof = analysis["mate"]["attack"]
+    assert (proof["status"], proof["depth"], proof["jobs"]) == ("mate", 2, 5), proof
+    assert [item["action"] for item in analysis["actions"] if item.get("forced_win")] == [proof["line"][0]["action"]]
+    evidence = page.locator("#replay-mate-evidence")
+    assert evidence.is_visible() and evidence.get_attribute("open") is None
+    assert page.locator("#replay-mate-summary").is_hidden()
+    assert evidence.locator("summary").inner_text() == "玩家二 · 两手必胜实例路线"
+    assert "+100.0" in page.locator("#replay-score-best").inner_text()
+    evidence.locator("summary").click()
+    assert evidence.locator("li").first.is_visible()
+    assert page.evaluate("""getComputedStyle(document.querySelector('#replay-mate-line li')).fontSize ===
+                            getComputedStyle(document.querySelector('#replay-score-best')).fontSize""")
+    page.locator("#replay-ai-level").select_option("strong")
+    page.wait_for_function("replay?.analysisStatus === 'ready' && replay.analysis.level === 'strong'")
+    assert evidence.get_attribute("open") is None
+    page.locator("#replay-exit").click()
 
     full = new_game(seed=15)
     for color in COLORS:
@@ -142,6 +173,7 @@ def check(page, address):
     }""", full)
     assert report["hardest"]["simulations"] == 1600 and report["hardest"]["root_candidates"] == 119
     assert report["phase"] == "finished" and report["winners"], report
+    report["mate_workers"] = proof["jobs"]
     return report
 
 
@@ -159,6 +191,7 @@ def main():
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(**browser_options())
                 context = browser.new_context(viewport={"width": 1440, "height": 1050})
+                context.add_init_script("Object.defineProperty(navigator, 'hardwareConcurrency', {value: 7})")
                 external = []
 
                 def route(request):

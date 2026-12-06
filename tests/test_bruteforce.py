@@ -1,3 +1,4 @@
+import os
 import unittest
 from copy import deepcopy
 from unittest.mock import patch
@@ -7,11 +8,18 @@ from gemulator.ai import analyze_position, choose_action
 from gemulator.ai.bruteforce import FORCED_LOSS, POSSIBLE_LOSS, SAFE, purchase_loss_statuses, winning_moves
 from gemulator.ai.bruteforce.analysis import LIMITS as MATE_LIMITS
 from gemulator.ai.bruteforce.analysis import analyze_tactics
-from gemulator.ai.bruteforce.solver import MATE, NO_MATE, UNKNOWN, _position, _Search, move_key, solve_mate
+from gemulator.ai.bruteforce.parallel import default_jobs
+from gemulator.ai.bruteforce.solver import (
+    MATE, NO_MATE, UNKNOWN, _Position, _Search, _position, _refill_answer, _root_tasks,
+    batch_steps, evaluate_batch, mate_steps, move_key, solve_mate,
+)
+from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.board import COLUMNS
+from gemulator.ai.mcts.search import Decision
 from gemulator.ai.runtime import LEVELS
 from gemulator.catalog import CARDS, COLORS
 from gemulator.rules import advance, legal_moves
+from gemulator.storage import GameStore
 from tests.scenarios import crowded_game, give_tokens, grant
 
 
@@ -70,7 +78,7 @@ class MateSolverTests(unittest.TestCase):
         grant(game, 0, "c23")
         searched = analyze_tactics(engine.snapshot(game), "standard")[-1]["attack"]
         self.assertNotEqual(searched["status"], "skipped")
-        self.assertEqual(searched["max_depth"], 2)
+        self.assertEqual(searched["max_depth"], MATE_LIMITS["standard"][0])
 
     def test_proves_and_recommends_the_shortest_win_across_both_turns(self):
         view = engine.snapshot(_two_turn_game())
@@ -89,9 +97,41 @@ class MateSolverTests(unittest.TestCase):
         self.assertEqual(report["recommendation"]["action"], decision.action)
         self.assertEqual(report["recommendation"]["score"], 100.0)
         self.assertEqual(report["mate"]["attack"]["depth"], 2)
+        self.assertEqual(report["recommendation"]["action"], report["mate"]["attack"]["line"][0]["action"])
         self.assertTrue(report["recommendation"]["forced_win"])
         self.assertEqual(report["actual_operation"]["mate_depth"], 2)
         self.assertEqual(report["actual_operation"]["score"], 100.0)
+
+    def test_only_the_first_move_receives_full_credit_in_replay(self):
+        game = crowded_game(0, nobles=False)
+        slots = noble_slots(game)
+        takes = [move for move in legal_moves(game, distinct=False) if move["action"] == "take"]
+        exchanges = {}
+        for index, move in zip(action_indices(game, takes, slots), takes, strict=True):
+            exchanges.setdefault(index, []).append(move)
+        first_index, (first, equivalent, *_) = next((index, moves) for index, moves in exchanges.items() if len(moves) > 1)
+        later = next(moves[0] for index, moves in exchanges.items() if index != first_index)
+        view = engine.snapshot(game)
+        attack = {"status": MATE, "attacker": 0, "depth": 2, "line": [{"action": first}, {"action": later}]}
+
+        def tactics(*args, **kwargs):
+            yield from ()
+            return {}, {}, None, None, {"attack": attack, "opponent": None}
+
+        def report(actual):
+            return analyze_position(view, "standard", model=_TakeFirstModel(), actual_operation={
+                "step": 1, "through_step": 1, "action": actual, "followups": [], "complete": True})
+
+        with patch("gemulator.ai.runtime.tactics_steps", tactics), patch.dict(LEVELS, standard=6):
+            replay = report(later)
+            self.assertEqual([item["action"] for item in replay["actions"] if item.get("forced_win")], [first])
+            self.assertEqual(replay["recommendation"]["action"], first)
+            self.assertFalse(replay["actual_operation"].get("forced_win"))
+            self.assertLess(replay["actual_operation"]["score"], 100.0)
+            self.assertTrue(report(first)["actual_operation"]["forced_win"])
+            alternative = report(equivalent)["actual_operation"]
+        self.assertFalse(alternative.get("forced_win"))
+        self.assertLess(alternative["score"], 100.0)
 
     def test_reports_a_defense_and_distinguishes_it_from_proven_losses(self):
         game = _late_game()
@@ -103,6 +143,57 @@ class MateSolverTests(unittest.TestCase):
         self.assertTrue(any(item["action"]["action"] == "take" for item in result["proven_actions"]))
         self.assertNotIn(move_key(result["refutation"]["action"]),
                          {move_key(item["action"]) for item in result["proven_actions"]})
+
+    def test_last_back_seat_purchase_verifies_all_refills_with_a_legal_witness(self):
+        for protected in (False, True):
+            with self.subTest(protected=protected):
+                game = _late_game()
+                if protected:
+                    game["decks"]["1"].remove("c23")
+                    game["players"][1]["reserved"].append("c23")
+                position, _ = _position(engine.snapshot(game, 1), 1)
+                search = _Search(1, 0, 0, None)
+                move = {"action": "reserve", "player_id": 0, "card_id": game["market"]["1"][0]}
+                verdict, line = search.after(position, move, 1)
+                draws = {card: child.board for child, card in search.outcomes(position, move)}
+                wins = {card for card, board in draws.items()
+                        if any(advance(board, reply)["winners"] == [1] for reply in legal_moves(board))}
+                self.assertEqual(verdict, MATE if len(wins) == len(draws) else NO_MATE)
+                reveal = line[0]["reveal"]
+                if protected:
+                    self.assertEqual(verdict, MATE)
+                    self.assertEqual(advance(draws[reveal], line[1]["action"])["winners"], [1])
+                else:
+                    self.assertIn("c23", wins)
+                    self.assertNotIn(reveal, wins)
+
+    def test_split_purchase_refills_preserve_full_proof_and_refutation(self):
+        game = _late_game()
+        cid = game["market"]["1"][0]
+        give_tokens(game, 0, engine.price(game["players"][0], cid))
+        position, _ = _position(engine.snapshot(game, 1), 1)
+        move = {"action": "buy", "player_id": 0, "card_id": cid}
+        tasks, parts = _root_tasks([(0, position, move)], 4, True)
+        self.assertGreater(len(tasks), 1)
+        self.assertCountEqual([card for _, _, _, draws in tasks for card in draws], position.pools["1"])
+
+        batch = evaluate_batch(1, 1, tasks, None)
+        steps = batch_steps(1, 1, tasks, None, pause_interval=3)
+        pauses = 0
+        with self.assertRaises(StopIteration) as stopped:
+            while next(steps) is None:
+                pauses += 1
+        self.assertGreater(pauses, 0)
+        self.assertEqual(stopped.exception.value, batch)
+        _, results = batch
+        verdict, line = _refill_answer(results, parts[0])
+        original = _Search(1, 0, 0, None).after(position, move, 1)
+        self.assertEqual(verdict, original[0])
+        self.assertEqual(verdict, NO_MATE)
+        self.assertNotEqual(line[0]["reveal"], "c23")
+        _, winning_refill = evaluate_batch(1, 1, [(0, position, move, ("c23",))], None)
+        self.assertEqual(winning_refill[0][0], MATE)
+        self.assertEqual(_refill_answer(winning_refill, parts[0])[0], UNKNOWN)
 
     def test_blind_replies_do_not_split_the_attackers_information(self):
         game = _two_turn_game()
@@ -123,6 +214,64 @@ class MateSolverTests(unittest.TestCase):
             self.assertNotIn(cid, visible.hidden)
             self.assertNotIn(cid, visible.pools["1"])
             self.assertIn(cid, visible.board["market"]["1"])
+
+    def test_each_blind_draw_can_require_a_different_return(self):
+        game = engine.new_game(seed=42)
+        game["current_player"] = 1
+        for cid in ("c78", "c83", "c84"):
+            grant(game, 1, cid)
+        give_tokens(game, 1, {"blue": 4, "red": 4, "gold": 2})
+        game["nobles"] = []
+        game["market"] = {"1": [], "2": [], "3": []}
+        game["decks"] = {"1": [], "2": [], "3": ["c79", "c87"]}
+        position = _Position(game, game["decks"], ())
+        search = _Search(1, 0, 0, None)
+        move = {"action": "reserve", "player_id": 1, "level": 3}
+        for outcome, card in search.outcomes(position, move):
+            preserving = [repay["tokens"] for repay in legal_moves(outcome.board)
+                          if search.after(outcome, repay, 2)[0] == MATE]
+            self.assertEqual(preserving, [{"blue" if card == "c79" else "red": 1}])
+        self.assertEqual(search.after(position, move, 2)[0], MATE)
+        for color in ("blue", "red", "gold"):
+            self.assertEqual(search.after(position, dict(move, return_tokens={color: 1}), 2)[0], NO_MATE)
+
+    def test_parallel_and_serial_classify_the_same_actions(self):
+        game = _late_game()
+        _show(game, "c23")
+        game.update(current_player=1, final_round=True)
+        for cid in ("c86", "c87", "c89"):
+            grant(game, 0, cid)
+        view = engine.snapshot(game)
+        with patch("gemulator.ai.bruteforce.parallel.os.cpu_count", return_value=4):
+            serial, parallel = (solve_mate(view, min_depth=2, max_depth=2, classify=True, jobs=jobs, time_limit=10)
+                                for jobs in (1, 2))
+        self.assertEqual(parallel["jobs"], 2)
+        for field in ("status", "depth", "checked_depth", "proven_actions", "refutation"):
+            self.assertEqual(serial[field], parallel[field])
+
+    def test_parallel_deadline_marks_incomplete_proof_unknown(self):
+        view = engine.snapshot(_two_turn_game())
+        known = solve_mate(view, max_depth=2, jobs=1)
+        action = known["proven_actions"][0]["action"]
+        steps = mate_steps(view, min_depth=3, max_depth=3, classify=True, jobs=2, time_limit=10)
+        _, _, tasks, _, _, deadline = next(steps)
+        index = next(i for i, _, move, _ in tasks if move_key(move) == move_key(action))
+        with self.assertRaises(StopIteration) as stopped:
+            steps.send((1, {index: (MATE, known["line"])}, 2, True))
+        result = stopped.exception.value
+        self.assertIsNotNone(deadline)
+        self.assertEqual((result["status"], result["reason"], result["complete"]), (UNKNOWN, "time", False))
+        self.assertEqual(result["proven_actions"], [{"action": action, "depth": 3}])
+
+    def test_native_mate_jobs_cannot_exceed_three_quarters_of_logical_cores(self):
+        with patch("gemulator.ai.bruteforce.parallel.os.cpu_count", return_value=7):
+            with patch.dict(os.environ, GEMULATOR_MATE_JOBS="100"):
+                self.assertEqual(default_jobs(), 5)
+                self.assertEqual(default_jobs(100), 5)
+            with patch.dict(os.environ, GEMULATOR_MATE_JOBS="2"):
+                self.assertEqual(default_jobs(), 2)
+        with patch("gemulator.ai.bruteforce.parallel.os.cpu_count", return_value=1):
+            self.assertEqual(default_jobs(100), 1)
 
     def test_existing_blind_reservation_and_deck_order_leave_proof_unchanged(self):
         game = _two_turn_game()
@@ -173,11 +322,33 @@ class PurchaseDefenseTests(unittest.TestCase):
         self.assertEqual(decision.stats["defense"], "blocked")
         self.assertEqual(decision.action["card_id"], "c23")
         self.assertEqual(decision.action["action"], "reserve")
-        self.assertEqual(sum(decision.action["return_tokens"].values()), 1)
+        self.assertNotIn("return_tokens", decision.action)
         self.assertEqual(replay["recommendation"]["action"], decision.action)
-        self.assertEqual(replay["actual_operation"]["score"], -100.0)
-        self.assertEqual(replay["actual_operation"]["visits"], 0)
-        self.assertTrue(replay["actual_operation"]["forced_loss"])
+        self.assertGreater(replay["actual_operation"]["visits"], 0)
+        self.assertFalse(replay["actual_operation"].get("forced_loss"))
+        self.assertEqual(replay["actual_operation"]["score"],
+                         next(item["score"] for item in replay["actions"] if item["action"] == take))
+
+    def test_ai_chooses_a_return_after_the_actual_reservation(self):
+        game = engine.new_game(seed=42)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        card = game["decks"]["1"][-1]
+        store = GameStore()
+        store._game = game
+        store._controllers = ["ai", "human"]
+        store._start_history()
+
+        def decide(view, level, **kwargs):
+            if view["phase"] == "action":
+                return Decision({"action": "reserve", "level": 1, "player_id": 0}, "盲预留", {})
+            self.assertEqual(view["players"][0]["reserved"][-1]["id"], card)
+            return Decision({"action": "return_tokens", "tokens": {"blue": 1}, "player_id": 0}, "归还", {})
+
+        with patch("gemulator.storage.choose_action", side_effect=decide) as choose:
+            result = store.ai_step(game["revision"], store._session_id)
+        self.assertEqual(choose.call_count, 2)
+        self.assertEqual(result["current_player"], 1)
+        self.assertIn("归还蓝宝石×1", result["last_ai"][0]["explanation"])
 
     def test_refill_risk_and_blind_reservations_do_not_use_private_identities(self):
         game = _late_game()
@@ -286,7 +457,7 @@ class WinningMoveTests(unittest.TestCase):
         self.assertTrue(all(advance(reply, move)["winners"] == [0] for move in legal_moves(reply) if move["action"] == "buy"))
         self.assertNotIn(buy, winning_moves(engine.snapshot(game)).values())
 
-    def test_multiple_wins_rank_by_root_evaluation_before_visits(self):
+    def test_live_win_ranking_and_the_replay_example_are_independent(self):
         game = engine.new_game(seed=42)
         for cid in ("c80", "c73", "c85"):
             grant(game, 0, cid)
@@ -311,10 +482,13 @@ class WinningMoveTests(unittest.TestCase):
         model = Model()
         with patch.dict(LEVELS, standard=3):
             decision = choose_action(view, "standard", model=model)
-            replay = analyze_position(view, "standard", model=model)
+            actual = {"step": 1, "through_step": 1, "action": decision.action, "followups": [], "complete": True}
+            replay = analyze_position(view, "standard", model=model, actual_operation=actual)
         scored = [item for item in replay["actions"] if item.get("forced_win")]
-        self.assertEqual([item["action"]["card_id"] for item in scored], ["c07", "c23"])
-        self.assertEqual([item["visits"] for item in scored], [1, 1])
-        self.assertEqual(decision.action, replay["recommendation"]["action"])
+        self.assertEqual([item["action"] for item in scored], [replay["mate"]["attack"]["line"][0]["action"]])
+        self.assertEqual(scored[0]["score"], 100.0)
+        self.assertEqual(replay["recommendation"]["action"], scored[0]["action"])
         self.assertEqual(decision.action["card_id"], "c07")
-        self.assertGreater(scored[0]["mcts_score"], scored[1]["mcts_score"])
+        self.assertEqual(decision.stats["mcts_score"], 80.0)
+        self.assertFalse(replay["actual_operation"].get("forced_win"))
+        self.assertLess(replay["actual_operation"]["score"], 100.0)

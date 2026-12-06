@@ -151,6 +151,11 @@ class GameStore:
                 "complete": after["phase"] == "finished" or after["current_player"] != before["current_player"]}
 
     def _recent_decision(self, step):
+        if step > 1 and step - 1 in self._ai_decisions:
+            entry, previous = self._entries[step], self._entries[step - 1]
+            if (entry["action"]["action"] == "return_tokens" and previous["action"]["action"] == "reserve"
+                    and entry["turn"] == previous["turn"]):
+                step -= 1
         actual = self._actual_operation(step - 1)
         action = actual["action"]
         if actual["followups"]:
@@ -341,7 +346,10 @@ class GameStore:
 
         try:
             decision = choose_action(job["view"], job["level"], model=self._model, cancelled=cancelled)
-            return self.complete_ai_step(job, decision)
+            state = self.complete_ai_step(job, decision)
+            if decision.action["action"] == "reserve" and state["phase"] == "return_tokens":
+                return self.ai_step(state["revision"], state["session_id"], automatic)
+            return state
         except SearchStopped:
             raise StaleStateError("AI 思考已取消，当前对局已更新。") from None
         finally:
