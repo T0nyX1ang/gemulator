@@ -28,7 +28,7 @@ def continue_computation(result=None):
     if work is None:
         gc.collect()
         return {"paused": True}
-    attacker, depth, plans, jobs, decisive, deadline = work
+    attacker, depth, plans, jobs, decisive, deadline, _ = work
     positions, indices, packed = [], {}, []
     for index, position, move, refills in plans:
         key = id(position)

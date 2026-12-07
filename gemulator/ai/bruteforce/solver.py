@@ -54,10 +54,31 @@ _MAX_MEMO_STATES = 32768 if IS_MICROPYTHON else 65536
 _MAX_MOVE_HINTS = 1024
 _BROWSER_SLICE_NODES = 4096 if IS_MICROPYTHON else 0
 
+if IS_MICROPYTHON:
+
+    def _token_counts(tokens):
+        return tuple(tokens[color] for color in TOKEN_COLORS)
+
+else:
+    from operator import itemgetter
+
+    _token_counts = itemgetter(*TOKEN_COLORS)
+
 
 @lru_cache(maxsize=1024)
 def _pack_cards(cards):
     return bytes(sorted(_CARD_ID[cid] for cid in cards))
+
+
+@lru_cache(maxsize=32)
+def _pack_nobles(nobles):
+    return bytes(sorted(_NOBLE_ID[nid] for nid in nobles))
+
+
+@lru_cache(maxsize=1024)
+def _pack_rank(cards, noble_count):
+    owned, points = _card_totals(cards)
+    return bytes(owned + (points + NOBLE_POINTS * noble_count, len(cards)))
 
 
 @lru_cache(maxsize=2048)
@@ -141,9 +162,22 @@ class _Position:
         )
         self.final_replies = None
         self._market_mask = None
+        self._back_needs_purchase = None
+        self._two_turn_choices = None
         # In a blank proof, unknown public slots count against the stock,
         # but their representative cards are absent from the engine board.
         self.blanks = blanks
+
+    def back_needs_purchase(self):
+        if self._back_needs_purchase is None:
+            self._back_needs_purchase = _second_seat_requires_buy(self.board)
+        return self._back_needs_purchase
+
+    def two_turn_buys(self, seat, required):
+        cached = self._two_turn_choices
+        if cached is None or cached[0] != seat or cached[1] != required:
+            cached = self._two_turn_choices = (seat, required, _two_turn_buys(self, seat, required))
+        return cached[2]
 
     def known_stock(self, player):
         if self._market_mask is None:
@@ -221,17 +255,16 @@ class _Position:
     def key(self, remaining):
         board = self.board
         data = bytearray((remaining, board["current_player"], _PHASES.index(board["phase"]), board["final_round"]))
-        data.extend(bytes(board["bank"][c] for c in TOKEN_COLORS))
-        data.extend(bytes(sorted(_NOBLE_ID[nid] for nid in board["nobles"])))
+        data.extend(bytes(_token_counts(board["bank"])))
+        data.extend(_pack_nobles(tuple(board["nobles"])))
         data.append(255)
         for tier in TIERS:
             data.append(len(board["decks"][tier]))
             data.extend(_pack_cards(tuple(board["market"][tier])))
             data.append(255)
         for player in board["players"]:
-            owned, points = _card_totals(tuple(player["cards"]))
-            data.extend(bytes(player["tokens"][c] for c in TOKEN_COLORS))
-            data.extend(bytes(owned + (points + NOBLE_POINTS * len(player["nobles"]), len(player["cards"]))))
+            data.extend(bytes(_token_counts(player["tokens"])))
+            data.extend(_pack_rank(tuple(player["cards"]), len(player["nobles"])))
             reserved = player["reserved"]
             visible = tuple(cid for cid in reserved if cid not in self.hidden) if self.hidden else tuple(reserved)
             data.extend(_pack_cards(visible))
@@ -293,7 +326,7 @@ def _could_score_in_one_turn(position, seat, required):
     if current and board["phase"] != "action":
         return False
 
-    held = tuple(player["tokens"][color] for color in TOKEN_COLORS)
+    held = _token_counts(player["tokens"])
     buys = _final_purchase_mask(owned, held, required - points, nobles)
     if not buys:
         return False
@@ -344,7 +377,7 @@ def _second_seat_finish_mask(board):
     if points + NOBLE_POINTS * bool(_eligible_noble_ids(owned, nobles)) >= required + (tied and cards >= opposing_cards):
         return None  # Quiet turns can also win and may need a return or a noble choice.
 
-    held = tuple(player["tokens"][color] for color in TOKEN_COLORS)
+    held = _token_counts(player["tokens"])
     needed = required + (tied and cards + 1 >= opposing_cards) - points
     return _final_purchase_mask(owned, held, needed, nobles)
 
@@ -367,14 +400,70 @@ def _finishing_buy(board, buys, excluded=None):
     return None
 
 
-def _purchase_step(board, card):
+def _purchase_step(board, card, nobles=None):
     # The finishing mask has already checked the card and its payment.
     move = {"action": "buy", "player_id": 1, "card_id": card}
     owned, _ = _card_totals(tuple(board["players"][1]["cards"]))
-    eligible = _eligible_noble_ids(_with_bonus(owned, _CARD_BONUSES[card]), tuple(board["nobles"]))
+    eligible = _eligible_noble_ids(
+        _with_bonus(owned, _CARD_BONUSES[card]), tuple(board["nobles"]) if nobles is None else nobles
+    )
     if len(eligible) > 1:
         move["followups"] = [{"action": "choose_noble", "player_id": 1, "noble_id": eligible[0]}]
     return _step(move)
+
+
+def _back_seat_purchase_reply(position, move, refills):
+    """Resolve the last back-seat purchase without applying the front move.
+
+    The caller has ruled out winning quietly. The front seat can change the
+    target rank, remove a noble and replace at most one market card. Its
+    payments and token choices cannot change the back seat's purchasing power.
+    """
+    board = position.board
+    front, back = board["players"]
+    cid = move.get("card_id")
+    bought = move["action"] == "buy"
+    front_owned, front_points = _card_totals(tuple(front["cards"]))
+    front_points += len(front["nobles"]) * NOBLE_POINTS
+    nobles = tuple(board["nobles"])
+    if bought:
+        front_owned = _with_bonus(front_owned, _CARD_BONUSES[cid])
+        front_points += _CARD_POINTS[cid]
+    eligible = _eligible_noble_ids(front_owned, nobles)
+    if eligible:
+        if len(eligible) == 1:
+            removed = eligible[0]
+        elif not move.get("followups"):
+            return None
+        else:
+            removed = move["followups"][0]["noble_id"]
+        nobles = tuple(noble for noble in nobles if noble != removed)
+        front_points += NOBLE_POINTS
+
+    owned, points = _card_totals(tuple(back["cards"]))
+    points += len(back["nobles"]) * NOBLE_POINTS
+    required = max(0 if board["final_round"] else TARGET_SCORE, front_points)
+    tied_rank = required == front_points and len(back["cards"]) + 1 >= len(front["cards"]) + bought
+    held = _token_counts(back["tokens"])
+    wins = _final_purchase_mask(owned, held, required + tied_rank - points, nobles)
+
+    tier = _CARD_TIER.get(cid)
+    removed_from_market = tier is not None and cid in board["market"][tier]
+    available = position.known_stock(back) & wins
+    if removed_from_market:
+        available &= ~_CARD_BIT[cid]
+    known = _CARD_FROM_BIT[available & -available] if available else None
+    draws = ()
+    if removed_from_market and board["decks"][tier] and position.blanks is None:
+        draws = position.pools[tier] if refills is None else refills
+    if known is None:
+        if not draws:
+            return NO_MATE, (_step(move),)
+        counterexample = next((card for card in draws if not wins & _CARD_BIT[card]), None)
+        if counterexample is not None:
+            return NO_MATE, (_step(move, counterexample),)
+        known = draws[0]
+    return MATE, (_step(move, draws[0] if draws else None), _purchase_step(board, known, nobles))
 
 
 @lru_cache(maxsize=4096)
@@ -438,7 +527,7 @@ def _two_turn_buys(position, attacker, required):
     nobles = tuple(board["nobles"])
     if needed <= min(2, len(_eligible_noble_ids(owned, nobles))) * NOBLE_POINTS:
         return None
-    held = tuple(player["tokens"][color] for color in TOKEN_COLORS)
+    held = _token_counts(player["tokens"])
     current = board["current_player"] == attacker
     pending = current and board["phase"] != "action"
     reserved = player["reserved"]
@@ -470,7 +559,7 @@ def _could_reach(position, attacker, remaining):
     if ceiling < required:
         return False
     if remaining == 2:
-        return _two_turn_buys(position, attacker, required) != ()
+        return position.two_turn_buys(attacker, required) != ()
     return remaining > 2 or _could_score_in_one_turn(position, attacker, required)
 
 
@@ -510,6 +599,7 @@ class _Search:
         self.pause_at = pause_interval
         self.memo = {}
         self.hints = {}
+        self.refill_hints = {}
 
     def tick(self):
         if self.check_cancelled is not None:
@@ -532,7 +622,7 @@ class _Search:
             if remaining == 1:
                 moves = _final_plans(board, self.attacker)
             else:
-                cards = _two_turn_buys(position, self.attacker, _required(board, self.attacker)) if remaining == 2 else None
+                cards = position.two_turn_buys(self.attacker, _required(board, self.attacker)) if remaining == 2 else None
                 order = _ATTACK_ORDER if cards is None else ("buy",)
                 moves = iter_legal_moves(board, order=order, buy_cards=set(cards) if cards is not None else None)
             for move in moves:
@@ -597,7 +687,7 @@ class _Search:
         if buying:
             player = position.board["players"][self.defender]
             owned, _ = _card_totals(tuple(player["cards"]))
-            held = tuple(player["tokens"][c] for c in TOKEN_COLORS)
+            held = _token_counts(player["tokens"])
             payable = _payable_with(owned, held)
         for index, tier in enumerate(TIERS):
             if not position.blanks[index]:
@@ -682,6 +772,22 @@ class _Search:
     def after(self, position, move, remaining, refills=None):
         return _finish_search(self.after_steps(position, move, remaining, refills))
 
+    def _order_refills(self, board, cards, attacking, hint):
+        # Public draws can help either seat. Try the ones most likely to
+        # break the proof first, then verify the remaining draws normally.
+        player = board["players"][1 - board["current_player"]]
+        owned, _ = _card_totals(tuple(player["cards"]))
+        held = _token_counts(player["tokens"])
+        payable = _payable_with(owned, held)
+        wins = payable & _scoring_purchases(owned, TARGET_SCORE - score(player), tuple(board["nobles"]), 1)
+        direction = -1 if attacking else 1
+
+        def priority(cid):
+            bit = _CARD_BIT[cid]
+            return (cid != hint, direction * bool(wins & bit), direction * bool(payable & bit), direction * _CARD_POINTS[cid])
+
+        return sorted(cards, key=priority)
+
     def after_steps(self, position, move, remaining, refills=None):
         if self.tick():
             yield None
@@ -709,6 +815,18 @@ class _Search:
             won = advance(board, move)["winners"] == [self.attacker]
             return (MATE if won else NO_MATE), (_step(move),)
 
+        if (
+            not attacking
+            and self.attacker == 1
+            and remaining == 1
+            and not deferred
+            and board["phase"] == "action"
+            and position.back_needs_purchase()
+        ):
+            direct = _back_seat_purchase_reply(position, move, refills)
+            if direct is not None:
+                return direct
+
         if position.blanks is None and not attacking and self.attacker == 1 and remaining == 1 and not deferred:
             cid = move.get("card_id")
             tier = _CARD_TIER.get(cid)
@@ -735,12 +853,19 @@ class _Search:
             and board["decks"][tier]
             and len(position.pools[tier] if refills is None else refills) > 2
         )
+        hint_key = None
+        if public_refill and remaining >= 2 and not IS_MICROPYTHON:
+            hint_key = (board["current_player"], tier, remaining)
+            cards = position.pools[tier] if refills is None else refills
+            refills = self._order_refills(board, cards, attacking, self.refill_hints.get(hint_key))
         result, line = MATE, ()
         for index, (child, reveal) in enumerate(self.outcomes(position, move, refills)):
             completed = child.board["phase"] == "finished" or child.board["current_player"] != board["current_player"]
             depth = remaining - (attacking and completed)
             verdict, continuation = yield from self.node_steps(child, depth)
             if verdict == NO_MATE:
+                if hint_key is not None:
+                    self.refill_hints[hint_key] = reveal
                 return NO_MATE, (_step(move, reveal),) + continuation
             if verdict == UNKNOWN:
                 result = UNKNOWN
@@ -764,7 +889,7 @@ class _Search:
         nobles = tuple(board["nobles"])
         points = score(attacker)
         owned, _ = _card_totals(tuple(attacker["cards"]))
-        held = tuple(attacker["tokens"][c] for c in TOKEN_COLORS)
+        held = _token_counts(attacker["tokens"])
         buys = position.known_stock(attacker) & _final_purchase_mask(owned, held, TARGET_SCORE - points, nobles)
         if not buys:
             return False
@@ -774,7 +899,7 @@ class _Search:
         if single_market_buy and can_reserve:
             return False
         defender_owned, _ = _card_totals(tuple(defender["cards"]))
-        defender_held = tuple(defender["tokens"][c] for c in TOKEN_COLORS)
+        defender_held = _token_counts(defender["tokens"])
         defender_payable = _payable_with(defender_owned, defender_held)
         if single_market_buy and buys & defender_payable:
             return False
@@ -866,13 +991,13 @@ class _Search:
                 hint_key = bytes(
                     (remaining, board["current_player"], _required(board, self.attacker))
                     + owned
-                    + tuple(player["tokens"][color] for color in TOKEN_COLORS)
+                    + _token_counts(player["tokens"])
                 )
             # A final purchase uses only the back seat's existing holdings.
             # Front-seat payments and coin choices leave its options and rank
             # unchanged when a non-purchase win is impossible.
             resource_variants = not (
-                not attacking and self.attacker == 1 and remaining == 1 and _second_seat_requires_buy(board)
+                not attacking and self.attacker == 1 and remaining == 1 and position.back_needs_purchase()
             )
             for assigned, move in self._ordered_plans(position, remaining, self.hints.get(hint_key), resource_variants):
                 examined = True
@@ -968,7 +1093,7 @@ def _root_answers(search, position, depth, proofs, classify, jobs):
         tasks, parts = _root_tasks(pending, jobs, split_refills)
         if len(tasks) > 1:
             search.check_time()
-            evaluated = yield (search.attacker, depth, tasks, jobs, decisive, search.deadline)
+            evaluated = yield (search.attacker, depth, tasks, jobs, decisive, search.deadline, parts)
             if evaluated is not None:
                 nodes, results, used, timed_out = evaluated
                 search.nodes += nodes
@@ -996,7 +1121,7 @@ def _root_answers(search, position, depth, proofs, classify, jobs):
     return serial(), 1, False
 
 
-def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=False, check_cancelled=None, jobs=1):
+def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=True, check_cancelled=None, jobs=1):
     """Yield independent root branches and stop at the first proven depth."""
     if not 1 <= min_depth <= max_depth <= 64 or time_limit < 0:
         raise ValueError("Invalid mate search limits")
@@ -1111,7 +1236,7 @@ def run_search(steps, check_cancelled=None):
         result = evaluate_roots(*work, check_cancelled=check_cancelled)
 
 
-def solve_mate(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=False, check_cancelled=None, jobs=0):
+def solve_mate(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=True, check_cancelled=None, jobs=0):
     """Prove a sole win within a number of the attacker's complete turns."""
     steps = mate_steps(
         view,

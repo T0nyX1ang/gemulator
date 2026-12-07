@@ -2,6 +2,7 @@ import os
 import random
 import unittest
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from gemulator import engine
@@ -9,7 +10,7 @@ from gemulator.ai import analyze_position, choose_action
 from gemulator.ai.bruteforce import FORCED_LOSS, POSSIBLE_LOSS, SAFE, purchase_loss_statuses, winning_moves
 from gemulator.ai.bruteforce.analysis import LIMITS as MATE_LIMITS
 from gemulator.ai.bruteforce.analysis import analyze_tactics
-from gemulator.ai.bruteforce.parallel import default_jobs
+from gemulator.ai.bruteforce.parallel import _batch, default_jobs
 from gemulator.ai.bruteforce.solver import (
     MATE,
     NO_MATE,
@@ -184,7 +185,7 @@ class MateSolverTests(unittest.TestCase):
     def test_reports_a_defense_and_distinguishes_it_from_proven_losses(self):
         game = _late_game()
         _show(game, "c23")
-        result = solve_mate(engine.snapshot(game), attacker=1, max_depth=1, time_limit=0, classify=True)
+        result = solve_mate(engine.snapshot(game), attacker=1, max_depth=1, time_limit=0)
         self.assertEqual(result["status"], NO_MATE)
         self.assertEqual(
             (result["refutation"]["action"]["action"], result["refutation"]["action"]["card_id"]), ("reserve", "c23")
@@ -204,7 +205,8 @@ class MateSolverTests(unittest.TestCase):
                 position, _ = _position(engine.snapshot(game, 1), 1)
                 search = _Search(1, 0, None)
                 move = {"action": "reserve", "player_id": 0, "card_id": game["market"]["1"][0]}
-                verdict, line = search.after(position, move, 1)
+                with patch("gemulator.ai.bruteforce.solver.advance", side_effect=AssertionError("expected direct verdict")):
+                    verdict, line = search.after(position, move, 1)
                 draws = {card: child.board for child, card in search.outcomes(position, move)}
                 wins = {
                     card
@@ -219,6 +221,36 @@ class MateSolverTests(unittest.TestCase):
                 else:
                     self.assertIn("c23", wins)
                     self.assertNotIn(reveal, wins)
+
+    def test_last_back_seat_purchase_respects_the_front_seats_noble_choice(self):
+        game = crowded_game(0)
+        for cid in ("c70", "c79", "c81"):
+            grant(game, 1, cid)
+        for color in ("blue", "green"):
+            cards = [cid for cid, card in CARDS.items() if card["bonus"] == color and not card["points"]]
+            for cid in cards[4:7]:
+                grant(game, 1, cid)
+        grant(game, 1, "c39")
+        back = game["players"][1]
+        back["reserved"].append(back["cards"].pop())
+        give_tokens(game, 1, engine.price(back, "c39"))
+        _avoid_scoring_market(game, back)
+
+        position, _ = _position(engine.snapshot(game, 1), 1)
+        search = _Search(1, 0, None)
+        for noble, verdict in (("n04", MATE), ("n02", NO_MATE)):
+            move = next(
+                move
+                for move in legal_moves(position.board)
+                if move["action"] == "take" and move["followups"][0]["noble_id"] == noble
+            )
+            after = advance(position.board, move)
+            self.assertEqual(any(advance(after, reply)["winners"] == [1] for reply in legal_moves(after)), verdict == MATE)
+            with patch("gemulator.ai.bruteforce.solver.advance", side_effect=AssertionError("expected direct verdict")):
+                result, line = search.after(position, move, 1)
+            self.assertEqual(result, verdict)
+            if verdict == MATE:
+                self.assertEqual(advance(after, line[1]["action"])["winners"], [1])
 
     def test_split_purchase_refills_preserve_full_proof_and_refutation(self):
         game = _late_game()
@@ -373,7 +405,7 @@ class MateSolverTests(unittest.TestCase):
         known = solve_mate(view, max_depth=2, jobs=1)
         action = known["proven_actions"][0]["action"]
         steps = mate_steps(view, min_depth=3, max_depth=3, classify=True, jobs=2, time_limit=10)
-        _, _, tasks, _, _, deadline = next(steps)
+        _, _, tasks, _, _, deadline, _ = next(steps)
         index = next(i for i, _, move, _ in tasks if move_key(move) == move_key(action))
         with self.assertRaises(StopIteration) as stopped:
             steps.send((1, {index: (MATE, known["line"])}, 2, True))
@@ -381,6 +413,27 @@ class MateSolverTests(unittest.TestCase):
         self.assertIsNotNone(deadline)
         self.assertEqual((result["status"], result["reason"], result["complete"]), (UNKNOWN, "time", False))
         self.assertEqual(result["proven_actions"], [{"action": action, "depth": 3}])
+
+    def test_native_refutation_skips_only_other_draws_of_the_same_move(self):
+        flag = SimpleNamespace(buf=bytearray(2), close=lambda: None)
+        opened = []
+
+        def after(search, position, move, depth, refills):
+            opened.append((search, move))
+            search.nodes += 1
+            return (NO_MATE if move == "refuted" else MATE), ()
+
+        first = [(0, None, "refuted", ("c00",))]
+        later = [(1, None, "same move", ("c01",)), (2, None, "other move", None)]
+        with (
+            patch("gemulator.ai.bruteforce.parallel.SharedMemory", return_value=flag),
+            patch("gemulator.ai.bruteforce.parallel._worker_search", None),
+            patch.object(_Search, "after", after),
+        ):
+            self.assertEqual(_batch(1, 3, first, "test", None, {0: 1, 1: 1}), (1, {0: (NO_MATE, ())}))
+            self.assertEqual(_batch(1, 3, later, "test", None, {0: 1, 1: 1}), (1, {2: (MATE, ())}))
+        self.assertEqual([move for _, move in opened], ["refuted", "other move"])
+        self.assertIs(opened[0][0], opened[1][0])
 
     def test_native_mate_jobs_cannot_exceed_three_quarters_of_logical_cores(self):
         with patch("gemulator.ai.bruteforce.parallel.os.cpu_count", return_value=7):
