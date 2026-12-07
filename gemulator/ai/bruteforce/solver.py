@@ -8,10 +8,11 @@ from gemulator.engine import (
     _CARD_COSTS,
     NOBLE_POINTS,
     TARGET_SCORE,
+    _buyable_cards,
+    _can_pay,
     _card_totals,
     _eligible_noble_ids,
     affordable,
-    legal_actions,
     score,
 )
 from gemulator.rules import (
@@ -40,11 +41,15 @@ _MAX_CARD_POINTS = max(_CARD_POINTS.values())
 _CARDS_AT_LEAST = tuple(
     tuple(cid for cid, points in _CARD_POINTS.items() if points >= needed) for needed in range(_MAX_CARD_POINTS + 1)
 )
-_POINT_MASKS = tuple(sum(_CARD_BIT[cid] for cid in cards) for cards in _CARDS_AT_LEAST)
 _TIER_MASKS = {tier: sum(_CARD_BIT[cid] for cid, level in _CARD_TIER.items() if level == tier) for tier in TIERS}
 _MAX_MEMO_STATES = 32768 if IS_MICROPYTHON else 65536
 _MAX_MOVE_HINTS = 1024
 _BROWSER_SLICE_NODES = 4096 if IS_MICROPYTHON else 0
+
+
+@lru_cache(maxsize=1024)
+def _pack_cards(cards):
+    return bytes(sorted(_CARD_ID[cid] for cid in cards))
 
 
 def move_key(move):
@@ -75,9 +80,11 @@ class _Position:
     ``hidden`` records which concrete reservations merely stand for the
     defender's unknown slots. Their assigned identities have no strategic
     meaning and may be swapped with a card in the corresponding deck.
+    In an abstract proof each tier's pool covers the deck, these hidden
+    reservations, and the public slots counted in ``blanks``.
     """
 
-    def __init__(self, board, pools, hidden, pool_mask=None):
+    def __init__(self, board, pools, hidden, pool_mask=None, blanks=None):
         self.board = board
         self.pools = pools
         self.hidden = hidden
@@ -85,14 +92,19 @@ class _Position:
             pool_mask if pool_mask is not None else sum(_CARD_BIT[cid] for cards in pools.values() for cid in cards)
         )
         self.final_replies = None
+        # In a blank proof, unknown public slots count against the stock,
+        # but their representative cards are absent from the engine board.
+        self.blanks = blanks
 
     def swapped(self, defender, slot, deck_card):
         board = self.board
         tier = _CARD_TIER[slot]
-        deck = board["decks"][tier].copy()
-        deck[deck.index(deck_card)] = slot
-        decks = board["decks"].copy()
-        decks[tier] = deck
+        decks = board["decks"]
+        if deck_card in decks[tier]:
+            deck = decks[tier].copy()
+            deck[deck.index(deck_card)] = slot
+            decks = dict(decks)
+            decks[tier] = deck
         players = board["players"].copy()
         held = players[defender]["reserved"].copy()
         held[held.index(slot)] = deck_card
@@ -102,7 +114,46 @@ class _Position:
             self.pools,
             tuple(deck_card if cid == slot else cid for cid in self.hidden),
             self.pool_mask,
+            self.blanks,
         )
+
+    def with_draw(self, defender, tier, card):
+        deck = self.board["decks"][tier]
+        if card == deck[-1]:
+            return self
+        if card in self.hidden:
+            return self.swapped(defender, card, deck[-1])
+        decks = dict(self.board["decks"])
+        if card in deck:
+            arranged = deck.copy()
+            arranged[arranged.index(card)] = deck[-1]
+            arranged[-1] = card
+        else:
+            arranged = deck[:-1] + [card]
+        decks[tier] = arranged
+        return _Position(dict(self.board, decks=decks), self.pools, self.hidden, self.pool_mask, self.blanks)
+
+    def show_blank(self, defender, index, tier, card):
+        """Expose one possible identity of a blank so the defender can play it."""
+        assigned = self
+        board = self.board
+        deck = board["decks"][tier]
+        if card in deck or card in self.hidden:
+            missing = next(cid for cid in self.pools[tier] if cid not in deck and cid not in self.hidden)
+            if card in self.hidden:
+                assigned = self.swapped(defender, card, missing)
+                board = assigned.board
+            else:
+                decks = dict(board["decks"])
+                decks[tier] = [missing if cid == card else cid for cid in deck]
+                board = dict(board, decks=decks)
+        market = dict(board["market"])
+        market[tier] = market[tier] + [card]
+        pools = dict(self.pools)
+        pools[tier] = tuple(cid for cid in pools[tier] if cid != card)
+        blanks = list(self.blanks)
+        blanks[index] -= 1
+        return _Position(dict(board, market=market), pools, assigned.hidden, self.pool_mask ^ _CARD_BIT[card], tuple(blanks))
 
     def key(self, remaining):
         board = self.board
@@ -112,15 +163,19 @@ class _Position:
         data.append(255)
         for tier in TIERS:
             data.append(len(board["decks"][tier]))
-            data.extend(bytes(sorted(_CARD_ID[cid] for cid in board["market"][tier])))
+            data.extend(_pack_cards(tuple(board["market"][tier])))
             data.append(255)
         for player in board["players"]:
             owned, points = _card_totals(tuple(player["cards"]))
             data.extend(bytes(player["tokens"][c] for c in TOKEN_COLORS))
             data.extend(bytes(owned + (points + NOBLE_POINTS * len(player["nobles"]), len(player["cards"]))))
-            data.extend(bytes(sorted(_CARD_ID[cid] for cid in player["reserved"] if cid not in self.hidden)))
+            reserved = player["reserved"]
+            visible = tuple(cid for cid in reserved if cid not in self.hidden) if self.hidden else tuple(reserved)
+            data.extend(_pack_cards(visible))
             data.append(255)
         data.extend(self.pool_mask.to_bytes(_POOL_BYTES, "little"))
+        if self.blanks is not None:
+            data.extend(bytes(self.blanks))
         return bytes(data)
 
 
@@ -147,42 +202,24 @@ def _visible(board):
     return [cid for tier in TIERS for cid in board["market"][tier]]
 
 
-def _potential_score(position, seat, turns):
-    """Optimistic reach bound with free bank access and no spending or discards."""
-    if turns == 1:
-        return _one_turn_ceiling(position, seat)
-    board = position.board
-    player = board["players"][seat]
-    owned, _ = _card_totals(tuple(player["cards"]))
-    known = _visible(board) + player["reserved"]
-    hidden_tiers = {_CARD_TIER[cid] for cid in player["reserved"] if cid in position.hidden}
-    for tier in hidden_tiers:
-        known.extend(position.pools[tier])
-    resources = tuple(owned[i] + player["tokens"][color] for i, color in enumerate(COLORS))
-    gold = player["tokens"]["gold"]
+def _unknown_purchase_tiers(position, player):
+    tiers = {_CARD_TIER[cid] for cid in player["reserved"] if cid in position.hidden}
+    if position.blanks is not None:
+        tiers.update(tier for i, tier in enumerate(TIERS) if position.blanks[i])
+    return tiers
 
-    def best(cards, extra):
-        points = 0
-        for cid in cards:
-            value = _CARD_POINTS[cid]
-            if value <= points:
-                continue
-            costs = _CARD_COSTS[cid]
-            if sum(max(0, costs[i] - have) for i, have in enumerate(resources)) <= gold + extra:
-                points = value
-        return points
 
-    available_later = known + [cid for tier in TIERS for cid in position.pools[tier]]
-    first = known if board["current_player"] == seat else available_later
-    gain = 0 if board["current_player"] == seat and board["phase"] != "action" else best(first, 0)
-    for turn in range(1, turns):
-        # Each earlier complete move adds at most three usable resources.
-        gain += best(available_later, 3 * turn)
-    nobles = sum(
-        sum(max(0, NOBLES[nid]["requirements"][color] - owned[i]) for i, color in enumerate(COLORS)) <= turns
-        for nid in board["nobles"]
-    )
-    return score(player) + gain + min(turns, nobles) * NOBLE_POINTS
+def _reachable_buys(position, player, owned):
+    """Cards the defender can buy now in at least one hidden completion."""
+    yield from _buyable_cards(position.board, player)
+    tiers = _unknown_purchase_tiers(position, player)
+    if tiers:
+        tokens = player["tokens"]
+        resources = tuple(owned[i] + tokens[color] for i, color in enumerate(COLORS))
+        for tier in tiers:
+            for cid in position.pools[tier]:
+                if cid not in position.hidden and _can_pay(_CARD_COSTS[cid], resources, tokens["gold"]):
+                    yield cid
 
 
 def _required(board, attacker):
@@ -194,35 +231,29 @@ def _discounted_prices(owned):
     return {cid: tuple(max(0, cost - owned[i]) for i, cost in enumerate(costs)) for cid, costs in _CARD_COSTS.items()}
 
 
-@lru_cache(maxsize=4096)
-def _affordable_scoring_cards(owned, held):
-    prices = _discounted_prices(owned)
-    return sum(
-        _CARD_BIT[cid]
-        for cid in _CARDS_AT_LEAST[1]
-        if sum(max(0, cost - held[i]) for i, cost in enumerate(prices[cid])) <= held[-1]
-    )
-
-
-def _one_turn_ceiling(position, seat):
+def _could_score_in_one_turn(position, seat, required):
     board = position.board
     player = board["players"][seat]
     owned, points = _card_totals(tuple(player["cards"]))
-    points += NOBLE_POINTS * (len(player["nobles"]) + bool(max(_noble_counts_after_buy(owned, tuple(board["nobles"])))))
+    points += NOBLE_POINTS * len(player["nobles"])
+    nobles = tuple(board["nobles"])
+    if points + NOBLE_POINTS * bool(_eligible_noble_ids(owned, nobles)) >= required:
+        return True
     current = board["current_player"] == seat
     if current and board["phase"] != "action":
-        return points
+        return False
 
+    held = tuple(player["tokens"][color] for color in TOKEN_COLORS)
+    buys = _final_purchase_mask(owned, held, required - points, nobles)
+    if not buys:
+        return False
     stock = sum(_CARD_BIT[cid] for cid in _visible(board) + player["reserved"])
     if not current:
         stock |= position.pool_mask
     else:
-        for cid in position.hidden:
-            if cid in player["reserved"]:
-                stock |= position.pool_mask & _TIER_MASKS[_CARD_TIER[cid]]
-    held = tuple(player["tokens"][color] for color in TOKEN_COLORS)
-    buys = stock & _affordable_scoring_cards(owned, held)
-    return points + next((gain for gain in range(_MAX_CARD_POINTS, 0, -1) if buys & _POINT_MASKS[gain]), 0)
+        for tier in _unknown_purchase_tiers(position, player):
+            stock |= position.pool_mask & _TIER_MASKS[tier]
+    return bool(stock & buys)
 
 
 def _with_bonus(owned, bonus):
@@ -230,8 +261,13 @@ def _with_bonus(owned, bonus):
 
 
 @lru_cache(maxsize=2048)
+def _nobles_by_bonus(owned, nobles):
+    return tuple(_eligible_noble_ids(_with_bonus(owned, i), nobles) for i in range(len(COLORS)))
+
+
+@lru_cache(maxsize=2048)
 def _noble_counts_after_buy(owned, nobles):
-    return tuple(len(_eligible_noble_ids(_with_bonus(owned, i), nobles)) for i in range(len(COLORS)))
+    return tuple(map(len, _nobles_by_bonus(owned, nobles)))
 
 
 @lru_cache(maxsize=4096)
@@ -243,9 +279,8 @@ def _final_purchase_mask(owned, held, needed, nobles):
     if minimum > _MAX_CARD_POINTS:
         return 0
     for cid in _CARDS_AT_LEAST[minimum]:
-        if (
-            _CARD_POINTS[cid] + NOBLE_POINTS * bool(bonuses[_CARD_BONUSES[cid]]) >= needed
-            and sum(max(0, cost - held[i]) for i, cost in enumerate(prices[cid])) <= held[-1]
+        if _CARD_POINTS[cid] + NOBLE_POINTS * bool(bonuses[_CARD_BONUSES[cid]]) >= needed and _can_pay(
+            prices[cid], held, held[-1]
         ):
             possible |= _CARD_BIT[cid]
     return possible
@@ -356,7 +391,7 @@ def _first_of_two_buys(owned, held, required, nobles, stock):
             other != cid
             and stock & _CARD_BIT[other]
             and _CARD_POINTS[other] >= needed[_CARD_BONUSES[other]]
-            and sum(max(0, cost - colored[i]) for i, cost in enumerate(discounted[other])) <= gold
+            and _can_pay(discounted[other], colored, gold)
             for other in _CARDS_AT_LEAST[minimum_second]
         ):
             possible.append(cid)
@@ -393,6 +428,8 @@ def _two_turn_buys(position, attacker, required):
     possible = _first_of_two_buys(owned, held, needed, nobles, stock)
     if not current:
         return possible
+    for tier in _unknown_purchase_tiers(position, player):
+        visible |= position.pool_mask & _TIER_MASKS[tier]
     return tuple(cid for cid in possible if visible & _CARD_BIT[cid])
 
 
@@ -405,7 +442,7 @@ def _could_reach(position, attacker, remaining):
         return False
     if remaining == 2:
         return _two_turn_buys(position, attacker, required) != ()
-    return remaining > 2 or _potential_score(position, attacker, remaining) >= required
+    return remaining > 2 or _could_score_in_one_turn(position, attacker, required)
 
 
 def _final_plans(board, attacker):
@@ -470,15 +507,20 @@ class _Search:
                 order = _ATTACK_ORDER if cards is None else ("buy",)
                 moves = iter_legal_moves(board, order=order, buy_cards=set(cards) if cards is not None else None)
             for move in moves:
-                yield position, move
+                # An omitted market slot might make a pass illegal.
+                if move["action"] != "pass" or not any(position.blanks or ()):
+                    yield position, move
             return
-        if not position.hidden or board["phase"] != "action":
+        has_blanks = any(position.blanks or ())
+        if board["phase"] != "action" or not (position.hidden or has_blanks):
             for move in iter_legal_moves(board, order=_ORDER, resource_variants=resource_variants):
                 yield position, move
             return
 
+        public_moves = False
         for move in iter_legal_moves(board, order=("buy",), resource_variants=resource_variants):
             if move["card_id"] not in position.hidden:
+                public_moves = True
                 yield position, move
 
         harmless_assignment = True
@@ -501,22 +543,61 @@ class _Search:
                     yield assigned, move
             harmless_assignment = harmless_assignment and harmless >= len(slots)
 
-        for move in iter_legal_moves(board, order=("reserve", "take", "reserve_deck"), resource_variants=resource_variants):
+        if has_blanks:
+            yield from self._blank_plans(position, ("buy",), resource_variants)
+        for move in iter_legal_moves(board, order=("reserve",), resource_variants=resource_variants):
+            public_moves = True
             yield position, move
-        available = legal_actions(board)
-        if harmless_assignment and not (
-            available["take"]
-            or available["reserve"]
-            or available["reserve_deck"]
-            or any(cid not in position.hidden for cid in available["buy"])
-        ):
-            if has_hidden_buy:
+        if has_blanks and len(player["reserved"]) < 3:
+            yield from self._blank_plans(position, ("reserve",), resource_variants)
+        for move in iter_legal_moves(board, order=("take", "reserve_deck"), resource_variants=resource_variants):
+            public_moves = True
+            yield position, move
+        if harmless_assignment and not public_moves:
+            if has_hidden_buy or has_blanks:
                 # A forced pass would tell the attacker that none of these slots
                 # is affordable. Do not treat that narrower belief as refuted.
                 yield position, None
             else:
                 for move in iter_legal_moves(board, order=("pass",)):
                     yield position, move
+
+    def _blank_plans(self, position, order, resource_variants):
+        player = position.board["players"][self.defender]
+        owned, _ = _card_totals(tuple(player["cards"]))
+        tokens = player["tokens"]
+        resources = tuple(owned[i] + tokens[color] for i, color in enumerate(COLORS))
+        buying = order == ("buy",)
+        for index, tier in enumerate(TIERS):
+            if not position.blanks[index]:
+                continue
+            # When the deck is nonempty, a blind reservation already covers
+            # taking any of these cards without telling the attacker its ID.
+            if not buying and position.board["decks"][tier]:
+                continue
+            for cid in position.pools[tier]:
+                if buying and not _can_pay(_CARD_COSTS[cid], resources, tokens["gold"]):
+                    continue
+                assigned = position.show_blank(self.defender, index, tier, cid)
+                for move in iter_legal_moves(
+                    assigned.board, order=order, buy_cards=(cid,), resource_variants=resource_variants
+                ):
+                    if move["card_id"] == cid:
+                        yield assigned, move
+
+    def _blank_refill(self, position, move, tier, child=None):
+        if child is None:
+            board = advance(position.board, move)
+            hidden = position.hidden
+        else:
+            # Reuse the first concrete successor and keep its example intact.
+            board = dict(child.board, market=dict(child.board["market"]))
+            board["market"][tier] = board["market"][tier].copy()
+            hidden = child.hidden
+        board["market"][tier].pop(position.board["market"][tier].index(move["card_id"]))
+        blanks = list(position.blanks or (0, 0, 0))
+        blanks[int(tier) - 1] += 1
+        return _Position(board, position.pools, hidden, position.pool_mask, tuple(blanks))
 
     def outcomes(self, position, move, refills=None):
         board = position.board
@@ -532,6 +613,7 @@ class _Search:
                     pools,
                     tuple(card for card in hidden if card != cid),
                     position.pool_mask ^ _CARD_BIT[cid],
+                    position.blanks,
                 ),
                 None,
             )
@@ -541,22 +623,30 @@ class _Search:
         tier = str(move["level"]) if blind else _CARD_TIER.get(cid)
         draws = tier is not None and board["decks"][tier] and (blind or cid in board["market"][tier])
         if not draws:
-            yield _Position(advance(board, move), position.pools, hidden, position.pool_mask), None
+            yield _Position(advance(board, move), position.pools, hidden, position.pool_mask, position.blanks), None
         elif blind and actor == self.defender:
             after = advance(board, move)
-            yield _Position(after, position.pools, hidden + (board["decks"][tier][-1],), position.pool_mask), None
+            yield (
+                _Position(after, position.pools, hidden + (board["decks"][tier][-1],), position.pool_mask, position.blanks),
+                None,
+            )
+        elif not blind and position.blanks is not None:
+            yield self._blank_refill(position, move, tier), None
         else:
             for card in position.pools[tier] if refills is None else refills:
-                assigned = position.swapped(self.defender, card, board["decks"][tier][-1]) if card in hidden else position
-                source = assigned.board
-                deck = source["decks"][tier]
-                if card != deck[-1]:
-                    decks = source["decks"].copy()
-                    decks[tier] = [cid for cid in deck if cid != card] + [card]
-                    source = dict(source, decks=decks)
+                assigned = position.with_draw(self.defender, tier, card)
                 pools = position.pools.copy()
                 pools[tier] = tuple(cid for cid in pools[tier] if cid != card)
-                yield _Position(advance(source, move), pools, assigned.hidden, position.pool_mask ^ _CARD_BIT[card]), card
+                yield (
+                    _Position(
+                        advance(assigned.board, move),
+                        pools,
+                        assigned.hidden,
+                        position.pool_mask ^ _CARD_BIT[card],
+                        position.blanks,
+                    ),
+                    card,
+                )
 
     def after(self, position, move, remaining, refills=None):
         return _finish_search(self.after_steps(position, move, remaining, refills))
@@ -577,7 +667,7 @@ class _Search:
                 won = after["phase"] == "finished" and after["winners"] == [self.attacker]
             elif after["final_round"]:
                 if position.final_replies is None:
-                    position.final_replies = _SecondSeatReplies(board, position.pools)
+                    position.final_replies = _SecondSeatReplies(board, position.pools, blank=any(position.blanks or ()))
                 won = not position.final_replies.can_prevent_win(after, move.get("card_id"))
             else:
                 won = False
@@ -588,7 +678,7 @@ class _Search:
             won = advance(board, move)["winners"] == [self.attacker]
             return (MATE if won else NO_MATE), (_step(move),)
 
-        if not attacking and self.attacker == 1 and remaining == 1 and not deferred:
+        if position.blanks is None and not attacking and self.attacker == 1 and remaining == 1 and not deferred:
             cid = move.get("card_id")
             tier = _CARD_TIER.get(cid)
             if refills is None and tier is not None and cid in board["market"][tier] and board["decks"][tier]:
@@ -605,16 +695,34 @@ class _Search:
                         card = reveal
                     return MATE, (_step(move, reveal), _purchase_step(child.board, card))
 
+        cid = move.get("card_id")
+        tier = _CARD_TIER.get(cid)
+        public_refill = (
+            position.blanks is None
+            and tier is not None
+            and cid in board["market"][tier]
+            and board["decks"][tier]
+            and len(position.pools[tier] if refills is None else refills) > 2
+        )
         result, line = MATE, ()
-        for child, reveal in self.outcomes(position, move, refills):
+        for index, (child, reveal) in enumerate(self.outcomes(position, move, refills)):
             completed = child.board["phase"] == "finished" or child.board["current_player"] != board["current_player"]
-            verdict, continuation = yield from self.node_steps(child, remaining - (attacking and completed))
+            depth = remaining - (attacking and completed)
+            verdict, continuation = yield from self.node_steps(child, depth)
             if verdict == NO_MATE:
                 return NO_MATE, (_step(move, reveal),) + continuation
             if verdict == UNKNOWN:
                 result = UNKNOWN
             elif len(continuation) + 1 > len(line):
                 line = (_step(move, reveal),) + continuation
+            if index == 0 and public_refill:
+                # Keep one real continuation as the witness. The blank grants
+                # the defender extra options, so only its positive result can
+                # cover the remaining draws.
+                blank = self._blank_refill(position, move, tier, child)
+                covered, _ = yield from self.node_steps(blank, depth)
+                if covered == MATE:
+                    break
         return result, line
 
     def _last_reply_cut(self, position):
@@ -622,26 +730,54 @@ class _Search:
         if board["final_round"] or board["phase"] != "action":
             return False
         attacker, defender = board["players"][self.attacker], board["players"][self.defender]
-        market = _visible(board)
+        nobles = tuple(board["nobles"])
         points = score(attacker)
+        owned, _ = _card_totals(tuple(attacker["cards"]))
+        attacker_nobles = _nobles_by_bonus(owned, nobles)
+        buys = [
+            cid
+            for cid in _buyable_cards(board, attacker)
+            if points + _CARD_POINTS[cid] + NOBLE_POINTS * bool(attacker_nobles[_CARD_BONUSES[cid]]) >= TARGET_SCORE
+        ]
+        if not buys:
+            return False
+        if (
+            len(buys) == 1
+            and buys[0] not in attacker["reserved"]
+            and (len(defender["reserved"]) < 3 or affordable(defender, buys[0]))
+        ):
+            return False
+
+        defender_owned, _ = _card_totals(tuple(defender["cards"]))
+        defender_nobles = _nobles_by_bonus(defender_owned, nobles)
+        claimed = set(_eligible_noble_ids(defender_owned, nobles))
+        gain = NOBLE_POINTS * bool(claimed)
+        defender_buys = set(_reachable_buys(position, defender, defender_owned))
+        for cid in defender_buys:
+            eligible = defender_nobles[_CARD_BONUSES[cid]]
+            gain = max(gain, _CARD_POINTS[cid] + NOBLE_POINTS * bool(eligible))
+            claimed.update(eligible)
+        reach = score(defender) + gain
+        if self.attacker == 0 and reach >= TARGET_SCORE:
+            return False
+
         guaranteed, best, second = 0, 0, 0
-        for cid in market + attacker["reserved"]:
-            total = points + _CARD_POINTS[cid]
-            if total < TARGET_SCORE or not affordable(attacker, cid):
-                continue
+        for cid in buys:
+            eligible = attacker_nobles[_CARD_BONUSES[cid]]
+            # The defender claims at most one noble, even across all possible
+            # purchases of undisclosed reservations.
+            noble = bool(eligible) and (len(eligible) > 1 or eligible[0] not in claimed)
+            total = points + _CARD_POINTS[cid] + NOBLE_POINTS * noble
             if total > best:
                 second, best = best, total
             else:
                 second = max(second, total)
-            if cid in attacker["reserved"] or (len(defender["reserved"]) == 3 and not affordable(defender, cid)):
+            if cid in attacker["reserved"] or (len(defender["reserved"]) == 3 and cid not in defender_buys):
                 guaranteed = max(guaranteed, total)
         guaranteed = max(guaranteed, second)
-        if guaranteed < TARGET_SCORE:
+        if guaranteed < TARGET_SCORE or guaranteed <= reach:
             return False
-        reach = _potential_score(position, self.defender, 1)
-        if self.attacker == 0:
-            return reach < TARGET_SCORE and guaranteed > _potential_score(position, self.defender, 2)
-        return guaranteed > reach
+        return self.attacker == 1 or _two_turn_buys(position, self.defender, guaranteed) == ()
 
     def _ordered_plans(self, position, remaining, hint, resource_variants):
         plans = self.plans(position, remaining, resource_variants=resource_variants)
@@ -678,9 +814,10 @@ class _Search:
         if not attacking and remaining == 1 and self._last_reply_cut(position):
             verdict, line = MATE, ()
             # Choose a sample continuation; the bound above covers every reply.
-            move = next(iter_legal_moves(board, order=_ORDER), None)
-            if move is not None:
-                child, reveal = next(self.outcomes(position, move))
+            sample = next(self.plans(position, remaining), None) if position.blanks is None else None
+            if sample is not None and sample[1] is not None:
+                assigned, move = sample
+                child, reveal = next(self.outcomes(assigned, move))
                 result, continuation = yield from self.node_steps(child, remaining)
                 if result == MATE:
                     line = (_step(move, reveal),) + continuation

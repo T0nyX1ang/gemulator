@@ -2,7 +2,18 @@
 
 from gemulator.catalog import CARDS, COLOR_NAMES, COLORS, TOKEN_COLORS
 from gemulator.compat import lru_cache
-from gemulator.engine import RuleError, _card_totals, _eligible_noble_ids, apply_action, default_payment, legal_actions, price
+from gemulator.engine import (
+    RuleError,
+    _buyable_cards,
+    _can_pass,
+    _card_totals,
+    _eligible_noble_ids,
+    _payment_for_cost,
+    _reservable_cards,
+    apply_action,
+    legal_takes,
+    price,
+)
 
 
 def reservations(player):
@@ -156,10 +167,9 @@ def reserve_needs_return(game):
 
 
 def _move_plans(game, actor, player, holdings, order, distinct, buy_cards, resource_variants):
-    available = legal_actions(game)
     for kind in order:
         if kind == "take":
-            takes = _takes(actor, available["take"], holdings, distinct)
+            takes = _takes(actor, legal_takes(game["bank"]), holdings, distinct)
             if resource_variants:
                 yield from takes
             else:
@@ -167,22 +177,20 @@ def _move_plans(game, actor, player, holdings, order, distinct, buy_cards, resou
                 if take is not None:
                     yield take
         elif kind == "buy":
-            for cid in available["buy"]:
-                if buy_cards is not None and cid not in buy_cards:
-                    continue
+            for cid in _buyable_cards(game, player, buy_cards):
                 buy = {"action": "buy", "player_id": actor, "card_id": cid}
                 yield buy
                 if resource_variants and holdings[-1]:
                     costs = price(player, cid)
-                    standard = _counts(default_payment(player, cid))
+                    standard = _counts(_payment_for_cost(player, costs))
                     for paid in _payments(tuple(costs[c] for c in COLORS), holdings):
                         if paid != standard:
                             yield dict(buy, payment=dict(zip(TOKEN_COLORS, paid)))
         elif kind in ("reserve", "reserve_deck"):
             field = "card_id" if kind == "reserve" else "level"
-            for target in available[kind]:
+            for target in _reservable_cards(game, player, kind):
                 yield {"action": "reserve", "player_id": actor, field: target}
-        elif kind == "pass" and available["pass"]:
+        elif kind == "pass" and _can_pass(game, player):
             yield {"action": "pass", "player_id": actor}
 
 

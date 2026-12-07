@@ -14,11 +14,11 @@ from gemulator.ai.bruteforce.solver import (
     NO_MATE,
     UNKNOWN,
     _Position,
-    _Search,
     _position,
     _refill_answer,
     _root_answers,
     _root_tasks,
+    _Search,
     batch_steps,
     evaluate_batch,
     mate_steps,
@@ -227,6 +227,70 @@ class MateSolverTests(unittest.TestCase):
         _, winning_refill = evaluate_batch(1, 1, [(0, position, move, ("c23",))], None)
         self.assertEqual(winning_refill[0][0], MATE)
         self.assertEqual(_refill_answer(winning_refill, parts[0])[0], UNKNOWN)
+
+    def test_blank_proof_keeps_a_concrete_witness_and_covers_the_draw_pool(self):
+        game = _late_game()
+        game["decks"]["1"].remove("c23")
+        game["players"][1]["reserved"].append("c23")
+        position, _ = _position(engine.snapshot(game, 1), 1)
+        move = {"action": "reserve", "player_id": 0, "card_id": game["market"]["1"][0]}
+        search = _Search(1, 0, None)
+        draws = position.pools["1"]
+        verdict, line = search.after(position, move, 1, draws)
+        self.assertEqual(verdict, MATE)
+        self.assertLess(search.nodes, len(draws))
+        child, reveal = next(search.outcomes(position, move))
+        self.assertEqual(line[0]["reveal"], reveal)
+        self.assertEqual(advance(child.board, line[1]["action"])["winners"], [1])
+
+    def test_blank_failure_falls_back_to_each_concrete_draw(self):
+        game = _late_game()
+        game["nobles"] = []
+        second = game["players"][1]
+        give_tokens(game, 1, {color: engine.price(second, cid)[color] for color, cid in (("red", "c07"), ("green", "c31"))})
+        _avoid_scoring_market(game, second)
+        position, _ = _position(engine.snapshot(game, 1), 1)
+        move = {"action": "reserve", "player_id": 0, "card_id": game["market"]["1"][0]}
+        harmless = next(cid for cid in position.pools["1"] if not CARDS[cid]["points"])
+        search = _Search(1, 0, None)
+        blank = search._blank_refill(position, move, "1")
+        self.assertEqual(blank.blanks, (1, 0, 0))
+        self.assertEqual(blank.pools, position.pools)
+        self.assertFalse(any(advance(blank.board, reply)["winners"] == [1] for reply in legal_moves(blank.board)))
+        self.assertEqual(search.after(position, move, 1, ("c07", "c23", "c31"))[0], MATE)
+        verdict, line = search.after(position, move, 1, ("c07", "c23", harmless))
+        self.assertEqual((verdict, line[0]["reveal"]), (NO_MATE, harmless))
+
+    def test_noble_bound_accounts_for_a_possible_defender_blind_purchase(self):
+        game = engine.new_game(seed=42)
+        game["nobles"] = ["n08"]
+        for cid in ("c73", "c79", "c78"):
+            grant(game, 1, cid)
+        for color in ("green", "red"):
+            cards = [cid for cid, card in CARDS.items() if card["bonus"] == color and not card["points"]]
+            for seat in (0, 1):
+                for cid in cards[3 * seat : 3 * (seat + 1)]:
+                    grant(game, seat, cid)
+        black = [cid for cid, card in CARDS.items() if card["bonus"] == "black" and not card["points"]]
+        for cid in black[:2]:
+            grant(game, 0, cid)
+        game["players"][1]["reserved"] = ["c23"]
+        give_tokens(game, 1, {"blue": engine.price(game["players"][1], "c23")["blue"]})
+        game["market"] = {"1": [], "2": [], "3": []}
+        game["decks"] = {"1": [], "2": [], "3": []}
+        search = _Search(1, 0, None)
+        self.assertTrue(search._last_reply_cut(_Position(game, game["decks"], ())))
+
+        hidden = black[2]
+        give_tokens(game, 0, engine.price(game["players"][0], hidden))
+        placeholder = "c00"
+        game["players"][0]["reserved"] = [placeholder]
+        game["decks"]["1"] = [hidden]
+        future = _Position(game, {"1": (hidden, placeholder), "2": (), "3": ()}, (placeholder,))
+        self.assertFalse(search._last_reply_cut(future))
+        assigned = future.swapped(0, placeholder, hidden)
+        buy = {"action": "buy", "card_id": hidden, "player_id": 0}
+        self.assertEqual(advance(assigned.board, buy)["players"][0]["nobles"], ["n08"])
 
     def test_blind_replies_do_not_split_the_attackers_information(self):
         game = _two_turn_game()
