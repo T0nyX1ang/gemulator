@@ -404,10 +404,9 @@ def _step(move, reveal=None):
 
 
 class _Search:
-    def __init__(self, attacker, max_nodes, time_limit, check_cancelled, pause_interval=0):
+    def __init__(self, attacker, time_limit, check_cancelled, pause_interval=0):
         self.attacker = attacker
         self.defender = 1 - attacker
-        self.max_nodes = max_nodes
         self.check_cancelled = check_cancelled
         self.started = perf_counter()
         self.deadline = self.started + time_limit if time_limit else None
@@ -420,8 +419,6 @@ class _Search:
     def tick(self):
         if self.check_cancelled is not None:
             self.check_cancelled()
-        if self.max_nodes and self.nodes >= self.max_nodes:
-            raise _Limit("nodes")
         if self.deadline is not None and self.nodes % 8 == 0:
             self.check_time()
         self.nodes += 1
@@ -644,12 +641,7 @@ class _Search:
             move = next(iter_legal_moves(board, order=_ORDER), None)
             if move is not None:
                 child, reveal = next(self.outcomes(position, move))
-                try:
-                    result, continuation = yield from self.node_steps(child, remaining)
-                except _Limit as error:
-                    if str(error) == "time":
-                        raise
-                    result = UNKNOWN
+                result, continuation = yield from self.node_steps(child, remaining)
                 if result == MATE:
                     line = (_step(move, reveal),) + continuation
         else:
@@ -700,7 +692,7 @@ def root_batches(plans, jobs):
 
 
 def batch_steps(attacker, depth, plans, decisive, check_cancelled=None, *, pause_interval=_BROWSER_SLICE_NODES):
-    search = _Search(attacker, 0, 0, check_cancelled, pause_interval)
+    search = _Search(attacker, 0, check_cancelled, pause_interval)
     results = {}
     for index, position, move, refills in plans:
         verdict, line = yield from search.after_steps(position, move, depth, refills)
@@ -786,16 +778,16 @@ def _root_answers(search, position, depth, proofs, classify, jobs):
     return serial(), 1, False
 
 
-def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, max_nodes=0, time_limit=0,
+def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0,
                classify=False, check_cancelled=None, jobs=1):
-    """Yield independent root branches and return the completed exact proof."""
-    if not 1 <= min_depth <= max_depth <= 64 or max_nodes < 0 or time_limit < 0:
+    """Yield independent root branches and stop at the first proven depth."""
+    if not 1 <= min_depth <= max_depth <= 64 or time_limit < 0:
         raise ValueError("Invalid mate search limits")
     actor = view["current_player"]
     attacker = actor if attacker is None else attacker
     if attacker not in (0, 1):
         raise ValueError("Invalid proving seat")
-    search = _Search(attacker, max_nodes, time_limit, check_cancelled, _BROWSER_SLICE_NODES)
+    search = _Search(attacker, time_limit, check_cancelled, _BROWSER_SLICE_NODES)
     result = {"attacker": attacker, "status": UNKNOWN, "max_depth": max_depth, "checked_depth": 0,
               "depth": None, "line": [], "proven_actions": [], "refutation": None, "jobs": 1}
     if view["phase"] == "finished":
@@ -805,7 +797,7 @@ def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, max_nodes=0, ti
     if position is None:
         return dict(result, reason=reason, complete=False, nodes=0, elapsed_ms=0)
 
-    if max_depth < 2 or max_nodes:
+    if max_depth < 2:
         jobs = 1
     attacking = actor == attacker
     proofs = {}
@@ -833,7 +825,7 @@ def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, max_nodes=0, ti
                     proved = True
                     if earlier is None:
                         proofs[key] = {"action": move, "depth": depth, "line": line}
-                    if attacking and result["status"] != MATE:
+                    if attacking and result["depth"] is None:
                         result.update(status=MATE, depth=depth, line=_annotated(line))
                     if len(line) > len(longest):
                         longest = line
@@ -850,20 +842,16 @@ def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, max_nodes=0, ti
             if timed_out:
                 raise _Limit("time")
             search.check_time()
-            if (attacking and proved) or (not attacking and not refuted and not unresolved and proved):
-                result.update(status=MATE, depth=depth, complete=not classify or not unresolved)
+            if (attacking and result["depth"] is not None) or (not attacking and not refuted and not unresolved and proved):
+                result.update(status=MATE, complete=not classify or not unresolved)
                 if not attacking:
+                    result["depth"] = depth
                     result["line"] = _annotated(longest)
                 break
             if not unresolved or (not attacking and refuted):
                 result.update(status=NO_MATE, checked_depth=depth, complete=not unresolved)
-    except _Limit as error:
-        reason = str(error)
-        result.update(reason=reason, complete=False)
-        if reason == "time":
-            result.update(status=UNKNOWN, checked_depth=previous_depth)
-        elif result["status"] != MATE and result["checked_depth"] < max_depth:
-            result["status"] = UNKNOWN
+    except _Limit:
+        result.update(status=UNKNOWN, reason="time", complete=False, checked_depth=previous_depth)
     if result["status"] == UNKNOWN and "reason" not in result:
         result["reason"] = "hidden_information"
     result["proven_actions"] = [{"action": item["action"], "depth": item["depth"]} for item in proofs.values()]
@@ -897,9 +885,9 @@ def run_search(steps, check_cancelled=None):
         result = evaluate_roots(*work, check_cancelled=check_cancelled)
 
 
-def solve_mate(view, attacker=None, *, max_depth=4, min_depth=1, max_nodes=0, time_limit=0,
+def solve_mate(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0,
                classify=False, check_cancelled=None, jobs=0):
     """Prove a sole win within a number of the attacker's complete turns."""
-    steps = mate_steps(view, attacker, max_depth=max_depth, min_depth=min_depth, max_nodes=max_nodes,
+    steps = mate_steps(view, attacker, max_depth=max_depth, min_depth=min_depth,
                        time_limit=time_limit, classify=classify, check_cancelled=check_cancelled, jobs=search_jobs(jobs))
     return run_search(steps, check_cancelled)

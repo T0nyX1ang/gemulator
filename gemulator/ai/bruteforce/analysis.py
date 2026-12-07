@@ -4,8 +4,12 @@ from gemulator.ai.bruteforce import FORCED_LOSS, SAFE, _position, purchase_loss_
 from gemulator.ai.bruteforce.solver import MATE, SKIPPED, mate_steps, move_key, run_search, search_jobs
 from gemulator.rules import describe, legal_moves, reservations
 
-# Depth counts the proving seat's complete turns. Zero disables a budget.
-LIMITS = dict.fromkeys(("standard", "strong", "extreme"), (3, 0, 10))
+# Limits are (complete turns of the proving seat, seconds). Zero disables the timer.
+LIMITS = {
+    "standard": (3, 10),
+    "strong": (3, 10),
+    "extreme": (3, 10)
+}
 _ENDGAME_SCORE = 7
 
 
@@ -16,22 +20,25 @@ def _immediate(seat, move=None):
 
 
 def _probe(view, seat, limits, check_cancelled, jobs, min_depth=1):
-    depth, nodes, seconds = limits
+    depth, seconds = limits
     if view["players"][seat]["score"] < _ENDGAME_SCORE and not view["final_round"]:
         return {"status": SKIPPED, "attacker": seat, "max_depth": depth, "reason": "score_threshold"}
-    return (yield from mate_steps(view, seat, max_depth=depth, min_depth=min_depth, max_nodes=nodes,
+    return (yield from mate_steps(view, seat, max_depth=depth, min_depth=min_depth,
                                  time_limit=seconds, classify=True, check_cancelled=check_cancelled, jobs=jobs))
 
 
-def tactics_steps(view, level, *, check_cancelled=None, jobs=1):
+def tactics_steps(view, level, *, check_cancelled=None, jobs=1, include_openings=False):
     """Match tactical proofs to action indices in live play and replay."""
     actor = view["current_player"]
-    wins = winning_moves(view, check_cancelled=check_cancelled)
+    wins = {} if include_openings else winning_moves(view, check_cancelled=check_cancelled)
     if wins:
         attack = _immediate(actor, wins[min(wins)])
     else:
-        attack = yield from _probe(view, actor, LIMITS[level], check_cancelled, jobs, min_depth=2)
-    wins_found = attack.pop("proven_actions", [])
+        attack = yield from _probe(view, actor, LIMITS[level], check_cancelled, jobs,
+                                   min_depth=1 if include_openings else 2)
+    wins_found = attack.get("proven_actions", ()) if include_openings else attack.pop("proven_actions", ())
+    if include_openings and wins_found:
+        attack["proven_actions"] = [dict(item, explanation=describe(item["action"])) for item in wins_found]
     opponent, choices, defense, losses = None, None, None, {}
     plans = None
     if wins_found:

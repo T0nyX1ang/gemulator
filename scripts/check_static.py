@@ -101,7 +101,9 @@ def check(page, address):
     analysis = page.evaluate("replay.analysis")
     proof = analysis["mate"]["attack"]
     assert (proof["status"], proof["depth"], proof["jobs"]) == ("mate", 2, 5), proof
-    assert [item["action"] for item in analysis["actions"] if item.get("forced_win")] == [proof["line"][0]["action"]]
+    scored = [item for item in analysis["actions"] if item.get("forced_win")]
+    assert len(scored) == len(proof["proven_actions"])
+    assert all(item["score"] == 100 for item in scored)
     evidence = page.locator("#replay-mate-evidence")
     assert evidence.is_visible() and evidence.get_attribute("open") is None
     assert page.locator("#replay-mate-summary").is_hidden()
@@ -109,6 +111,8 @@ def check(page, address):
     assert "+100.0" in page.locator("#replay-score-best").inner_text()
     evidence.locator("summary").click()
     assert evidence.locator("li").first.is_visible()
+    if len(scored) > 1:
+        assert evidence.locator("#replay-mate-first-actions li").count() == len(scored)
     assert page.evaluate("""getComputedStyle(document.querySelector('#replay-mate-line li')).fontSize ===
                             getComputedStyle(document.querySelector('#replay-score-best')).fontSize""")
     page.locator("#replay-ai-level").select_option("strong")
