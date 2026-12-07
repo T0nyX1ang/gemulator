@@ -133,6 +133,26 @@ class MateSolverTests(unittest.TestCase):
         self.assertTrue(report["recommendation"]["forced_win"])
         self.assertEqual(report["actual_operation"]["mate_depth"], 2)
         self.assertEqual(report["actual_operation"]["score"], 100.0)
+        self.assertEqual(report["actual_operation"]["mate"], {"status": MATE, "depth": 2})
+
+    def test_replay_keeps_recorded_proof_when_other_openings_time_out(self):
+        view = engine.snapshot(_two_turn_game())
+        proof = solve_mate(view, max_depth=2, jobs=1)["proven_actions"][-1]
+        actual = {"step": 1, "through_step": 1, "action": proof["action"], "followups": [], "complete": True}
+
+        def limited(search, position, depth, proofs, classify, jobs, preferred_answer=None):
+            if depth == 2:
+                self.assertIn(move_key(actual["action"]), proofs)
+                return (), 1, True
+            return (yield from _root_answers(search, position, depth, proofs, classify, jobs, preferred_answer))
+
+        with patch("gemulator.ai.bruteforce.solver._root_answers", limited), patch.dict(LEVELS, standard=6):
+            report = analyze_position(view, "standard", model=_TakeFirstModel(), actual_operation=actual)
+        self.assertEqual(report["mate"]["attack"]["reason"], "time")
+        self.assertFalse(report["mate"]["attack"]["complete"])
+        scored = report["actual_operation"]
+        self.assertEqual(scored["mate"], {"status": MATE, "depth": 2})
+        self.assertEqual((scored["score"], scored["mate_depth"]), (100.0, 2))
 
     def test_all_proven_openings_receive_full_credit_in_replay(self):
         game = crowded_game(0, nobles=False)
@@ -544,7 +564,7 @@ class AttackOnlyTests(unittest.TestCase):
         self.assertEqual(result["history_length"], 1)
         entry = result["log"][-1]
         self.assertEqual(entry["action"]["return_tokens"], {"blue": 1})
-        self.assertEqual(entry["message"], "从 1 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1。")
+        self.assertEqual(entry["message"], "从 1 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1")
         self.assertEqual(result["last_ai"][0]["explanation"], entry["message"])
         self.assertEqual(store.replay(1)["state"]["current_player"], 1)
 

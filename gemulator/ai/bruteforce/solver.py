@@ -132,6 +132,22 @@ def move_key(move):
     return (move["action"], move.get("card_id"), move.get("level"), noble) + resources
 
 
+def _opening_key(board, move):
+    """Match a recorded choice to its legal representative."""
+    key = move_key(move)
+    kind = move["action"]
+    if kind == "take":
+        taken, returned = move["tokens"], move.get("return_tokens", {})
+        return key[:4] + (tuple(taken.get(color, 0) - returned.get(color, 0) for color in TOKEN_COLORS),)
+    if kind == "buy" and "payment" in move:
+        expected = default_payment(board["players"][move["player_id"]], move["card_id"])
+        if all(move["payment"].get(color, 0) == expected[color] for color in TOKEN_COLORS):
+            return key[:5] + ((),) + key[6:]
+    if kind == "reserve" and not any(move.get("return_tokens", {}).values()):
+        return key[:6] + ((),)
+    return key
+
+
 class _Limit(Exception):
     pass
 
@@ -796,7 +812,7 @@ class _Search:
 
         return sorted(cards, key=priority)
 
-    def after_steps(self, position, move, remaining, refills=None):
+    def after_steps(self, position, move, remaining, refills=None, *, order_refills=False):
         if self.tick():
             yield None
         if move is None:
@@ -862,7 +878,7 @@ class _Search:
             and len(position.pools[tier] if refills is None else refills) > 2
         )
         hint_key = None
-        if public_refill and remaining >= 2 and not IS_MICROPYTHON:
+        if public_refill and remaining >= 2 and (order_refills or not IS_MICROPYTHON):
             hint_key = (board["current_player"], tier, remaining)
             cards = position.pools[tier] if refills is None else refills
             refills = self._order_refills(board, cards, attacking, self.refill_hints.get(hint_key))
@@ -1102,14 +1118,18 @@ def _refill_answer(results, parts):
     return status, longest
 
 
-def _root_answers(search, position, depth, proofs, classify, jobs):
-    """Evaluate independent root actions, reusing shallower positive proofs."""
+def _root_answers(search, position, depth, proofs, classify, jobs, preferred_answer=None):
+    """Evaluate independent root actions, reusing already verified answers."""
+    known = {key: (MATE, proof["line"]) for key, proof in proofs.items() if proof["depth"] <= depth}
+    if preferred_answer is not None:
+        key, verdict, line = preferred_answer
+        known[key] = (verdict, line)
     plans = search.plans(position, depth)
     attacking = position.board["current_player"] == search.attacker
     decisive = None if classify else (MATE if attacking else NO_MATE)
     if jobs > 1 and depth >= 2:
         planned = [(move_key(move) if move is not None else None, assigned, move) for assigned, move in plans]
-        pending = [(index, assigned, move) for index, (key, assigned, move) in enumerate(planned) if key not in proofs]
+        pending = [(index, assigned, move) for index, (key, assigned, move) in enumerate(planned) if key not in known]
         # Keep each refill pool together when native workers already have
         # enough independent moves. This reuses one blank proof per move.
         split_refills = classify and not attacking and depth >= 3 and (IS_MICROPYTHON or len(pending) < jobs * 2)
@@ -1122,8 +1142,9 @@ def _root_answers(search, position, depth, proofs, classify, jobs):
                 search.nodes += nodes
                 answers = []
                 for index, (key, _, move) in enumerate(planned):
-                    if key in proofs:
-                        answers.append((key, move, MATE, proofs[key]["line"]))
+                    if key in known:
+                        verdict, line = known[key]
+                        answers.append((key, move, verdict, line))
                     elif classify or any(part in results for part in parts[index]):
                         verdict, line = _refill_answer(results, parts[index])
                         answers.append((key, move, verdict, line))
@@ -1133,18 +1154,47 @@ def _root_answers(search, position, depth, proofs, classify, jobs):
     def serial():
         for assigned, move in plans:
             key = move_key(move) if move is not None else None
-            proof = proofs.get(key)
-            if proof is None:
+            answer = known.get(key)
+            if answer is None:
                 verdict, line = yield from search.after_steps(assigned, move, depth)
                 search.check_time()
             else:
-                verdict, line = MATE, proof["line"]
+                verdict, line = answer
             yield key, move, verdict, line
 
     return serial(), 1, False
 
 
-def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=True, check_cancelled=None, jobs=1):
+def _check_preferred(search, position, recorded, depths, result, proofs, answers, reach_by_depth):
+    board = position.board
+    kind = recorded["action"]
+    order = ("reserve_deck",) if kind == "reserve" and "level" in recorded else (kind,)
+    opening = _opening_key(board, recorded)
+    move = next((move for move in iter_legal_moves(board, order=order) if _opening_key(board, move) == opening), None)
+    if move is None:
+        return
+    key = move_key(move)
+    for depth in depths:
+        result["preferred_opening"] = {"status": UNKNOWN, "depth": depth}
+        if search.tick():
+            yield None
+        reachable = reach_by_depth[depth] = _could_reach(position, search.attacker, depth)
+        verdict, line = NO_MATE, ()
+        if reachable and any(plan is not None and move_key(plan) == key for _, plan in search.plans(position, depth)):
+            verdict, line = yield from search.after_steps(position, move, depth, order_refills=True)
+            if verdict == NO_MATE:
+                answers[depth] = (key, verdict, line)
+        result["preferred_opening"]["status"] = verdict
+        if verdict == MATE:
+            proofs[key] = {"action": move, "depth": depth, "line": line}
+            result.update(status=MATE, depth=depth, line=_annotated(line))
+            break
+
+
+def mate_steps(
+    view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=True, check_cancelled=None, jobs=1,
+    preferred_action=None,
+):
     """Yield independent root branches and stop at the first proven depth."""
     if not 1 <= min_depth <= max_depth <= 64 or time_limit < 0:
         raise ValueError("Invalid mate search limits")
@@ -1175,11 +1225,16 @@ def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, c
         jobs = 1
     attacking = actor == attacker
     proofs = {}
+    preferred_answers, reach_by_depth = {}, {}
+    previous_depth = 0
+    depths = range(min_depth, max_depth + 1)
     try:
-        for depth in range(min_depth, max_depth + 1):
+        if attacking and preferred_action is not None:
+            yield from _check_preferred(search, position, preferred_action, depths, result, proofs, preferred_answers, reach_by_depth)
+        for depth in depths:
             previous_depth = result["checked_depth"]
             search.tick()
-            reachable = _could_reach(position, attacker, depth)
+            reachable = reach_by_depth[depth] if depth in reach_by_depth else _could_reach(position, attacker, depth)
             search.check_time()
             if not reachable:
                 result.update(status=NO_MATE, checked_depth=depth, complete=True)
@@ -1187,7 +1242,9 @@ def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, c
             result.update(status=UNKNOWN, complete=False, refutation=None)
             proved, refuted, unresolved = False, False, False
             longest = ()
-            answers, used, timed_out = yield from _root_answers(search, position, depth, proofs, classify, jobs)
+            answers, used, timed_out = yield from _root_answers(
+                search, position, depth, proofs, classify, jobs, preferred_answers.get(depth)
+            )
             result["jobs"] = max(result["jobs"], used)
             for answer in answers:
                 if answer is None:
@@ -1197,9 +1254,9 @@ def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, c
                 earlier = proofs.get(key)
                 if verdict == MATE:
                     proved = True
-                    if earlier is None:
+                    if earlier is None or depth < earlier["depth"]:
                         proofs[key] = {"action": move, "depth": depth, "line": line}
-                    if attacking and result["depth"] is None:
+                    if attacking and (result["depth"] is None or depth < result["depth"]):
                         result.update(status=MATE, depth=depth, line=_annotated(line))
                     if len(line) > len(longest):
                         longest = line
@@ -1216,7 +1273,7 @@ def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, c
             if timed_out:
                 raise _Limit("time")
             search.check_time()
-            if (attacking and result["depth"] is not None) or (not attacking and not refuted and not unresolved and proved):
+            if (attacking and proved) or (not attacking and not refuted and not unresolved and proved):
                 result.update(status=MATE, complete=not classify or not unresolved)
                 if not attacking:
                     result["depth"] = depth
@@ -1259,7 +1316,10 @@ def run_search(steps, check_cancelled=None):
         result = evaluate_roots(*work, check_cancelled=check_cancelled)
 
 
-def solve_mate(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=True, check_cancelled=None, jobs=0):
+def solve_mate(
+    view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=True, check_cancelled=None, jobs=0,
+    preferred_action=None,
+):
     """Prove a sole win within a number of the attacker's complete turns."""
     steps = mate_steps(
         view,
@@ -1270,5 +1330,6 @@ def solve_mate(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, c
         classify=classify,
         check_cancelled=check_cancelled,
         jobs=search_jobs(jobs),
+        preferred_action=preferred_action,
     )
     return run_search(steps, check_cancelled)

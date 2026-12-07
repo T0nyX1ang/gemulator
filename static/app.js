@@ -854,6 +854,11 @@ function renderActualOperation() {
   label.textContent = actual.expected ? "复盘重算期望评分" : "复盘重算评分";
   setReplayActualEvaluation(actual);
   const notes = [];
+  if (actual.mate?.status === "no_mate") {
+    notes.push(`已优先验证实战操作：${actual.mate.depth} 手内无必胜策略`);
+  } else if (actual.mate?.status === "unknown" && !actual.forced_win) {
+    notes.push("实战操作的必胜检查未完成，评分为 MCTS 估值");
+  }
   if (actual.expected)
     notes.push("盲抽按当时信息计算期望，不使用后来抽到的卡牌");
   const best = replay.analysis.recommendation?.score;
@@ -907,7 +912,7 @@ function renderMateAnalysis(mate) {
   $("#replay-mate-openings").hidden = !showOpenings;
   $("#replay-mate-first-actions").replaceChildren(...(showOpenings ? openings : []).map((opening) => {
     const element = document.createElement("li");
-    element.textContent = `${mateStepText(opening)} · ${mateDepthLabel(opening.depth)}必胜`;
+    element.textContent = mateStepText(opening);
     return element;
   }));
   line.replaceChildren(...steps.map((step) => {

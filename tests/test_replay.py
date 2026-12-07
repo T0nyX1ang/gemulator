@@ -140,7 +140,7 @@ class ReplayTests(unittest.TestCase):
         entry = finished["log"][1]
         self.assertEqual(entry["action"]["return_tokens"], {"gold": 1})
         self.assertTrue(entry["message"].startswith(f"预留 {card}（"))
-        self.assertTrue(entry["message"].endswith("，获得黄金 x1，归还 金币 x1。"))
+        self.assertTrue(entry["message"].endswith("，获得黄金 ×1，归还 金币 x1"))
         operation = store._actual_operation(0)
         self.assertTrue(operation["complete"])
         self.assertEqual((operation["step"], operation["through_step"]), (1, 1))
@@ -192,6 +192,7 @@ class ReplayTests(unittest.TestCase):
             else:
                 boards.append(self.server.store.read(0))
             entry = state["log"][-1]
+            self.assertTrue(all(not line.endswith("。") for line in entry["message"].splitlines()))
             if command["action"] == "buy":
                 actor = previous["current_player"]
                 spent = {

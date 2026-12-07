@@ -26,7 +26,7 @@ def _immediate(seat, move, view):
     }
 
 
-def _probe(view, limits, check_cancelled, jobs, min_depth):
+def _probe(view, limits, check_cancelled, jobs, min_depth, preferred_action):
     depth, seconds = limits
     seat = view["current_player"]
     if view["viewer"] != seat:
@@ -42,18 +42,19 @@ def _probe(view, limits, check_cancelled, jobs, min_depth):
             classify=True,
             check_cancelled=check_cancelled,
             jobs=jobs,
+            preferred_action=preferred_action,
         )
     )
 
 
-def tactics_steps(view, level, *, check_cancelled=None, jobs=1, include_openings=False):
+def tactics_steps(view, level, *, check_cancelled=None, jobs=1, include_openings=False, preferred_action=None):
     """Find proven openings for the acting seat from its own view."""
     actor = view["current_player"]
     wins = {} if include_openings else winning_moves(view, check_cancelled=check_cancelled)
     if wins:
         attack = _immediate(actor, wins[min(wins)], view)
     else:
-        attack = yield from _probe(view, LIMITS[level], check_cancelled, jobs, min_depth=1 if include_openings else 2)
+        attack = yield from _probe(view, LIMITS[level], check_cancelled, jobs, 1 if include_openings else 2, preferred_action)
     if include_openings:
         if attack.get("proven_actions"):
             attack["proven_actions"] = [

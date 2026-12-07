@@ -215,7 +215,7 @@ def describe_action(move, *, gold=False):
             color, points = COLOR_NAMES[card["bonus"]], card["points"]
             paid = _token_text(move.get("payment") or {}) or "0 枚宝石"
             face = _card_face(card)
-            return f"购买 {cid}（{face}，支付：{paid}）；获得 1 个{color}永久加成和 {points} 点声望。"
+            return f"购买 {cid}（{face}，支付：{paid}）；获得 1 个{color}永久加成和 {points} 点声望"
         detail = f"预留 {card_description(card)}"
     elif kind == "reserve":
         detail = f"从 {move['level']} 级牌堆盲抽并预留一张卡牌"
@@ -224,18 +224,18 @@ def describe_action(move, *, gold=False):
         tokens = _token_text(move["tokens"], gold_name="金币" if kind == "return_tokens" else "黄金")
         detail = f"{verb} {tokens}"
     elif kind == "choose_noble":
-        return f"选择贵族 {move['noble_id']} 来访。"
+        return f"选择贵族 {move['noble_id']} 来访"
     else:
-        return "跳过回合。"
+        return "跳过回合"
     if kind == "reserve" and gold:
-        detail += "，获得黄金 ×1" if cid is None else "，获得黄金 x1"
+        detail += "，获得黄金 ×1"
     returned = move.get("return_tokens") or next(
         (step["tokens"] for step in move.get("followups", ()) if step["action"] == "return_tokens"), None
     )
     returned_text = _token_text(returned, gold_name="金币") if returned else ""
     if returned_text:
         detail += f"，归还 {returned_text}"
-    return detail + "。"
+    return detail
 
 
 def _log(game, message, player_id="current"):
@@ -290,7 +290,7 @@ def _claim_noble(game, noble_id, record_log=True):
     game["nobles"].remove(noble_id)
     player["nobles"].append(noble_id)
     if record_log:
-        _log(game, f"{NOBLES[noble_id]['name']} 来访，获得 3 点声望。")
+        _log(game, f"{NOBLES[noble_id]['name']} 来访，获得 3 点声望")
 
 
 def _finish_turn(game, record_log=True):
@@ -304,7 +304,7 @@ def _finish_turn(game, record_log=True):
         game["phase"] = "finished"
         if record_log:
             _log(
-                game, "对局结束：" + "、".join(game["players"][i]["name"] for i in game["winners"]) + "获胜。", player_id=None
+                game, "对局结束：" + "、".join(game["players"][i]["name"] for i in game["winners"]) + "获胜", player_id=None
             )
     else:
         game["current_player"] = 1 - game["current_player"]
@@ -468,7 +468,7 @@ def apply_action(original, action, *, simulate=False, record_log=True):
         _resolve_turn(game, record_log)
     elif kind == "pass" and _can_pass(game, player):
         if record_log:
-            _log(game, "没有可执行的行动，跳过本回合。")
+            _log(game, "没有可执行的行动，跳过本回合")
         _resolve_turn(game, record_log)
     else:
         raise RuleError("当前不能执行这项操作。")
