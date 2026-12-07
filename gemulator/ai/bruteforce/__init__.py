@@ -1,4 +1,4 @@
-"""Prove immediate wins and screen first-seat moves for losing replies."""
+"""Prove immediate wins using only information available to the acting seat."""
 
 from gemulator.catalog import CARDS, COLORS
 from gemulator.engine import NOBLE_POINTS, TARGET_SCORE, _card_totals, _eligible_noble_ids, affordable, eligible_nobles, score
@@ -144,54 +144,3 @@ def winning_moves(view, *, check_cancelled=None):
         proven = {move_key(item["action"]) for item in result["proven_actions"]}
         wins.update((index, move) for index, move in deferred.items() if move_key(move) in proven)
     return wins
-
-
-def purchase_loss_statuses(view, *, check_cancelled=None):
-    """Classify each legal move, in legal_moves order, using the actor's information.
-
-    An empty tuple means the screen can be skipped. Each other result says
-    whether a sole opponent win by purchasing on the next turn is impossible,
-    possible in some hidden completions, or inevitable across all completions.
-    """
-    if view["current_player"] != 0 or view["viewer"] != 0 or view["phase"] == "finished":
-        return ()
-    first, second = view["players"]
-    goal = 0 if view["final_round"] else TARGET_SCORE
-    minimum = max(goal, first["score"])
-    noble_ceiling = NOBLE_POINTS if view["nobles"] else 0
-    if second["score"] + _MAX_CARD_POINTS + noble_ceiling < minimum:
-        return ()
-    if any(cid is None for _, cid in reservations(first)):
-        return ()
-
-    game, unseen = _position(view)
-    replies = _SecondSeatReplies(game, unseen)
-    if not replies.buys_reaching(minimum, game["nobles"]):
-        return ()
-
-    by_action = {}
-    statuses = []
-    for move in legal_moves(game):
-        kind, cid = move["action"], move.get("card_id")
-        noble = move["followups"][0]["noble_id"] if move.get("followups") else move.get("noble_id")
-        key = (kind, cid, noble)
-        if key not in by_action:
-            if check_cancelled is not None:
-                check_cancelled()
-            after = advance(game, move)
-            player = after["players"][0]
-            # Ties go to the seat with fewer cards, including the reply's purchase.
-            points_needed = score(player) + (replies.card_count + 1 >= len(player["cards"]))
-            eligible = eligible_nobles(after) if after["phase"] == "return_tokens" else ()
-            if eligible:
-                required = max(goal, points_needed + NOBLE_POINTS)
-                possible = {
-                    replies.availability(replies.buys_reaching(required, [n for n in after["nobles"] if n != picked]), cid)
-                    for picked in eligible
-                }
-                by_action[key] = possible.pop() if len(possible) == 1 else POSSIBLE_LOSS
-            else:
-                required = max(goal, points_needed)
-                by_action[key] = replies.availability(replies.buys_reaching(required, after["nobles"]), cid)
-        statuses.append(by_action[key])
-    return tuple(statuses)

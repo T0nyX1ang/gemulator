@@ -898,17 +898,22 @@ function renderMateAnalysis(mate) {
   const summary = $("#replay-mate-summary");
   const evidence = $("#replay-mate-evidence");
   const line = $("#replay-mate-line");
-  const proofs = [mate?.attack, mate?.opponent].filter((item) => item && item.status !== "skipped");
-  const proved = proofs.find((item) => item.line?.length && (item.status === "mate" || item.proven_actions?.length));
-  const statuses = proofs.filter((item) => item !== proved || item.status !== "mate");
-  summary.hidden = !statuses.length;
-  summary.textContent = statuses.map((item) => {
-    const name = state.players[item.attacker].name;
-    if (item.status === "mate") return `${name}${mateDepthLabel(item.depth)}必胜`;
-    if (item.status === "no_mate") return `${name}在 ${item.checked_depth} 手内无必胜策略`;
-    const reason = { time: "达到限时", attacker_private_cards: "攻方盲预留不可见" }[item.reason];
-    return `${name}的必胜检查未判定${reason ? `（${reason}）` : ""}`;
-  }).join(" · ");
+  const attack = mate?.attack;
+  const proved = attack?.line?.length && (attack.status === "mate" || attack.proven_actions?.length) ? attack : null;
+  let status = "";
+  if (attack && attack.status !== "skipped" && (attack !== proved || attack.status !== "mate")) {
+    const name = state.players[attack.attacker].name;
+    if (attack.status === "no_mate") {
+      status = `${name}在 ${attack.checked_depth} 手内无必胜策略`;
+    } else if (attack.status === "mate") {
+      status = `${name}${mateDepthLabel(attack.depth)}必胜`;
+    } else {
+      const reason = attack.reason === "time" ? "（达到限时）" : "";
+      status = `${name}的必胜检查未判定${reason}`;
+    }
+  }
+  summary.hidden = !status;
+  summary.textContent = status;
   const steps = proved?.line ?? [];
   evidence.hidden = !steps.length;
   $("#replay-mate-evidence-title").textContent = proved

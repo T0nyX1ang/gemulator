@@ -127,6 +127,15 @@ def check(page, address):
     page.locator("#replay-ai-level").select_option("strong")
     page.wait_for_function("replay?.analysisStatus === 'ready' && replay.analysis.level === 'strong'")
     assert evidence.get_attribute("open") is None
+    public_report = page.evaluate("""async () => {
+        const query = new URLSearchParams({step: 0, viewer: 0, game_id: state.id,
+            session_id: state.session_id, level: 'standard'});
+        return Gemulator.request('/api/replay-analysis?' + query);
+    }""")
+    assert list(public_report["mate"]) == ["attack"]
+    assert public_report["mate"]["attack"]["reason"] == "actor_view_required"
+    assert public_report["win_rate"]["method"] == "model"
+    assert all(item["action"].get("card_id") != "c23" and not item.get("forced_win") for item in public_report["actions"])
     page.locator("#replay-exit").click()
 
     full = new_game(seed=15)
