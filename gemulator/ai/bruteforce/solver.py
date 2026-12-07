@@ -8,8 +8,6 @@ from gemulator.engine import (
     _CARD_COSTS,
     NOBLE_POINTS,
     TARGET_SCORE,
-    _buyable_cards,
-    _can_pay,
     _card_totals,
     _eligible_noble_ids,
     affordable,
@@ -41,6 +39,16 @@ _MAX_CARD_POINTS = max(_CARD_POINTS.values())
 _CARDS_AT_LEAST = tuple(
     tuple(cid for cid, points in _CARD_POINTS.items() if points >= needed) for needed in range(_MAX_CARD_POINTS + 1)
 )
+_CARD_FROM_BIT = {bit: cid for cid, bit in _CARD_BIT.items()}
+_POINT_MASKS = tuple(sum(_CARD_BIT[cid] for cid in cards) for cards in _CARDS_AT_LEAST)
+_BONUS_MASKS = tuple(sum(_CARD_BIT[cid] for cid in CARDS if _CARD_BONUSES[cid] == i) for i in range(len(COLORS)))
+_COST_MASKS = tuple(
+    tuple(
+        sum(_CARD_BIT[cid] for cid, cost in _CARD_COSTS.items() if cost[i] <= amount)
+        for amount in range(max(cost[i] for cost in _CARD_COSTS.values()) + 1)
+    )
+    for i in range(len(COLORS))
+)
 _TIER_MASKS = {tier: sum(_CARD_BIT[cid] for cid, level in _CARD_TIER.items() if level == tier) for tier in TIERS}
 _MAX_MEMO_STATES = 32768 if IS_MICROPYTHON else 65536
 _MAX_MOVE_HINTS = 1024
@@ -50,6 +58,46 @@ _BROWSER_SLICE_NODES = 4096 if IS_MICROPYTHON else 0
 @lru_cache(maxsize=1024)
 def _pack_cards(cards):
     return bytes(sorted(_CARD_ID[cid] for cid in cards))
+
+
+@lru_cache(maxsize=2048)
+def _card_mask(cards):
+    return sum(_CARD_BIT[cid] for cid in cards)
+
+
+def _mask_cards(mask):
+    while mask:
+        bit = mask & -mask
+        yield _CARD_FROM_BIT[bit]
+        mask ^= bit
+
+
+@lru_cache(maxsize=4096)
+def _payable_mask(resources, gold):
+    """Intersect cost masks with a shared gold budget across colors."""
+    if not gold:
+        mask = _POINT_MASKS[0]
+        for i, limits in enumerate(_COST_MASKS):
+            mask &= limits[min(resources[i], len(limits) - 1)]
+        return mask
+
+    payable = [_POINT_MASKS[0]] * (gold + 1)
+    for i, limits in enumerate(_COST_MASKS):
+        held = resources[i]
+        maximum = len(limits) - 1 - held
+        if maximum <= 0:
+            continue
+        # Descending budgets keep smaller entries at the previous color.
+        for budget in range(gold, -1, -1):
+            mask = payable[budget] & limits[held]
+            for used in range(1, min(budget, maximum) + 1):
+                mask |= payable[budget - used] & limits[held + used]
+            payable[budget] = mask
+    return payable[gold]
+
+
+def _payable_with(owned, held):
+    return _payable_mask(tuple(count + held[i] for i, count in enumerate(owned)), held[-1])
 
 
 def move_key(move):
@@ -92,9 +140,24 @@ class _Position:
             pool_mask if pool_mask is not None else sum(_CARD_BIT[cid] for cards in pools.values() for cid in cards)
         )
         self.final_replies = None
+        self._market_mask = None
         # In a blank proof, unknown public slots count against the stock,
         # but their representative cards are absent from the engine board.
         self.blanks = blanks
+
+    def known_stock(self, player):
+        if self._market_mask is None:
+            market = self.board["market"]
+            self._market_mask = (
+                _card_mask(tuple(market["1"])) | _card_mask(tuple(market["2"])) | _card_mask(tuple(market["3"]))
+            )
+        return self._market_mask | _card_mask(tuple(player["reserved"]))
+
+    def possible_stock(self, player):
+        stock = self.known_stock(player)
+        for tier in _unknown_purchase_tiers(self, player):
+            stock |= self.pool_mask & _TIER_MASKS[tier]
+        return stock
 
     def swapped(self, defender, slot, deck_card):
         board = self.board
@@ -209,19 +272,6 @@ def _unknown_purchase_tiers(position, player):
     return tiers
 
 
-def _reachable_buys(position, player, owned):
-    """Cards the defender can buy now in at least one hidden completion."""
-    yield from _buyable_cards(position.board, player)
-    tiers = _unknown_purchase_tiers(position, player)
-    if tiers:
-        tokens = player["tokens"]
-        resources = tuple(owned[i] + tokens[color] for i, color in enumerate(COLORS))
-        for tier in tiers:
-            for cid in position.pools[tier]:
-                if cid not in position.hidden and _can_pay(_CARD_COSTS[cid], resources, tokens["gold"]):
-                    yield cid
-
-
 def _required(board, attacker):
     return max(0 if board["final_round"] else TARGET_SCORE, score(board["players"][1 - attacker]))
 
@@ -247,12 +297,7 @@ def _could_score_in_one_turn(position, seat, required):
     buys = _final_purchase_mask(owned, held, required - points, nobles)
     if not buys:
         return False
-    stock = sum(_CARD_BIT[cid] for cid in _visible(board) + player["reserved"])
-    if not current:
-        stock |= position.pool_mask
-    else:
-        for tier in _unknown_purchase_tiers(position, player):
-            stock |= position.pool_mask & _TIER_MASKS[tier]
+    stock = position.possible_stock(player) if current else position.known_stock(player) | position.pool_mask
     return bool(stock & buys)
 
 
@@ -271,19 +316,18 @@ def _noble_counts_after_buy(owned, nobles):
 
 
 @lru_cache(maxsize=4096)
-def _final_purchase_mask(owned, held, needed, nobles):
+def _scoring_purchases(owned, needed, nobles, noble_limit):
     possible = 0
-    prices = _discounted_prices(owned)
-    bonuses = _noble_counts_after_buy(owned, nobles)
-    minimum = max(0, needed - NOBLE_POINTS * bool(max(bonuses)))
-    if minimum > _MAX_CARD_POINTS:
-        return 0
-    for cid in _CARDS_AT_LEAST[minimum]:
-        if _CARD_POINTS[cid] + NOBLE_POINTS * bool(bonuses[_CARD_BONUSES[cid]]) >= needed and _can_pay(
-            prices[cid], held, held[-1]
-        ):
-            possible |= _CARD_BIT[cid]
+    for bonus, count in enumerate(_noble_counts_after_buy(owned, nobles)):
+        minimum = max(0, needed - NOBLE_POINTS * min(noble_limit, count))
+        if minimum <= _MAX_CARD_POINTS:
+            possible |= _BONUS_MASKS[bonus] & _POINT_MASKS[minimum]
     return possible
+
+
+def _final_purchase_mask(owned, held, needed, nobles):
+    scoring = _scoring_purchases(owned, needed, nobles, 1)
+    return (scoring & _payable_with(owned, held)) if scoring else 0
 
 
 def _second_seat_finish_mask(board):
@@ -372,28 +416,15 @@ def _first_of_two_buys(owned, held, required, nobles, stock):
     if minimum > _MAX_CARD_POINTS:
         return ()
     prices = _discounted_prices(owned)
-    for cid in _CARDS_AT_LEAST[minimum]:
-        if not stock & _CARD_BIT[cid]:
-            continue
+    first = stock & _POINT_MASKS[minimum] & _payable_with(owned, held)
+    for cid in _mask_cards(first):
         price = prices[cid]
         left = tuple(held[i] - cost for i, cost in enumerate(price))
         gold = held[-1] + sum(min(0, count) for count in left)
-        if gold < 0:
-            continue
         colored = tuple(max(0, count) for count in left)
         discounts = _with_bonus(owned, _CARD_BONUSES[cid])
-        discounted = _discounted_prices(discounts)
-        needed = tuple(
-            required - _CARD_POINTS[cid] - NOBLE_POINTS * min(2, count) for count in _noble_counts_after_buy(discounts, nobles)
-        )
-        minimum_second = max(0, min(needed))
-        if minimum_second <= _MAX_CARD_POINTS and any(
-            other != cid
-            and stock & _CARD_BIT[other]
-            and _CARD_POINTS[other] >= needed[_CARD_BONUSES[other]]
-            and _can_pay(discounted[other], colored, gold)
-            for other in _CARDS_AT_LEAST[minimum_second]
-        ):
+        second = (stock ^ _CARD_BIT[cid]) & _scoring_purchases(discounts, required - _CARD_POINTS[cid], nobles, 2)
+        if second and second & _payable_with(discounts, colored + (gold,)):
             possible.append(cid)
     return tuple(possible)
 
@@ -411,8 +442,7 @@ def _two_turn_buys(position, attacker, required):
     current = board["current_player"] == attacker
     pending = current and board["phase"] != "action"
     reserved = player["reserved"]
-    visible = sum(_CARD_BIT[cid] for cid in _visible(board) + reserved)
-    stock = visible | position.pool_mask
+    stock = position.known_stock(player) | position.pool_mask
     if pending:
         supply = (0,) * len(TOKEN_COLORS)
     elif current:
@@ -428,8 +458,7 @@ def _two_turn_buys(position, attacker, required):
     possible = _first_of_two_buys(owned, held, needed, nobles, stock)
     if not current:
         return possible
-    for tier in _unknown_purchase_tiers(position, player):
-        visible |= position.pool_mask & _TIER_MASKS[tier]
+    visible = position.possible_stock(player)
     return tuple(cid for cid in possible if visible & _CARD_BIT[cid])
 
 
@@ -563,11 +592,13 @@ class _Search:
                     yield position, move
 
     def _blank_plans(self, position, order, resource_variants):
-        player = position.board["players"][self.defender]
-        owned, _ = _card_totals(tuple(player["cards"]))
-        tokens = player["tokens"]
-        resources = tuple(owned[i] + tokens[color] for i, color in enumerate(COLORS))
         buying = order == ("buy",)
+        payable = _POINT_MASKS[0]
+        if buying:
+            player = position.board["players"][self.defender]
+            owned, _ = _card_totals(tuple(player["cards"]))
+            held = tuple(player["tokens"][c] for c in TOKEN_COLORS)
+            payable = _payable_with(owned, held)
         for index, tier in enumerate(TIERS):
             if not position.blanks[index]:
                 continue
@@ -576,7 +607,7 @@ class _Search:
             if not buying and position.board["decks"][tier]:
                 continue
             for cid in position.pools[tier]:
-                if buying and not _can_pay(_CARD_COSTS[cid], resources, tokens["gold"]):
+                if not _CARD_BIT[cid] & payable:
                     continue
                 assigned = position.show_blank(self.defender, index, tier, cid)
                 for move in iter_legal_moves(
@@ -733,27 +764,26 @@ class _Search:
         nobles = tuple(board["nobles"])
         points = score(attacker)
         owned, _ = _card_totals(tuple(attacker["cards"]))
-        attacker_nobles = _nobles_by_bonus(owned, nobles)
-        buys = [
-            cid
-            for cid in _buyable_cards(board, attacker)
-            if points + _CARD_POINTS[cid] + NOBLE_POINTS * bool(attacker_nobles[_CARD_BONUSES[cid]]) >= TARGET_SCORE
-        ]
+        held = tuple(attacker["tokens"][c] for c in TOKEN_COLORS)
+        buys = position.known_stock(attacker) & _final_purchase_mask(owned, held, TARGET_SCORE - points, nobles)
         if not buys:
             return False
-        if (
-            len(buys) == 1
-            and buys[0] not in attacker["reserved"]
-            and (len(defender["reserved"]) < 3 or affordable(defender, buys[0]))
-        ):
+        held_cards = _card_mask(tuple(attacker["reserved"]))
+        single_market_buy = not (buys & (buys - 1)) and not (buys & held_cards)
+        can_reserve = len(defender["reserved"]) < 3
+        if single_market_buy and can_reserve:
+            return False
+        defender_owned, _ = _card_totals(tuple(defender["cards"]))
+        defender_held = tuple(defender["tokens"][c] for c in TOKEN_COLORS)
+        defender_payable = _payable_with(defender_owned, defender_held)
+        if single_market_buy and buys & defender_payable:
             return False
 
-        defender_owned, _ = _card_totals(tuple(defender["cards"]))
         defender_nobles = _nobles_by_bonus(defender_owned, nobles)
         claimed = set(_eligible_noble_ids(defender_owned, nobles))
         gain = NOBLE_POINTS * bool(claimed)
-        defender_buys = set(_reachable_buys(position, defender, defender_owned))
-        for cid in defender_buys:
+        defender_buys = defender_payable & position.possible_stock(defender)
+        for cid in _mask_cards(defender_buys):
             eligible = defender_nobles[_CARD_BONUSES[cid]]
             gain = max(gain, _CARD_POINTS[cid] + NOBLE_POINTS * bool(eligible))
             claimed.update(eligible)
@@ -762,7 +792,11 @@ class _Search:
             return False
 
         guaranteed, best, second = 0, 0, 0
-        for cid in buys:
+        attacker_nobles = _nobles_by_bonus(owned, nobles)
+        protected = held_cards
+        if not can_reserve:
+            protected |= buys & ~defender_buys
+        for cid in _mask_cards(buys):
             eligible = attacker_nobles[_CARD_BONUSES[cid]]
             # The defender claims at most one noble, even across all possible
             # purchases of undisclosed reservations.
@@ -772,7 +806,7 @@ class _Search:
                 second, best = best, total
             else:
                 second = max(second, total)
-            if cid in attacker["reserved"] or (len(defender["reserved"]) == 3 and cid not in defender_buys):
+            if protected & _CARD_BIT[cid]:
                 guaranteed = max(guaranteed, total)
         guaranteed = max(guaranteed, second)
         if guaranteed < TARGET_SCORE or guaranteed <= reach:
@@ -928,7 +962,10 @@ def _root_answers(search, position, depth, proofs, classify, jobs):
     if jobs > 1 and depth >= 2:
         planned = [(move_key(move) if move is not None else None, assigned, move) for assigned, move in plans]
         pending = [(index, assigned, move) for index, (key, assigned, move) in enumerate(planned) if key not in proofs]
-        tasks, parts = _root_tasks(pending, jobs, classify and not attacking and depth >= 3)
+        # Keep each refill pool together when native workers already have
+        # enough independent moves. This reuses one blank proof per move.
+        split_refills = classify and not attacking and depth >= 3 and (IS_MICROPYTHON or len(pending) < jobs * 2)
+        tasks, parts = _root_tasks(pending, jobs, split_refills)
         if len(tasks) > 1:
             search.check_time()
             evaluated = yield (search.attacker, depth, tasks, jobs, decisive, search.deadline)

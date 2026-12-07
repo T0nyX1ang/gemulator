@@ -107,6 +107,9 @@ def check(page, address):
     analysis = page.evaluate("replay.analysis")
     proof = analysis["mate"]["attack"]
     assert (proof["status"], proof["depth"], proof["jobs"]) == ("mate", 2, 5), proof
+    assert analysis["win_rate"] == {"method": "forced", "probabilities": [0, 1, 0]}
+    win_rate = page.locator("#win-rate-result").inner_text()
+    assert "已证明必胜" in win_rate and "玩家二胜率 100.0%" in win_rate
     scored = [item for item in analysis["actions"] if item.get("forced_win")]
     assert len(scored) == len(proof["proven_actions"])
     assert all(item["score"] == 100 for item in scored)

@@ -1,7 +1,7 @@
 """Shared playing and replay evaluation for the native and browser games."""
 
 from gemulator.ai.bruteforce.analysis import tactics_steps
-from gemulator.ai.bruteforce.solver import run_search, search_jobs
+from gemulator.ai.bruteforce.solver import MATE, run_search, search_jobs
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.board import encode_board, prepare_draw
 from gemulator.ai.mcts.search import WORLD_SEEDS, Decision, MCTSSearch, SearchSettings, check_cancelled, terminal_winners
@@ -170,13 +170,22 @@ def _entry(move, item, mate_depth):
     return result
 
 
-def _win_rate(view, tree=None):
+def _win_rate(view, tree=None, *, mate=None, defense=None):
     if view["phase"] == "finished":
         winners = view["winners"]
         return {
             "method": "terminal",
             "probabilities": [float(winners == [0]), float(winners == [1]), float(len(winners) == 2)],
         }
+    if mate is not None:
+        attack, opponent = mate["attack"], mate["opponent"]
+        actor = view["current_player"]
+        # One proven opening is sufficient for the mover. For the opponent,
+        # every legal move must lose, even if some losses were proved earlier.
+        if attack["status"] == MATE or attack.get("proven_actions"):
+            return {"method": "forced", "probabilities": [float(actor == 0), float(actor == 1), 0.0]}
+        if (opponent is not None and opponent["status"] == MATE) or defense in ("unavoidable", "mate_unavoidable"):
+            return {"method": "forced", "probabilities": [float(actor == 1), float(actor == 0), 0.0]}
     # Use the same public board from either seat, regardless of the action analysis scope.
     public = public_view(view)
     boards = [encode_board(sample_position(public, random.Random(seed))) for seed in WORLD_SEEDS[: tree.settings.worlds]]
@@ -329,7 +338,7 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
             take_options[key] = item
     result["take_options"] = list(take_options.values())
     result["actual_operation"] = _actual(actual_operation, known, board, ratings, view, mate_depths)
-    result["win_rate"] = _win_rate(view, tree)
+    result["win_rate"] = _win_rate(view, tree, mate=result["mate"], defense=defense)
     stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
     return result
 

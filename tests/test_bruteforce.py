@@ -1,4 +1,5 @@
 import os
+import random
 import unittest
 from copy import deepcopy
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from gemulator.ai.bruteforce.solver import (
     MATE,
     NO_MATE,
     UNKNOWN,
+    _payable_mask,
     _Position,
     _position,
     _refill_answer,
@@ -80,6 +82,19 @@ def _two_turn_game():
 
 
 class MateSolverTests(unittest.TestCase):
+    def test_payable_card_mask_matches_the_engine_with_shared_gold(self):
+        rng = random.Random(27)
+        for _ in range(128):
+            resources = tuple(rng.randrange(8) for _ in COLORS)
+            gold = rng.randrange(6)
+            expected = {
+                cid
+                for cid, card in CARDS.items()
+                if sum(max(0, card["cost"][color] - resources[i]) for i, color in enumerate(COLORS)) <= gold
+            }
+            mask = _payable_mask(resources, gold)
+            self.assertEqual({cid for cid in CARDS if mask & (1 << int(cid[1:]))}, expected)
+
     def test_automatic_search_starts_at_seven_prestige(self):
         game = engine.new_game(seed=42)
         for cid in ("c70", "c82"):
@@ -111,6 +126,7 @@ class MateSolverTests(unittest.TestCase):
         self.assertEqual(report["recommendation"]["action"], decision.action)
         self.assertEqual(report["recommendation"]["score"], 100.0)
         self.assertEqual(report["mate"]["attack"]["depth"], 2)
+        self.assertEqual(report["win_rate"], {"method": "forced", "probabilities": [0.0, 1.0, 0.0]})
         self.assertEqual(report["recommendation"]["action"], report["mate"]["attack"]["line"][0]["action"])
         self.assertTrue(report["recommendation"]["forced_win"])
         self.assertEqual(report["actual_operation"]["mate_depth"], 2)
@@ -158,6 +174,10 @@ class MateSolverTests(unittest.TestCase):
             self.assertLess(replay["actual_operation"]["score"], 100.0)
             self.assertTrue(report(first)["actual_operation"]["forced_win"])
             alternative = report(equivalent)["actual_operation"]
+            attack.update(status=UNKNOWN, complete=False, reason="time")
+            self.assertEqual(report(first)["win_rate"], {"method": "forced", "probabilities": [1.0, 0.0, 0.0]})
+            attack["proven_actions"] = []
+            self.assertEqual(report(first)["win_rate"]["method"], "model")
         self.assertTrue(alternative["forced_win"])
         self.assertEqual(alternative["score"], 100.0)
 
@@ -421,11 +441,22 @@ class PurchaseDefenseTests(unittest.TestCase):
         self.assertEqual(decision.action["action"], "reserve")
         self.assertNotIn("return_tokens", decision.action)
         self.assertEqual(replay["recommendation"]["action"], decision.action)
+        self.assertEqual(replay["win_rate"]["method"], "model")
         self.assertGreater(replay["actual_operation"]["visits"], 0)
         self.assertFalse(replay["actual_operation"].get("forced_loss"))
         self.assertEqual(
             replay["actual_operation"]["score"], next(item["score"] for item in replay["actions"] if item["action"] == take)
         )
+
+    def test_unavoidable_opponent_win_overrides_the_replay_model(self):
+        game = _late_game()
+        game["decks"]["1"].remove("c23")
+        game["players"][1]["reserved"].append("c23")
+        game["players"][1]["public_reserved"].append("c23")
+        with patch.dict(LEVELS, standard=6):
+            replay = analyze_position(engine.snapshot(game), "standard", model=_TakeFirstModel())
+        self.assertEqual(replay["stats"]["defense"], "unavoidable")
+        self.assertEqual(replay["win_rate"], {"method": "forced", "probabilities": [0.0, 1.0, 0.0]})
 
     def test_ai_chooses_a_return_after_the_actual_reservation(self):
         game = engine.new_game(seed=42)
