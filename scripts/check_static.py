@@ -30,8 +30,10 @@ class Handler(StaticHandler):
 
 
 def browser_options():
-    for candidate in (Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Google/Chrome/Application/chrome.exe",
-                      Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe"):
+    for candidate in (
+        Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Google/Chrome/Application/chrome.exe",
+        Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
+    ):
         if candidate.is_file():
             return {"executable_path": str(candidate)}
     return {}
@@ -42,7 +44,8 @@ def check(page, address):
     page.wait_for_function("Gemulator.engine === 'micropython' && typeof state !== 'undefined' && state !== null")
     assert page.locator(".gem-card").count() == 12
     assert page.locator("#nobles .noble-name").all_text_contents() == page.evaluate(
-        "state.nobles.map(({id}) => '贵族 ' + id.slice(1))")
+        "state.nobles.map(({id}) => '贵族 ' + id.slice(1))"
+    )
     names = ["标准思考", "深度思考", "极限思考"]
     for select in ("#ai-level-0", "#ai-level-1", "#replay-ai-level"):
         assert [s.strip() for s in page.locator(f"{select} option").all_text_contents()] == names
@@ -90,12 +93,15 @@ def check(page, address):
 
     mate_board = _two_turn_game()
     mate_board.pop("log")
-    page.evaluate("""async (initial) => {
+    page.evaluate(
+        """async (initial) => {
         const s = await Gemulator.getState();
         const record = {schema:3, initial, actions:[], controllers:['human','ai'], ai_levels:['strong','strong']};
         const prepared = await Gemulator.request('/api/record/import', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
         acceptState(prepared, {handoff:false});
-    }""", mate_board)
+    }""",
+        mate_board,
+    )
     page.locator("#replay-button").click()
     page.wait_for_function("replay?.analysisStatus === 'ready'")
     analysis = page.evaluate("replay.analysis")
@@ -126,12 +132,15 @@ def check(page, address):
         full["bank"][color] = 2
     full["players"][1]["reserved"].append(full["decks"]["2"].pop())
     full.pop("log")
-    page.evaluate("""async (initial) => {
+    page.evaluate(
+        """async (initial) => {
         const s = await Gemulator.getState();
         const record = {schema:3, initial, actions:[], controllers:['human','ai'], ai_levels:['standard','standard']};
         const next = await Gemulator.request('/api/record/import', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
         acceptState(next, {handoff:false});
-    }""", full)
+    }""",
+        full,
+    )
     for color in ("white", "green", "red"):
         page.locator(f'.bank-token[data-color="{color}"]').click()
     page.locator("#take-confirm").click()
@@ -156,7 +165,8 @@ def check(page, address):
     actions = page.evaluate("state.log.slice(1).map(entry => entry.action.action)")
     assert actions == ["reserve", "return_tokens"]
 
-    report = page.evaluate("""async (initial) => {
+    report = page.evaluate(
+        """async (initial) => {
         const post = (path, body) => Gemulator.request(path, {method:'POST', body:JSON.stringify(body)});
         let s = await Gemulator.getState();
         const record = {schema:3, initial, actions:[], controllers:['ai','ai'], ai_levels:['extreme','standard']};
@@ -174,7 +184,9 @@ def check(page, address):
         }
         return {hardest, took, game_ms:performance.now() - startGame, phase:selfPlay.phase, turns, winners:selfPlay.winners,
             scores:selfPlay.players.map(player => player.score)};
-    }""", full)
+    }""",
+        full,
+    )
     assert report["hardest"]["simulations"] == 1600 and report["hardest"]["root_candidates"] == 119
     assert report["phase"] == "finished" and report["winners"], report
     report["mate_workers"] = proof["jobs"]

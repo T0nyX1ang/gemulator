@@ -44,15 +44,20 @@ def _position(game):
         slots = [str(_number(cid)) for cid in game["market"][tier]]
         slots.extend(["-"] * (4 - len(slots)))
         rows.append(f"L{tier}[{','.join(slots)}]")
-    spn = [f"bank:{_counts(game['bank'])}", f"visible:{''.join(rows)}",
-           "decks:" + ",".join(str(len(game["decks"][tier])) for tier in _TIERS),
-           f"nobles:[{_ids(game['nobles'])}]"]
+    spn = [
+        f"bank:{_counts(game['bank'])}",
+        f"visible:{''.join(rows)}",
+        "decks:" + ",".join(str(len(game["decks"][tier])) for tier in _TIERS),
+        f"nobles:[{_ids(game['nobles'])}]",
+    ]
     for seat, player in enumerate(game["players"]):
         public = set(player.get("public_reserved", ()))
         reserved = ",".join(f"{'' if cid in public else '?C'}{_number(cid)}" for cid in player["reserved"])
-        spn.append(f"P{seat}:gems:{_counts(player['tokens'])};bonuses:{_counts(bonuses(player), include_gold=False)};"
-                   f"points:{score(player)};nobles:[{_ids(player['nobles'])}];"
-                   f"reserved:[{reserved}];bought:[{_ids(player['cards'])}]")
+        spn.append(
+            f"P{seat}:gems:{_counts(player['tokens'])};bonuses:{_counts(bonuses(player), include_gold=False)};"
+            f"points:{score(player)};nobles:[{_ids(player['nobles'])}];"
+            f"reserved:[{reserved}];bought:[{_ids(player['cards'])}]"
+        )
     spn.append(str(game["current_player"]))
     return " | ".join(spn)
 
@@ -149,10 +154,20 @@ def render_kifu(record, *, date=None, source_sha256=None):
             raise ValueError("已结束的录像缺少对局结果。")
         result = "DRAW" if len(winners) == 2 else f"P{winners[0]}_WIN"
     scores = " ".join(f"P{seat}={score(player)}" for seat, player in enumerate(final["players"]))
-    return "\n".join([*headers, "", f"Position: {_position(initial)}", "",
-                      *(f"{i}. {move}" for i, move in enumerate(moves, 1)),
-                      "", f"Result: {result}", f"FinalScores: {scores}",
-                      f"TotalTurns: {final['players'][1]['turns']}", ""])
+    return "\n".join(
+        [
+            *headers,
+            "",
+            f"Position: {_position(initial)}",
+            "",
+            *(f"{i}. {move}" for i, move in enumerate(moves, 1)),
+            "",
+            f"Result: {result}",
+            f"FinalScores: {scores}",
+            f"TotalTurns: {final['players'][1]['turns']}",
+            "",
+        ]
+    )
 
 
 def _date(path):
@@ -172,8 +187,9 @@ def main(argv=None):
         if output.resolve() == args.record.resolve() or (output.exists() and output.samefile(args.record)):
             raise ValueError("输出路径不能与原录像相同。")
         data = args.record.read_bytes()
-        text = render_kifu(json.loads(data.decode("utf-8-sig")), date=_date(args.record),
-                           source_sha256=hashlib.sha256(data).hexdigest())
+        text = render_kifu(
+            json.loads(data.decode("utf-8-sig")), date=_date(args.record), source_sha256=hashlib.sha256(data).hexdigest()
+        )
         output.write_text(text, encoding="utf-8", newline=os.linesep)
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
         parser.exit(1, f"转换失败，{error}\n")

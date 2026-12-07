@@ -161,8 +161,9 @@ def dropout(source, probability, rng, factor):
     np = load_numpy()
     rows = source.rows
     # Keep the same random stream and board order as the list implementation.
-    mask = np.fromiter((rng.random() >= probability for _ in range(rows.size)),
-                       dtype=np.bool_, count=rows.size).reshape(rows.shape)
+    mask = np.fromiter((rng.random() >= probability for _ in range(rows.size)), dtype=np.bool_, count=rows.size).reshape(
+        rows.shape
+    )
     factors = mask * factor
     return rows * factors, lambda gradient: source.add_gradient(gradient * factors)
 

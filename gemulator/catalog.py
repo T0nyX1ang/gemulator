@@ -1,10 +1,9 @@
 """Published base-game component data; see README for source attribution."""
 
-
 from collections import OrderedDict
 
 COLORS = ("white", "blue", "green", "red", "black")
-TOKEN_COLORS = tuple(COLORS) + ('gold',)
+TOKEN_COLORS = tuple(COLORS) + ("gold",)
 COLOR_NAMES = dict(zip(TOKEN_COLORS, ("钻石", "蓝宝石", "祖母绿", "红宝石", "缟玛瑙", "黄金")))
 
 
@@ -107,8 +106,10 @@ _CARD_ROWS = (
 )
 
 CARDS = OrderedDict(
-    (f"c{number:02d}", {"id": f"c{number:02d}", "level": level, "bonus": bonus,
-                       "points": points, "cost": dict(zip(COLORS, costs))})
+    (
+        f"c{number:02d}",
+        {"id": f"c{number:02d}", "level": level, "bonus": bonus, "points": points, "cost": dict(zip(COLORS, costs))},
+    )
     for number, level, bonus, points, *costs in _CARD_ROWS
 )
 
@@ -126,7 +127,9 @@ _NOBLE_ROWS = (
     (10, 3, 3, 0, 0, 3),
 )
 NOBLES = OrderedDict(
-    (f"n{number:02d}", {"id": f"n{number:02d}", "name": f"贵族 {number:02d}",
-                       "points": 3, "requirements": dict(zip(COLORS, requirements))})
+    (
+        f"n{number:02d}",
+        {"id": f"n{number:02d}", "name": f"贵族 {number:02d}", "points": 3, "requirements": dict(zip(COLORS, requirements))},
+    )
     for number, *requirements in _NOBLE_ROWS
 )

@@ -1,14 +1,36 @@
 """Standard-library selection for CPython and MicroPython."""
+
 import sys
 
 IS_MICROPYTHON = getattr(sys.implementation, "name", "") == "micropython"
 __all__ = (
-    "IS_MICROPYTHON", "Event", "Lock", "OrderedDict", "combinations", "deepcopy", "is_relative_to",
-    "lru_cache", "merge_maps", "perf_counter", "random", "read_bytes", "uuid4",
+    "IS_MICROPYTHON",
+    "Event",
+    "Lock",
+    "OrderedDict",
+    "combinations",
+    "deepcopy",
+    "is_relative_to",
+    "lru_cache",
+    "merge_maps",
+    "perf_counter",
+    "random",
+    "read_bytes",
+    "uuid4",
 )
 
 if IS_MICROPYTHON:
-    from gemulator.compat.micro_stdlib import Event, Lock, OrderedDict, combinations, deepcopy, lru_cache, perf_counter, random, uuid4
+    from gemulator.compat.micro_stdlib import (
+        Event,
+        Lock,
+        OrderedDict,
+        combinations,
+        deepcopy,
+        lru_cache,
+        perf_counter,
+        random,
+        uuid4,
+    )
 else:
     import random
     from collections import OrderedDict

@@ -14,7 +14,12 @@ class RootLayoutTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             for path in ("main.py", "build_static.py", "scripts/train_mcts.py"):
                 with self.subTest(path=path):
-                    process = subprocess.run([sys.executable, "-S", str(ROOT / path), "--help"], cwd=directory,
-                                             capture_output=True, text=True, timeout=20)
+                    process = subprocess.run(
+                        [sys.executable, "-S", str(ROOT / path), "--help"],
+                        cwd=directory,
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                    )
                     self.assertEqual(process.returncode, 0, process.stderr)
                     self.assertIn("usage:", process.stdout)

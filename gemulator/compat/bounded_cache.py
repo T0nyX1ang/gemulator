@@ -24,5 +24,7 @@ def lru_cache(maxsize):
                     cursor = (cursor + 1) % maxsize
             cache[stamp] = (key, value)
             return value
+
         return wrapped
+
     return decorate

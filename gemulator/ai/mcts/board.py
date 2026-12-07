@@ -9,13 +9,15 @@ ROWS, COLUMNS = 56, 7
 TIERS = ("1", "2", "3")
 
 # Within each tier, BGA numbers follow the checkpoint's deck mask order.
-_DECK_SLOT = {f"c{first + index:02d}": divmod(index, width)
-              for first, width in ((0, 8), (40, 6), (70, 4)) for index in range(5 * width)}
+_DECK_SLOT = {
+    f"c{first + index:02d}": divmod(index, width) for first, width in ((0, 8), (40, 6), (70, 4)) for index in range(5 * width)
+}
 _COST = {cid: tuple(card["cost"][c] for c in COLORS) for cid, card in CARDS.items()}
-_CARD = {cid: bytes(_COST[cid] + (0, 0) + tuple(int(c == card["bonus"]) for c in COLORS) + (0, card["points"]))
-         for cid, card in CARDS.items()}
-_NOBLE = {nid: bytes(tuple(noble["requirements"][c] for c in COLORS) + (0, noble["points"]))
-          for nid, noble in NOBLES.items()}
+_CARD = {
+    cid: bytes(_COST[cid] + (0, 0) + tuple(int(c == card["bonus"]) for c in COLORS) + (0, card["points"]))
+    for cid, card in CARDS.items()
+}
+_NOBLE = {nid: bytes(tuple(noble["requirements"][c] for c in COLORS) + (0, noble["points"])) for nid, noble in NOBLES.items()}
 
 
 @lru_cache(maxsize=4096)
@@ -38,25 +40,25 @@ def encode_board(game, noble_order=None):
     for tier, level in enumerate(TIERS):
         for slot, card in enumerate(game["market"][level]):
             offset = (1 + 8 * tier + 2 * slot) * COLUMNS
-            board[offset:offset + 14] = _CARD[card]
+            board[offset : offset + 14] = _CARD[card]
         offset = (25 + 2 * tier) * COLUMNS
-        board[offset:offset + 14] = _deck_layout(tuple(game["decks"][level]))[0]
+        board[offset : offset + 14] = _deck_layout(tuple(game["decks"][level]))[0]
     for nid in game["nobles"]:
         offset = (31 + noble_indices[nid]) * COLUMNS
-        board[offset:offset + 7] = _NOBLE[nid]
+        board[offset : offset + 7] = _NOBLE[nid]
     for relative, seat in enumerate((actor, 1 - actor)):
         player = players[seat]
         offset = (34 + relative) * COLUMNS
-        board[offset:offset + 6] = bytes(player["tokens"][c] for c in TOKEN_COLORS)
+        board[offset : offset + 6] = bytes(player["tokens"][c] for c in TOKEN_COLORS)
         for nid in player["nobles"]:
             offset = (36 + 3 * relative + noble_indices[nid]) * COLUMNS
-            board[offset:offset + 7] = _NOBLE[nid]
+            board[offset : offset + 7] = _NOBLE[nid]
         owned, points = _card_totals(tuple(player["cards"]))
         offset = (42 + relative) * COLUMNS
-        board[offset:offset + 7] = bytes(owned + (0, points))
+        board[offset : offset + 7] = bytes(owned + (0, points))
         for slot, card in enumerate(player["reserved"]):
             offset = (44 + 6 * relative + 2 * slot) * COLUMNS
-            board[offset:offset + 14] = _CARD[card]
+            board[offset : offset + 14] = _CARD[card]
     return bytes(board)
 
 
@@ -101,7 +103,7 @@ def symmetries(board, actions):
             yield _permuted(board, 1 + 8 * tier, order), permute_action_indices(actions, index)
     for relative in range(2):
         row = 44 + 6 * relative
-        count = sum(any(board[(row + 2 * i) * 7:(row + 2 * i + 1) * 7]) for i in range(3))
+        count = sum(any(board[(row + 2 * i) * 7 : (row + 2 * i + 1) * 7]) for i in range(3))
         permutations = {2: ((1, 0, 2),), 3: ((1, 2, 0), (2, 0, 1))}
         for order in permutations.get(count, ()):
             index = {27 + old: 27 + new for new, old in enumerate(order)} if relative == 0 else {}
@@ -110,5 +112,5 @@ def symmetries(board, actions):
 
 def _permuted(board, row, order):
     start = row * COLUMNS
-    pairs = b"".join(board[start + 14 * i:start + 14 * (i + 1)] for i in order)
-    return board[:start] + pairs + board[start + len(pairs):]
+    pairs = b"".join(board[start + 14 * i : start + 14 * (i + 1)] for i in order)
+    return board[:start] + pairs + board[start + len(pairs) :]

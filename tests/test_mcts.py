@@ -51,8 +51,10 @@ class MCTSTests(unittest.TestCase):
         other["players"][1]["reserved"] = [other["decks"]["1"].pop(0)]
         self.assertNotEqual(game["players"][1]["reserved"], other["players"][1]["reserved"])
         settings = SearchSettings(simulations=24, worlds=12)
-        results = [MCTSSearch(_FixedModel(), settings=settings, seed=3).search(engine.snapshot(position))
-                   for position in (game, other)]
+        results = [
+            MCTSSearch(_FixedModel(), settings=settings, seed=3).search(engine.snapshot(position))
+            for position in (game, other)
+        ]
         first, second = results
         self.assertEqual(first.decision.action, second.decision.action)
         self.assertEqual(first.policy_target, second.policy_target)
@@ -84,10 +86,12 @@ class MCTSTests(unittest.TestCase):
         raw = tuple(legal_moves(game, distinct=False))
         moves = tuple(legal_moves(game))
         self.assertEqual((len(raw), len(moves)), (348, 119))
-        self.assertEqual([move for move in raw if move["action"] != "take"],
-                         [move for move in moves if move["action"] != "take"])
-        self.assertEqual({encode_board(advance(game, move)) for move in raw},
-                         {encode_board(advance(game, move)) for move in moves})
+        self.assertEqual(
+            [move for move in raw if move["action"] != "take"], [move for move in moves if move["action"] != "take"]
+        )
+        self.assertEqual(
+            {encode_board(advance(game, move)) for move in raw}, {encode_board(advance(game, move)) for move in moves}
+        )
         indices = action_indices(game, moves, noble_slots(game))
         self.assertEqual(len(set(indices)), len(moves))
         self.assertTrue(all(0 <= index < INDEXED_ACTIONS for index in indices))
@@ -100,13 +104,13 @@ class MCTSTests(unittest.TestCase):
         if card not in row:
             deck[deck.index(card)], row[0] = row[0], card
         for color, count in (("white", 2), ("blue", 3), ("green", 3), ("black", 3)):
-            available = [cid for cid, details in CARDS.items() if cid != card and details["bonus"] == color
-                         and not details["points"]]
+            available = [
+                cid for cid, details in CARDS.items() if cid != card and details["bonus"] == color and not details["points"]
+            ]
             for cid in available[:count]:
                 grant(game, 0, cid)
         give_tokens(game, 0, {"red": 1, "gold": 1})
-        moves = [move for move in legal_moves(game) if move.get("card_id") == card
-                 and move["action"] == "buy"]
+        moves = [move for move in legal_moves(game) if move.get("card_id") == card and move["action"] == "buy"]
         slots = noble_slots(game)
         indices = action_indices(game, moves, slots)
         self.assertEqual(len(set(indices)), 4)
@@ -174,19 +178,24 @@ class MCTSTests(unittest.TestCase):
         numpy = Model.from_dict(python.to_dict(), backend="numpy")
         full = engine.new_game(seed=3)
         give_tokens(full, 0, dict(zip(TOKEN_COLORS, (2, 2, 2, 2, 1, 1), strict=True)))
-        returning = engine.apply_action(full, {"action": "take", "player_id": 0, "tokens": engine.legal_takes(full["bank"])[0]})
+        returning = engine.apply_action(
+            full, {"action": "take", "player_id": 0, "tokens": engine.legal_takes(full["bank"])[0]}
+        )
         self.assertEqual(returning["phase"], "return_tokens")
         positions = []
         for game in (full, returning):
             moves = legal_moves(game)
             positions.append((encode_board(game), action_indices(game, moves, noble_slots(game))))
-        for (prior, value), (reference, expected) in zip(numpy.predict_actions_batch(positions),
-                                                        python.predict_actions_batch(positions), strict=True):
+        for (prior, value), (reference, expected) in zip(
+            numpy.predict_actions_batch(positions), python.predict_actions_batch(positions), strict=True
+        ):
             self.assertAlmostEqual(sum(prior), 1.0)
             for a, b in zip(prior + value, reference + expected, strict=True):
                 self.assertAlmostEqual(a, b, places=12)
-        samples = [TrainingExample(board, actions, (1.0,) + (0.0,) * (len(actions) - 1), (1, -1), (0.2, -0.2))
-                   for board, actions in positions]
+        samples = [
+            TrainingExample(board, actions, (1.0,) + (0.0,) * (len(actions) - 1), (1, -1), (0.2, -0.2))
+            for board, actions in positions
+        ]
         for model in (python, numpy):
             model.gradients(samples, q_weight=0.837, rng=random.Random(2))
             self.assertIsNotNone(model.first.weight.gradient)

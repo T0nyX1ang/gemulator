@@ -27,24 +27,40 @@ class ReplayTests(unittest.TestCase):
         self.thread.join(timeout=5)
 
     def post_action(self, state, **action):
-        response = self.client.post("/api/actions", json={**action, "revision": state["revision"],
-                                    "player_id": state["current_player"], "session_id": state["session_id"]})
+        response = self.client.post(
+            "/api/actions",
+            json={
+                **action,
+                "revision": state["revision"],
+                "player_id": state["current_player"],
+                "session_id": state["session_id"],
+            },
+        )
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
     def reservation_history(self, controllers):
         store = self.server.store
-        state = store.reset(["先手", "后手"], store.read()["revision"], seed=42,
-                            controllers=controllers, ai_levels=["standard", "standard"])
+        state = store.reset(
+            ["先手", "后手"], store.read()["revision"], seed=42, controllers=controllers, ai_levels=["standard", "standard"]
+        )
         cards = store._game["market"]["1"][:2]
-        commands = [{"action": "reserve", "card_id": cards[0]}, {"action": "reserve", "level": 2},
-                    {"action": "reserve", "level": 3}, {"action": "take", "tokens": {"white": 2}},
-                    {"action": "reserve", "card_id": cards[1]}, {"action": "take", "tokens": {"blue": 2}}]
+        commands = [
+            {"action": "reserve", "card_id": cards[0]},
+            {"action": "reserve", "level": 2},
+            {"action": "reserve", "level": 3},
+            {"action": "take", "tokens": {"white": 2}},
+            {"action": "reserve", "card_id": cards[1]},
+            {"action": "take", "tokens": {"blue": 2}},
+        ]
         for command in commands:
             actor = state["current_player"]
             if controllers[actor] == "ai":
-                decision = Decision({**command, "player_id": actor}, "fixture",
-                                    {"nodes": 1, "elapsed_ms": 0, "simulations": 400, "samples": 1, "value": 1})
+                decision = Decision(
+                    {**command, "player_id": actor},
+                    "fixture",
+                    {"nodes": 1, "elapsed_ms": 0, "simulations": 400, "samples": 1, "value": 1},
+                )
                 with patch("gemulator.storage.choose_action", return_value=decision):
                     state = store.ai_step(state["revision"])
             else:
@@ -61,23 +77,31 @@ class ReplayTests(unittest.TestCase):
                     actor = historical["current_player"]
                     result = self.client.get(f"/api/replay?step={step}").json()["state"]
                     self.assertEqual(result["viewer"], actor)
-                    self.assertEqual([card["id"] for card in result["players"][actor]["reserved"]],
-                                     historical["players"][actor]["reserved"])
-                    self.assertEqual([card["id"] for card in result["players"][1 - actor]["reserved"] if not card.get("hidden")],
-                                     historical["players"][1 - actor]["public_reserved"])
+                    self.assertEqual(
+                        [card["id"] for card in result["players"][actor]["reserved"]], historical["players"][actor]["reserved"]
+                    )
+                    self.assertEqual(
+                        [card["id"] for card in result["players"][1 - actor]["reserved"] if not card.get("hidden")],
+                        historical["players"][1 - actor]["public_reserved"],
+                    )
                     explicit = self.client.get(f"/api/replay?step={step}&viewer={1 - actor}").json()["state"]
                     self.assertEqual(explicit["viewer"], 1 - actor)
-                    self.assertEqual([card["id"] for card in explicit["players"][actor]["reserved"] if not card.get("hidden")],
-                                     historical["players"][actor]["public_reserved"])
+                    self.assertEqual(
+                        [card["id"] for card in explicit["players"][actor]["reserved"] if not card.get("hidden")],
+                        historical["players"][actor]["public_reserved"],
+                    )
             self.assertEqual(store.read(), live)
-
 
     def test_each_operation_has_an_immutable_board_and_blind_cards_stay_private(self):
         initial = self.client.get("/api/state?viewer=0").json()
         first = self.post_action(initial, action="take", tokens={"white": 2})
         first_view = self.client.get("/api/state?viewer=0").json()
         live = self.post_action(first, action="reserve", level=3)
-        secret = live["players"][1]["reserved"][0] if live["viewer"] == 1 else self.client.get("/api/state?viewer=1").json()["players"][1]["reserved"][0]
+        secret = (
+            live["players"][1]["reserved"][0]
+            if live["viewer"] == 1
+            else self.client.get("/api/state?viewer=1").json()["players"][1]["reserved"][0]
+        )
         self.assertEqual(live["history_length"], 2)
         self.assertEqual([entry["step"] for entry in live["log"]], [0, 1, 2])
         for step, expected in ((0, initial), (1, first_view)):
@@ -99,7 +123,6 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(self.server.store.replay(1, 0)["state"]["log"][1]["action"]["tokens"]["white"], 2)
         self.assertEqual(self.client.get("/api/state").json(), live)
 
-
     def test_complete_game_replays_every_operation_and_reports_actual_payments(self):
         state = self.server.store.reset(["甲", "乙"], 1, seed=42, controllers=["human", "human"])
         rng = random.Random(4)
@@ -119,7 +142,10 @@ class ReplayTests(unittest.TestCase):
             elif state["phase"] == "choose_noble":
                 command = {"action": "choose_noble", "noble_id": state["eligible_nobles"][0]}
             elif returns == 0 and state["legal_actions"]["take"]:
-                command = {"action": "take", "tokens": max(state["legal_actions"]["take"], key=lambda tokens: sum(tokens.values()))}
+                command = {
+                    "action": "take",
+                    "tokens": max(state["legal_actions"]["take"], key=lambda tokens: sum(tokens.values())),
+                }
             elif returns == 0 and state["legal_actions"]["reserve"]:
                 command = {"action": "reserve", "card_id": state["legal_actions"]["reserve"][0]}
             elif state["legal_actions"]["buy"]:
@@ -138,8 +164,10 @@ class ReplayTests(unittest.TestCase):
             entry = state["log"][-1]
             if command["action"] == "buy":
                 actor = previous["current_player"]
-                spent = {color: count - state["players"][actor]["tokens"][color]
-                         for color, count in previous["players"][actor]["tokens"].items()}
+                spent = {
+                    color: count - state["players"][actor]["tokens"][color]
+                    for color, count in previous["players"][actor]["tokens"].items()
+                }
                 self.assertEqual(entry["action"]["payment"], spent)
                 for color, count in spent.items():
                     if count:

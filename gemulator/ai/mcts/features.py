@@ -48,8 +48,11 @@ def _parts(index):
 
 @lru_cache(maxsize=2048)
 def _layout(actions):
-    if (not actions or len(set(actions)) != len(actions)
-            or any(type(index) is not int or not 0 <= index < ids.INDEXED_ACTIONS for index in actions)):
+    if (
+        not actions
+        or len(set(actions)) != len(actions)
+        or any(type(index) is not int or not 0 <= index < ids.INDEXED_ACTIONS for index in actions)
+    ):
         raise ValueError("Hierarchical MCTS needs distinct legal complete-action IDs.")
     kinds = ({}, {}, {}, {})
     for column, index in enumerate(actions):
@@ -57,16 +60,20 @@ def _layout(actions):
         kinds[kind].setdefault(target, []).append(column)
     if kinds[_OTHER] and (any(kinds[:_OTHER]) or len(kinds[_OTHER]) != 1):
         raise ValueError("MCTS cannot mix main actions and mandatory phases in one position.")
-    groups = tuple((kind, tuple((target, tuple(leaves)) for target, leaves in sorted(slots.items())))
-                   for kind, slots in enumerate(kinds) if slots)
-    variants = tuple((min(kind, _TAKE), target, leaves)
-                     for kind, slots in groups for target, leaves in slots if len(leaves) > 1)
+    groups = tuple(
+        (kind, tuple((target, tuple(leaves)) for target, leaves in sorted(slots.items())))
+        for kind, slots in enumerate(kinds)
+        if slots
+    )
+    variants = tuple(
+        (min(kind, _TAKE), target, leaves) for kind, slots in groups for target, leaves in slots if len(leaves) > 1
+    )
     return groups, variants
 
 
 def _target_features(board, target):
     """Describe the target and holdings after its default resource exchange."""
-    held = board[34 * COLUMNS:34 * COLUMNS + 6]
+    held = board[34 * COLUMNS : 34 * COLUMNS + 6]
     bank = board[:6]
     buying = target < _RESERVE_TARGET
     reserving = _RESERVE_TARGET <= target < _TAKE_TARGET
@@ -77,20 +84,20 @@ def _target_features(board, target):
         slot = target if buying else target - _RESERVE_TARGET
         if slot < 12:
             offset = (1 + 2 * slot) * COLUMNS
-            card = board[offset:offset + 2 * COLUMNS]
+            card = board[offset : offset + 2 * COLUMNS]
             tier = 1 + slot // 4
             source = (1, 0, 0)
         elif buying:
             offset = (44 + 2 * (slot - 12)) * COLUMNS
-            card = board[offset:offset + 2 * COLUMNS]
+            card = board[offset : offset + 2 * COLUMNS]
             source = (0, 1, 0)
         else:
             tier = slot - 11
             offset = (25 + 2 * (tier - 1)) * COLUMNS
-            remaining = sum(board[offset:offset + 5])
+            remaining = sum(board[offset : offset + 5])
             source = (0, 0, 1)
         if buying:
-            discounts = board[42 * COLUMNS:42 * COLUMNS + 5]
+            discounts = board[42 * COLUMNS : 42 * COLUMNS + 5]
             cost = tuple(max(0, price - bonus) for price, bonus in zip(card[:5], discounts))
             paid = tuple(min(price, count) for price, count in zip(cost, held[:5]))
             delta = tuple(-n for n in paid) + (sum(paid) - sum(cost),)
@@ -108,6 +115,4 @@ def _variant_features(board, action):
     if noble < 0:
         return delta + _NO_TOKENS
     offset = (31 + noble) * COLUMNS
-    return delta + tuple(board[offset:offset + 5]) + (board[offset + 6], 1)
-
-
+    return delta + tuple(board[offset : offset + 5]) + (board[offset + 6], 1)

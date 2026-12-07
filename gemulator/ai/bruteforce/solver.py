@@ -37,8 +37,9 @@ _CARD_POINTS = {cid: card["points"] for cid, card in CARDS.items()}
 _CARD_TIER = {cid: str(card["level"]) for cid, card in CARDS.items()}
 _NOBLE_ID = {nid: int(nid[1:]) for nid in NOBLES}
 _MAX_CARD_POINTS = max(_CARD_POINTS.values())
-_CARDS_AT_LEAST = tuple(tuple(cid for cid, points in _CARD_POINTS.items() if points >= needed)
-                        for needed in range(_MAX_CARD_POINTS + 1))
+_CARDS_AT_LEAST = tuple(
+    tuple(cid for cid, points in _CARD_POINTS.items() if points >= needed) for needed in range(_MAX_CARD_POINTS + 1)
+)
 _POINT_MASKS = tuple(sum(_CARD_BIT[cid] for cid in cards) for cards in _CARDS_AT_LEAST)
 _TIER_MASKS = {tier: sum(_CARD_BIT[cid] for cid, level in _CARD_TIER.items() if level == tier) for tier in TIERS}
 _MAX_MEMO_STATES = 32768 if IS_MICROPYTHON else 65536
@@ -49,8 +50,10 @@ _BROWSER_SLICE_NODES = 4096 if IS_MICROPYTHON else 0
 def move_key(move):
     """An identity for a complete turn independent of dictionary key order."""
     noble = next((step["noble_id"] for step in move.get("followups", ())), move.get("noble_id"))
-    resources = tuple(tuple(move[field].get(color, 0) for color in TOKEN_COLORS) if field in move else ()
-                      for field in ("tokens", "payment", "return_tokens"))
+    resources = tuple(
+        tuple(move[field].get(color, 0) for color in TOKEN_COLORS) if field in move else ()
+        for field in ("tokens", "payment", "return_tokens")
+    )
     return (move["action"], move.get("card_id"), move.get("level"), noble) + resources
 
 
@@ -78,7 +81,9 @@ class _Position:
         self.board = board
         self.pools = pools
         self.hidden = hidden
-        self.pool_mask = pool_mask if pool_mask is not None else sum(_CARD_BIT[cid] for cards in pools.values() for cid in cards)
+        self.pool_mask = (
+            pool_mask if pool_mask is not None else sum(_CARD_BIT[cid] for cards in pools.values() for cid in cards)
+        )
         self.final_replies = None
 
     def swapped(self, defender, slot, deck_card):
@@ -92,8 +97,12 @@ class _Position:
         held = players[defender]["reserved"].copy()
         held[held.index(slot)] = deck_card
         players[defender] = dict(players[defender], reserved=held)
-        return _Position(dict(board, players=players, decks=decks),
-                         self.pools, tuple(deck_card if cid == slot else cid for cid in self.hidden), self.pool_mask)
+        return _Position(
+            dict(board, players=players, decks=decks),
+            self.pools,
+            tuple(deck_card if cid == slot else cid for cid in self.hidden),
+            self.pool_mask,
+        )
 
     def key(self, remaining):
         board = self.board
@@ -169,8 +178,10 @@ def _potential_score(position, seat, turns):
     for turn in range(1, turns):
         # Each earlier complete move adds at most three usable resources.
         gain += best(available_later, 3 * turn)
-    nobles = sum(sum(max(0, NOBLES[nid]["requirements"][color] - owned[i]) for i, color in enumerate(COLORS)) <= turns
-                 for nid in board["nobles"])
+    nobles = sum(
+        sum(max(0, NOBLES[nid]["requirements"][color] - owned[i]) for i, color in enumerate(COLORS)) <= turns
+        for nid in board["nobles"]
+    )
     return score(player) + gain + min(turns, nobles) * NOBLE_POINTS
 
 
@@ -180,15 +191,17 @@ def _required(board, attacker):
 
 @lru_cache(maxsize=128)
 def _discounted_prices(owned):
-    return {cid: tuple(max(0, cost - owned[i]) for i, cost in enumerate(costs))
-            for cid, costs in _CARD_COSTS.items()}
+    return {cid: tuple(max(0, cost - owned[i]) for i, cost in enumerate(costs)) for cid, costs in _CARD_COSTS.items()}
 
 
 @lru_cache(maxsize=4096)
 def _affordable_scoring_cards(owned, held):
     prices = _discounted_prices(owned)
-    return sum(_CARD_BIT[cid] for cid in _CARDS_AT_LEAST[1]
-               if sum(max(0, cost - held[i]) for i, cost in enumerate(prices[cid])) <= held[-1])
+    return sum(
+        _CARD_BIT[cid]
+        for cid in _CARDS_AT_LEAST[1]
+        if sum(max(0, cost - held[i]) for i, cost in enumerate(prices[cid])) <= held[-1]
+    )
 
 
 def _one_turn_ceiling(position, seat):
@@ -230,8 +243,10 @@ def _final_purchase_mask(owned, held, needed, nobles):
     if minimum > _MAX_CARD_POINTS:
         return 0
     for cid in _CARDS_AT_LEAST[minimum]:
-        if (_CARD_POINTS[cid] + NOBLE_POINTS * bool(bonuses[_CARD_BONUSES[cid]]) >= needed
-                and sum(max(0, cost - held[i]) for i, cost in enumerate(prices[cid])) <= held[-1]):
+        if (
+            _CARD_POINTS[cid] + NOBLE_POINTS * bool(bonuses[_CARD_BONUSES[cid]]) >= needed
+            and sum(max(0, cost - held[i]) for i, cost in enumerate(prices[cid])) <= held[-1]
+        ):
             possible |= _CARD_BIT[cid]
     return possible
 
@@ -299,9 +314,11 @@ def _purchase_after_gather(owned, held, required, nobles, supply):
         shortage = sum(missing) - held[-1]
         # Ignore discards and card availability here. A reserve gives at most
         # one gold; a take gives three different colors or a legal pair.
-        if (shortage <= supply[-1]
-                or shortage <= min(3, sum(bool(count and supply[i]) for i, count in enumerate(missing)))
-                or (shortage == 2 and any(count >= 2 and supply[i] == 2 for i, count in enumerate(missing)))):
+        if (
+            shortage <= supply[-1]
+            or shortage <= min(3, sum(bool(count and supply[i]) for i, count in enumerate(missing)))
+            or (shortage == 2 and any(count >= 2 and supply[i] == 2 for i, count in enumerate(missing)))
+        ):
             possible |= _CARD_BIT[cid]
     return possible
 
@@ -310,8 +327,12 @@ def _purchase_after_gather(owned, held, required, nobles, supply):
 def _first_of_two_buys(owned, held, required, nobles, stock):
     """Necessary scoring and payment conditions for two successive buys."""
     possible = []
-    bonuses = min(2, sum(sum(max(0, NOBLES[nid]["requirements"][color] - owned[i])
-                             for i, color in enumerate(COLORS)) <= 2 for nid in nobles))
+    bonuses = min(
+        2,
+        sum(
+            sum(max(0, NOBLES[nid]["requirements"][color] - owned[i]) for i, color in enumerate(COLORS)) <= 2 for nid in nobles
+        ),
+    )
     minimum = max(0, required - NOBLE_POINTS * bonuses - _MAX_CARD_POINTS)
     if minimum > _MAX_CARD_POINTS:
         return ()
@@ -327,11 +348,14 @@ def _first_of_two_buys(owned, held, required, nobles, stock):
         colored = tuple(max(0, count) for count in left)
         discounts = _with_bonus(owned, _CARD_BONUSES[cid])
         discounted = _discounted_prices(discounts)
-        needed = tuple(required - _CARD_POINTS[cid] - NOBLE_POINTS * min(2, count)
-                       for count in _noble_counts_after_buy(discounts, nobles))
+        needed = tuple(
+            required - _CARD_POINTS[cid] - NOBLE_POINTS * min(2, count) for count in _noble_counts_after_buy(discounts, nobles)
+        )
         minimum_second = max(0, min(needed))
         if minimum_second <= _MAX_CARD_POINTS and any(
-            other != cid and stock & _CARD_BIT[other] and _CARD_POINTS[other] >= needed[_CARD_BONUSES[other]]
+            other != cid
+            and stock & _CARD_BIT[other]
+            and _CARD_POINTS[other] >= needed[_CARD_BONUSES[other]]
             and sum(max(0, cost - colored[i]) for i, cost in enumerate(discounted[other])) <= gold
             for other in _CARDS_AT_LEAST[minimum_second]
         ):
@@ -392,10 +416,15 @@ def _final_plans(board, attacker):
         return iter_legal_moves(board, order=_ORDER)
     if board["phase"] != "action":
         return ()
-    eligible = {color: NOBLE_POINTS * bool(_eligible_noble_ids(
-        tuple(count + (i == index) for i, count in enumerate(owned)), nobles)) for index, color in enumerate(COLORS)}
-    cards = {cid for cid in _visible(board) + player["reserved"]
-             if points + _CARD_POINTS[cid] + eligible[CARDS[cid]["bonus"]] >= need}
+    eligible = {
+        color: NOBLE_POINTS * bool(_eligible_noble_ids(tuple(count + (i == index) for i, count in enumerate(owned)), nobles))
+        for index, color in enumerate(COLORS)
+    }
+    cards = {
+        cid
+        for cid in _visible(board) + player["reserved"]
+        if points + _CARD_POINTS[cid] + eligible[CARDS[cid]["bonus"]] >= need
+    }
     return iter_legal_moves(board, order=("buy",), buy_cards=cards) if cards else ()
 
 
@@ -466,17 +495,21 @@ class _Search:
                     continue
                 has_hidden_buy = True
                 assigned = position if cid in slots else position.swapped(self.defender, slots[0], cid)
-                for move in iter_legal_moves(assigned.board, order=("buy",), buy_cards=(cid,),
-                                             resource_variants=resource_variants):
+                for move in iter_legal_moves(
+                    assigned.board, order=("buy",), buy_cards=(cid,), resource_variants=resource_variants
+                ):
                     yield assigned, move
             harmless_assignment = harmless_assignment and harmless >= len(slots)
 
-        for move in iter_legal_moves(board, order=("reserve", "take", "reserve_deck"),
-                                     resource_variants=resource_variants):
+        for move in iter_legal_moves(board, order=("reserve", "take", "reserve_deck"), resource_variants=resource_variants):
             yield position, move
         available = legal_actions(board)
-        if harmless_assignment and not (available["take"] or available["reserve"] or available["reserve_deck"] or
-                                       any(cid not in position.hidden for cid in available["buy"])):
+        if harmless_assignment and not (
+            available["take"]
+            or available["reserve"]
+            or available["reserve_deck"]
+            or any(cid not in position.hidden for cid in available["buy"])
+        ):
             if has_hidden_buy:
                 # A forced pass would tell the attacker that none of these slots
                 # is affordable. Do not treat that narrower belief as refuted.
@@ -493,8 +526,15 @@ class _Search:
             tier = _CARD_TIER[cid]
             pools = position.pools.copy()
             pools[tier] = tuple(card for card in pools[tier] if card != cid)
-            yield _Position(advance(board, move), pools, tuple(card for card in hidden if card != cid),
-                            position.pool_mask ^ _CARD_BIT[cid]), None
+            yield (
+                _Position(
+                    advance(board, move),
+                    pools,
+                    tuple(card for card in hidden if card != cid),
+                    position.pool_mask ^ _CARD_BIT[cid],
+                ),
+                None,
+            )
             return
 
         blind = kind == "reserve" and cid is None
@@ -652,13 +692,17 @@ class _Search:
             if remaining > 1 and board["phase"] == "action":
                 player = board["players"][board["current_player"]]
                 owned, _ = _card_totals(tuple(player["cards"]))
-                hint_key = bytes((remaining, board["current_player"], _required(board, self.attacker)) + owned
-                                 + tuple(player["tokens"][color] for color in TOKEN_COLORS))
+                hint_key = bytes(
+                    (remaining, board["current_player"], _required(board, self.attacker))
+                    + owned
+                    + tuple(player["tokens"][color] for color in TOKEN_COLORS)
+                )
             # A final purchase uses only the back seat's existing holdings.
             # Front-seat payments and coin choices leave its options and rank
             # unchanged when a non-purchase win is impossible.
-            resource_variants = not (not attacking and self.attacker == 1 and remaining == 1
-                                     and _second_seat_requires_buy(board))
+            resource_variants = not (
+                not attacking and self.attacker == 1 and remaining == 1 and _second_seat_requires_buy(board)
+            )
             for assigned, move in self._ordered_plans(position, remaining, self.hints.get(hint_key), resource_variants):
                 examined = True
                 result, continuation = yield from self.after_steps(assigned, move, remaining)
@@ -688,7 +732,7 @@ def _annotated(line):
 
 def root_batches(plans, jobs):
     size = max(1, min(6, (len(plans) + 4 * jobs - 1) // (4 * jobs)))
-    return (plans[start:start + size] for start in range(0, len(plans), size))
+    return (plans[start : start + size] for start in range(0, len(plans), size))
 
 
 def batch_steps(attacker, depth, plans, decisive, check_cancelled=None, *, pause_interval=_BROWSER_SLICE_NODES):
@@ -778,8 +822,7 @@ def _root_answers(search, position, depth, proofs, classify, jobs):
     return serial(), 1, False
 
 
-def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0,
-               classify=False, check_cancelled=None, jobs=1):
+def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=False, check_cancelled=None, jobs=1):
     """Yield independent root branches and stop at the first proven depth."""
     if not 1 <= min_depth <= max_depth <= 64 or time_limit < 0:
         raise ValueError("Invalid mate search limits")
@@ -788,8 +831,17 @@ def mate_steps(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0,
     if attacker not in (0, 1):
         raise ValueError("Invalid proving seat")
     search = _Search(attacker, time_limit, check_cancelled, _BROWSER_SLICE_NODES)
-    result = {"attacker": attacker, "status": UNKNOWN, "max_depth": max_depth, "checked_depth": 0,
-              "depth": None, "line": [], "proven_actions": [], "refutation": None, "jobs": 1}
+    result = {
+        "attacker": attacker,
+        "status": UNKNOWN,
+        "max_depth": max_depth,
+        "checked_depth": 0,
+        "depth": None,
+        "line": [],
+        "proven_actions": [],
+        "refutation": None,
+        "jobs": 1,
+    }
     if view["phase"] == "finished":
         won = view["winners"] == [attacker]
         return dict(result, status=MATE if won else NO_MATE, depth=0 if won else None, complete=True, nodes=0, elapsed_ms=0)
@@ -885,9 +937,16 @@ def run_search(steps, check_cancelled=None):
         result = evaluate_roots(*work, check_cancelled=check_cancelled)
 
 
-def solve_mate(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0,
-               classify=False, check_cancelled=None, jobs=0):
+def solve_mate(view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=False, check_cancelled=None, jobs=0):
     """Prove a sole win within a number of the attacker's complete turns."""
-    steps = mate_steps(view, attacker, max_depth=max_depth, min_depth=min_depth,
-                       time_limit=time_limit, classify=classify, check_cancelled=check_cancelled, jobs=search_jobs(jobs))
+    steps = mate_steps(
+        view,
+        attacker,
+        max_depth=max_depth,
+        min_depth=min_depth,
+        time_limit=time_limit,
+        classify=classify,
+        check_cancelled=check_cancelled,
+        jobs=search_jobs(jobs),
+    )
     return run_search(steps, check_cancelled)
