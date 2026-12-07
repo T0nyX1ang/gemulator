@@ -57,8 +57,9 @@ def _policy_loss(model, trunk, samples, tape):
     for column, (sample, (groups, _)) in enumerate(zip(samples, layouts, strict=True)):
         expected = sample.policy
         mass = sum(expected)
-        for kind, type_log, slots, logs in _conditional_logs(groups, tuple(row[column] for row in category.rows),
-                                                              _Column(target.rows, column)):
+        for kind, type_log, slots, logs in _conditional_logs(
+            groups, tuple(row[column] for row in category.rows), _Column(target.rows, column)
+        ):
             slot_masses = [sum(expected[index] for index in leaves) for _, leaves in slots]
             type_mass = sum(slot_masses)
             if kind != _OTHER:
@@ -98,18 +99,23 @@ def gradients(model, samples, *, q_weight, rng, products=None):
     policy_loss = _policy_loss(model, features, samples, tape)
     logits = model._value_logits(features, tape)
     values = [tuple(map(math.tanh, row)) for row in zip(*logits.rows, strict=True)]
-    errors = [tuple(estimate - (z + q_weight * q) / (1 + q_weight)
-                    for estimate, z, q in zip(value, sample.outcome, sample.q, strict=True))
-              for value, sample in zip(values, samples, strict=True)]
-    derivatives = [tuple(error * (1 - estimate ** 2) / len(samples)
-                         for error, estimate in zip(row, value, strict=True))
-                   for row, value in zip(errors, values, strict=True)]
+    errors = [
+        tuple(
+            estimate - (z + q_weight * q) / (1 + q_weight)
+            for estimate, z, q in zip(value, sample.outcome, sample.q, strict=True)
+        )
+        for value, sample in zip(values, samples, strict=True)
+    ]
+    derivatives = [
+        tuple(error * (1 - estimate**2) / len(samples) for error, estimate in zip(row, value, strict=True))
+        for row, value in zip(errors, values, strict=True)
+    ]
     gradient = list(map(list, zip(*derivatives, strict=True)))
     logits.add_gradient(gradient if vectorized is None else vectorized.gradient_array(gradient))
     for node in reversed(tape):
         if node.gradient is not None:
             node.backward(node.gradient)
-    value_loss = sum(0.5 * error ** 2 for row in errors for error in row)
+    value_loss = sum(0.5 * error**2 for row in errors for error in row)
     return {"policy": policy_loss / len(samples), "value": value_loss / len(samples)}
 
 
@@ -123,14 +129,15 @@ class AdamW:
         self._vector_update = None
         if model.backend == "numpy":
             from gemulator.ai.backend.numpy_training import adamw_update
+
             self._vector_update = adamw_update
 
     def step(self, rate, beta1):
         self.model._inference = None
         self.step_number += 1
         beta2 = self.beta2
-        correction1 = 1 - beta1 ** self.step_number
-        correction2 = 1 - beta2 ** self.step_number
+        correction1 = 1 - beta1**self.step_number
+        correction2 = 1 - beta2**self.step_number
         complement1, complement2 = 1 - beta1, 1 - beta2
         decay = 1 - rate * self.weight_decay
         for name, parameter in self.model._parameters.items():
@@ -138,8 +145,16 @@ class AdamW:
                 continue
             if self._vector_update is not None:
                 updated, moments = self._vector_update(
-                    parameter.rows, parameter.gradient, self.moments.get(name),
-                    rate, beta1, beta2, correction1, correction2, decay)
+                    parameter.rows,
+                    parameter.gradient,
+                    self.moments.get(name),
+                    rate,
+                    beta1,
+                    beta2,
+                    correction1,
+                    correction2,
+                    decay,
+                )
                 parameter.rows[:] = updated
                 self.moments[name] = moments
                 parameter.gradient = None

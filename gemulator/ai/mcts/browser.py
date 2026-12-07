@@ -12,9 +12,10 @@ class BrowserModel:
 
     def predict_actions(self, board, actions):
         groups, variants = _layout(actions)
-        features = [(kind, _target_features(board, target),
-                     [(leaf, _variant_features(board, actions[leaf])) for leaf in leaves])
-                    for kind, target, leaves in variants]
+        features = [
+            (kind, _target_features(board, target), [(leaf, _variant_features(board, actions[leaf])) for leaf in leaves])
+            for kind, target, leaves in variants
+        ]
         priors, values = json.loads(gemulatorPredict(board.hex(), json.dumps((len(actions), groups, features))))
         return priors, tuple(values)
 

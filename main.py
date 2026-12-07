@@ -111,7 +111,7 @@ class GameRequestHandler(BaseHTTPRequestHandler):
             asset = STATIC_ROOT / "index.html"
         elif path.startswith("/static/"):
             try:
-                asset = (STATIC_ROOT / unquote(path[len("/static/"):])).resolve()
+                asset = (STATIC_ROOT / unquote(path[len("/static/") :])).resolve()
             except (OSError, ValueError):
                 raise RequestError("页面不存在。", 404) from None
             if not is_relative_to(asset, STATIC_ROOT.resolve()):
@@ -134,8 +134,9 @@ class GameRequestHandler(BaseHTTPRequestHandler):
             else:
                 method = "GET" if self.command == "HEAD" else self.command
                 body = self._read_json if method == "POST" else None
-                self._json(200, self.server.application.request(
-                    url.path, method, parse_qs(url.query, keep_blank_values=True), body))
+                self._json(
+                    200, self.server.application.request(url.path, method, parse_qs(url.query, keep_blank_values=True), body)
+                )
         except API_ERRORS as error:
             self._discard_unread_body()
             self._json(*error_response(error))
@@ -193,10 +194,12 @@ def main(argv=None):
     parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=os.environ.get("PORT", "8000"))
     parser.add_argument("--ai-model", type=Path, default=DEFAULT_MODEL, help="Gemulator model checkpoint")
-    parser.add_argument("--ai-backend", choices=("auto", "python", "numpy"), default="auto",
-                        help="Auto uses NumPy when available")
-    parser.add_argument("--no-browser", dest="open_browser", action="store_false",
-                        help="Start without opening a browser (opens by default)")
+    parser.add_argument(
+        "--ai-backend", choices=("auto", "python", "numpy"), default="auto", help="Auto uses NumPy when available"
+    )
+    parser.add_argument(
+        "--no-browser", dest="open_browser", action="store_false", help="Start without opening a browser (opens by default)"
+    )
     args = parser.parse_args(argv)
     try:
         launch(args.host, args.port, model_path=args.ai_model, backend=args.ai_backend, open_browser=args.open_browser)

@@ -49,17 +49,23 @@ class _SecondSeatReplies:
         self.hidden = {tier: len(cards) - len(game["decks"][tier]) for tier, cards in unseen.items()}
         candidates = self.visible.union(cid for cards in unseen.values() for cid in cards)
         self.buyable = {cid for cid in candidates if affordable(opponent, cid)}
-        self.bonuses_after_buy = {color: tuple(count + (i == index) for i, count in enumerate(self.owned))
-                                  for index, color in enumerate(COLORS)}
+        self.bonuses_after_buy = {
+            color: tuple(count + (i == index) for i, count in enumerate(self.owned)) for index, color in enumerate(COLORS)
+        }
         self.by_rank = {}
 
     def buys_reaching(self, required, nobles):
         key = (required, tuple(nobles))
         if key not in self.by_rank:
-            noble_points = {color: NOBLE_POINTS if _eligible_noble_ids(owned, key[1]) else 0
-                            for color, owned in self.bonuses_after_buy.items()}
-            self.by_rank[key] = {cid for cid in self.buyable if self.points + CARDS[cid]["points"]
-                                 + noble_points[CARDS[cid]["bonus"]] >= required}
+            noble_points = {
+                color: NOBLE_POINTS if _eligible_noble_ids(owned, key[1]) else 0
+                for color, owned in self.bonuses_after_buy.items()
+            }
+            self.by_rank[key] = {
+                cid
+                for cid in self.buyable
+                if self.points + CARDS[cid]["points"] + noble_points[CARDS[cid]["bonus"]] >= required
+            }
         return self.by_rank[key]
 
     def availability(self, cards, removed):
@@ -176,8 +182,10 @@ def purchase_loss_statuses(view, *, check_cancelled=None):
             eligible = eligible_nobles(after) if after["phase"] == "return_tokens" else ()
             if eligible:
                 required = max(goal, points_needed + NOBLE_POINTS)
-                possible = {replies.availability(replies.buys_reaching(
-                    required, [n for n in after["nobles"] if n != picked]), cid) for picked in eligible}
+                possible = {
+                    replies.availability(replies.buys_reaching(required, [n for n in after["nobles"] if n != picked]), cid)
+                    for picked in eligible
+                }
                 by_action[key] = possible.pop() if len(possible) == 1 else POSSIBLE_LOSS
             else:
                 required = max(goal, points_needed)

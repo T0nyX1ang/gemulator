@@ -17,8 +17,15 @@ def public_view(view, *, keep_actor=False):
             players.append(player)
             continue
         public = {card["id"] for card in player["public_reserved"]}
-        players.append(dict(player, reserved=[card if card.get("id") in public else
-                            {"hidden": True, "level": card["level"]} for card in player["reserved"]]))
+        players.append(
+            dict(
+                player,
+                reserved=[
+                    card if card.get("id") in public else {"hidden": True, "level": card["level"]}
+                    for card in player["reserved"]
+                ],
+            )
+        )
     return dict(view, viewer=view["current_player"], players=players)
 
 
@@ -40,14 +47,28 @@ def position_from_decks(view, decks):
     players = []
     for player in view["players"]:
         held = [cid if cid is not None else decks[str(level)].pop() for level, cid in reservations(player)]
-        players.append({"id": player["id"], "name": player["name"], "tokens": player["tokens"].copy(),
-                        "turns": player["turns"], "reserved": held, "cards": [c["id"] for c in player["cards"]],
-                        "public_reserved": [c["id"] for c in player["public_reserved"]],
-                        "nobles": [n["id"] for n in player["nobles"]]})
-    return dict({k: view[k] for k in ("revision", "current_player", "turn", "phase", "final_round", "winners")},
-                id="sample", players=players, decks=decks, bank=view["bank"].copy(), log=[],
-                market={tier: [c["id"] for c in view["market"][tier]] for tier in decks},
-                nobles=[n["id"] for n in view["nobles"]])
+        players.append(
+            {
+                "id": player["id"],
+                "name": player["name"],
+                "tokens": player["tokens"].copy(),
+                "turns": player["turns"],
+                "reserved": held,
+                "cards": [c["id"] for c in player["cards"]],
+                "public_reserved": [c["id"] for c in player["public_reserved"]],
+                "nobles": [n["id"] for n in player["nobles"]],
+            }
+        )
+    return dict(
+        {k: view[k] for k in ("revision", "current_player", "turn", "phase", "final_round", "winners")},
+        id="sample",
+        players=players,
+        decks=decks,
+        bank=view["bank"].copy(),
+        log=[],
+        market={tier: [c["id"] for c in view["market"][tier]] for tier in decks},
+        nobles=[n["id"] for n in view["nobles"]],
+    )
 
 
 def sample_position(view, rng):
@@ -127,8 +148,11 @@ _MOVE_ORDER = ("take", "buy", "reserve", "reserve_deck", "pass")
 
 def reserve_needs_return(game):
     """Reserving while full and collecting gold opens a decision after the draw."""
-    return (game["phase"] == "action" and game["bank"]["gold"] > 0
-            and sum(game["players"][game["current_player"]]["tokens"].values()) == 10)
+    return (
+        game["phase"] == "action"
+        and game["bank"]["gold"] > 0
+        and sum(game["players"][game["current_player"]]["tokens"].values()) == 10
+    )
 
 
 def _move_plans(game, actor, player, holdings, order, distinct, buy_cards, resource_variants):
@@ -160,6 +184,7 @@ def _move_plans(game, actor, player, holdings, order, distinct, buy_cards, resou
                 yield {"action": "reserve", "player_id": actor, field: target}
         elif kind == "pass" and available["pass"]:
             yield {"action": "pass", "player_id": actor}
+
 
 def iter_legal_moves(game, *, distinct=True, order=_MOVE_ORDER, buy_cards=None, resource_variants=True):
     """Generate legal plans, optionally keeping one take, one return and the default payment."""
@@ -244,8 +269,9 @@ def describe(move):
         detail = ("拿取" if kind == "take" else "归还") + coins(move["tokens"])
     else:
         detail = "选择贵族来访" if kind == "choose_noble" else "跳过回合"
-    returned = move.get("return_tokens") or next((step["tokens"] for step in move.get("followups", ())
-                                                   if step["action"] == "return_tokens"), None)
+    returned = move.get("return_tokens") or next(
+        (step["tokens"] for step in move.get("followups", ()) if step["action"] == "return_tokens"), None
+    )
     if returned:
         detail += "，归还" + coins(returned)
     return detail

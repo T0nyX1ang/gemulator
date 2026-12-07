@@ -10,6 +10,7 @@ from main import create_server
 class DesktopTests(unittest.TestCase):
     def test_port_conflict_preserves_the_existing_table_and_opens_the_new_address(self):
         created = []
+
         def serve(*args, **kwargs):
             server = create_server(*args, **kwargs)
             server.serve_forever = Mock(side_effect=KeyboardInterrupt)
@@ -28,10 +29,13 @@ class DesktopTests(unittest.TestCase):
 
         with create_server(port=0, quiet=True) as existing:
             original = existing.store.read()
-            with patch.dict(os.environ, {"HOST": "0.0.0.0", "PORT": str(existing.server_port)}), \
-                    patch.object(main, "create_server", side_effect=serve), \
-                    patch.object(main, "Timer", ImmediateTimer), \
-                    patch.object(main.webbrowser, "open") as browser, patch("builtins.print"):
+            with (
+                patch.dict(os.environ, {"HOST": "0.0.0.0", "PORT": str(existing.server_port)}),
+                patch.object(main, "create_server", side_effect=serve),
+                patch.object(main, "Timer", ImmediateTimer),
+                patch.object(main.webbrowser, "open") as browser,
+                patch("builtins.print"),
+            ):
                 main.main([])
             self.assertEqual(len(created), 1)
             self.assertNotEqual(existing.server_port, created[0].server_port)

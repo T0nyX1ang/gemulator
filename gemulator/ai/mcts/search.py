@@ -24,11 +24,23 @@ def check_cancelled(cancelled):
 @dataclass(frozen=True, slots=True)
 class SearchSettings:
     __annotations__ = {
-        "simulations": int, "worlds": int, "cpuct": float, "fpu": float, "fpu_root": float,
-        "dirichlet_alpha": float, "prior_temperature": float, "forced_playouts": bool,
-        "forced_playouts_k": float, "full_probability": float, "full_ratio": int,
-        "temperature_start": float, "temperature_end": float, "temperature_half_life": int,
-        "arena_temperature_turns": int, "max_turns": int, "trim_tree": bool,
+        "simulations": int,
+        "worlds": int,
+        "cpuct": float,
+        "fpu": float,
+        "fpu_root": float,
+        "dirichlet_alpha": float,
+        "prior_temperature": float,
+        "forced_playouts": bool,
+        "forced_playouts_k": float,
+        "full_probability": float,
+        "full_ratio": int,
+        "temperature_start": float,
+        "temperature_end": float,
+        "temperature_half_life": int,
+        "arena_temperature_turns": int,
+        "max_turns": int,
+        "trim_tree": bool,
     }
     _record_fields = tuple(__annotations__)
     simulations = 800
@@ -50,17 +62,43 @@ class SearchSettings:
     trim_tree = True
 
     def __post_init__(self):
-        integers = (self.simulations, self.worlds, self.full_ratio, self.temperature_half_life,
-                    self.arena_temperature_turns, self.max_turns)
-        if (any(type(n) is not int for n in integers) or min(self.simulations, self.full_ratio) < 1
-                or not 0 <= self.worlds <= len(WORLD_SEEDS) or self.temperature_half_life == 0
-                or self.arena_temperature_turns < -1 or self.max_turns < 0 or self.max_turns % 2):
+        integers = (
+            self.simulations,
+            self.worlds,
+            self.full_ratio,
+            self.temperature_half_life,
+            self.arena_temperature_turns,
+            self.max_turns,
+        )
+        if (
+            any(type(n) is not int for n in integers)
+            or min(self.simulations, self.full_ratio) < 1
+            or not 0 <= self.worlds <= len(WORLD_SEEDS)
+            or self.temperature_half_life == 0
+            or self.arena_temperature_turns < -1
+            or self.max_turns < 0
+            or self.max_turns % 2
+        ):
             raise ValueError("Invalid search budget, world count, temperature half-life, or even turn limit.")
-        values = (self.cpuct, self.fpu, self.fpu_root, self.dirichlet_alpha, self.prior_temperature,
-                  self.forced_playouts_k, self.full_probability, self.temperature_start, self.temperature_end)
-        if (any(not math.isfinite(x) for x in values) or self.cpuct <= 0 or self.prior_temperature <= 0
-                or self.forced_playouts_k < 0 or not 0 <= self.full_probability <= 1
-                or min(self.temperature_start, self.temperature_end) < 0):
+        values = (
+            self.cpuct,
+            self.fpu,
+            self.fpu_root,
+            self.dirichlet_alpha,
+            self.prior_temperature,
+            self.forced_playouts_k,
+            self.full_probability,
+            self.temperature_start,
+            self.temperature_end,
+        )
+        if (
+            any(not math.isfinite(x) for x in values)
+            or self.cpuct <= 0
+            or self.prior_temperature <= 0
+            or self.forced_playouts_k < 0
+            or not 0 <= self.full_probability <= 1
+            or min(self.temperature_start, self.temperature_end) < 0
+        ):
             raise ValueError("Invalid search exploration or temperature setting.")
 
     def selfplay_temperature(self, ply):
@@ -218,7 +256,9 @@ class MCTSSearch:
             path.append((node, index))
             move = node.moves[index]
             kind = move["action"]
-            draws = kind == "reserve" or (kind == "buy" and move["card_id"] not in node.board["players"][node.actor]["reserved"])
+            draws = kind == "reserve" or (
+                kind == "buy" and move["card_id"] not in node.board["players"][node.actor]["reserved"]
+            )
             seed = universe if draws else 0
             key = (index, seed)
             child = node.children.get(key)
@@ -252,7 +292,7 @@ class MCTSSearch:
             self.game = view["id"]
         budget = self.settings.simulations if full else max(1, self.settings.simulations // self.settings.full_ratio)
         forced = full and self.settings.forced_playouts
-        seeds = WORLD_SEEDS[:min(self.settings.worlds, budget)] or (-1,)
+        seeds = WORLD_SEEDS[: min(self.settings.worlds, budget)] or (-1,)
         world_roots = [None] * len(seeds)
         world_choices = [None] * len(seeds)
         hidden_actor = any(cid is None for _, cid in reservations(view["players"][actor]))
@@ -298,8 +338,11 @@ class MCTSSearch:
             chosen = indices[0] if greedy else indices[int(self.rng.random() * len(indices))]
         else:
             choices = _distribution(counts, temperature)
-            chosen = (max(range(len(choices)), key=lambda i: choices[i]) if greedy else
-                      self.rng.choices(range(len(choices)), choices)[0])
+            chosen = (
+                max(range(len(choices)), key=lambda i: choices[i])
+                if greedy
+                else self.rng.choices(range(len(choices)), choices)[0]
+            )
         chosen = candidates[chosen]
         plan = first.moves[chosen]
         nodes = len(self.nodes) - initial_nodes
@@ -308,7 +351,16 @@ class MCTSSearch:
             self.last_cleaning = turn
         visits = sum(root.visits[chosen] for root in distinct)
         value = sum(root.edge_q[chosen] * root.visits[chosen] for root in distinct) / visits if visits else q[0]
-        stats = {"method": "mcts", "backend": self.model.backend if hasattr(self.model, "backend") else "numpy",
-                 "value": value, "nodes": nodes, "root_candidates": len(first.moves),
-                 "simulations": budget, "samples": len(seeds), "elapsed_ms": round((perf_counter() - start) * 1000)}
-        return SearchResult(Decision(plan, describe(plan) if details else "", stats), policy, q, full, first.encoded, first.actions)
+        stats = {
+            "method": "mcts",
+            "backend": self.model.backend if hasattr(self.model, "backend") else "numpy",
+            "value": value,
+            "nodes": nodes,
+            "root_candidates": len(first.moves),
+            "simulations": budget,
+            "samples": len(seeds),
+            "elapsed_ms": round((perf_counter() - start) * 1000),
+        }
+        return SearchResult(
+            Decision(plan, describe(plan) if details else "", stats), policy, q, full, first.encoded, first.actions
+        )

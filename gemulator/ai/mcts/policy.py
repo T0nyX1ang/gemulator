@@ -36,6 +36,7 @@ def _condition(source, columns, features, tape):
             for i, change in zip(columns, changes, strict=True):
                 result[i] += change
         source.add_gradient(expanded)
+
     return _Tensor(rows, tape, backward)
 
 
@@ -60,11 +61,14 @@ class Model(_Network):
     def _init_policy_output(self):
         super()._init_policy_output()
         self.targets = _Linear(self, "policy_targets", self.policy_width, _MAIN_TARGETS)
-        self.variants = tuple((
-            _Linear(self, f"policy_variants.{kind}.context", self.policy_width + _TARGET_FEATURES, _HIDDEN),
-            _Linear(self, f"policy_variants.{kind}.hidden", _HIDDEN + _VARIANT_FEATURES, _HIDDEN),
-            _Linear(self, f"policy_variants.{kind}.output", _HIDDEN, 1),
-        ) for kind in ("buy", "reserve", "take"))
+        self.variants = tuple(
+            (
+                _Linear(self, f"policy_variants.{kind}.context", self.policy_width + _TARGET_FEATURES, _HIDDEN),
+                _Linear(self, f"policy_variants.{kind}.hidden", _HIDDEN + _VARIANT_FEATURES, _HIDDEN),
+                _Linear(self, f"policy_variants.{kind}.output", _HIDDEN, 1),
+            )
+            for kind in ("buy", "reserve", "take")
+        )
 
     def to_dict(self):
         return dict(super().to_dict(), policy_structure=_POLICY_STRUCTURE, action_encoding=ids.ACTION_ENCODING)
@@ -72,8 +76,12 @@ class Model(_Network):
     @classmethod
     def from_dict(cls, state, *, backend="python"):
         state = state.get("model", state) if isinstance(state, dict) else state
-        if (not isinstance(state, dict) or not isinstance(state.get("state"), dict)
-                or state.get("policy_structure") != _POLICY_STRUCTURE or state.get("action_encoding") != ids.ACTION_ENCODING):
+        if (
+            not isinstance(state, dict)
+            or not isinstance(state.get("state"), dict)
+            or state.get("policy_structure") != _POLICY_STRUCTURE
+            or state.get("action_encoding") != ids.ACTION_ENCODING
+        ):
             raise ValueError("Unsupported MCTS hierarchical policy or action encoding.")
         model = cls(seed=0, dropout=state.get("dropout", 0.403), backend=backend)
         model._load_weights(state["state"])
@@ -94,6 +102,7 @@ class Model(_Network):
             def relu(source):
                 return _Tensor(numpy_relu(source.rows))
         else:
+
             def linear(layer, source):
                 return layer(source, tape)
 
@@ -144,8 +153,9 @@ class Model(_Network):
         for column, ((groups, _), values_row) in enumerate(zip(layouts, values, strict=True)):
             scores = variants[column]
             priors = [0.0] * len(scores)
-            for _, type_log, slots, logs in _conditional_logs(groups, tuple(row[column] for row in category.rows),
-                                                               _Column(target.rows, column)):
+            for _, type_log, slots, logs in _conditional_logs(
+                groups, tuple(row[column] for row in category.rows), _Column(target.rows, column)
+            ):
                 for (_, leaves), target_log in zip(slots, logs, strict=True):
                     joint = type_log + target_log
                     if len(leaves) == 1:

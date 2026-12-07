@@ -1,9 +1,11 @@
 """The record operations used by shared search code."""
+
 from gemulator.compat._runtime import IS_MICROPYTHON
 
 if not IS_MICROPYTHON:
     from dataclasses import asdict, dataclass
 else:
+
     def dataclass(cls=None, **options):
         def decorate(record):
             fields = record._record_fields
@@ -26,6 +28,7 @@ else:
             if options.get("frozen"):
                 record.__setattr__ = frozen
             return record
+
         return decorate(cls) if cls is not None else decorate
 
     def asdict(value):

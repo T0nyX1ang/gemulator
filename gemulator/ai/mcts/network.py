@@ -58,17 +58,18 @@ class _Tensor:
         if self.gradient is None:
             self.gradient = gradient
         elif isinstance(gradient, list):
-            self.gradient = [[a + b for a, b in zip(previous, current)]
-                             for previous, current in zip(self.gradient, gradient)]
+            self.gradient = [[a + b for a, b in zip(previous, current)] for previous, current in zip(self.gradient, gradient)]
         else:
             self.gradient = self.gradient + gradient
 
 
 class _Linear:
     def __init__(self, model, name, inputs, outputs, *, bias=True):
-        bound = inputs ** -0.5
+        bound = inputs**-0.5
         draw = model._rng.uniform
-        self.weight = model._parameter(name + ".weight", [[draw(-bound, bound) for _ in range(inputs)] for _ in range(outputs)])
+        self.weight = model._parameter(
+            name + ".weight", [[draw(-bound, bound) for _ in range(inputs)] for _ in range(outputs)]
+        )
         self.bias = model._parameter(name + ".bias", [[draw(-bound, bound) for _ in range(outputs)]]) if bias else None
 
     def __call__(self, source, tape):
@@ -81,7 +82,7 @@ class _Linear:
         if products is None:
             rows = _inference_products(w, columns)
         else:
-            rows, = products((w, columns))
+            (rows,) = products((w, columns))
         if self.bias is not None:
             rows = [[value + bias for value in row] for row, bias in zip(rows, self.bias.rows[0])]
         if tape is None:
@@ -119,8 +120,7 @@ class _Norm:
         if tape is None:
             scales = [g / math.sqrt(v + epsilon) for g, v in zip(gamma, var)]
             offsets = [b - m * scale for b, m, scale in zip(beta, mean, scales)]
-            return _Tensor([[p * scale + offset for p in row]
-                            for row, scale, offset in zip(source.rows, scales, offsets)])
+            return _Tensor([[p * scale + offset for p in row] for row, scale, offset in zip(source.rows, scales, offsets)])
 
         width = len(source.rows[0])
         self.batches[0] += 1
@@ -142,11 +142,14 @@ class _Norm:
             db = [sum(row) for row in gradient]
             self.weight.add_gradient([dg])
             self.bias.add_gradient([db])
-            source.add_gradient([
-                [scale * (p - shift - gain * u) for p, u in zip(row, unit)]
-                for row, unit, scale, shift, gain in zip(gradient, normalized, scales,
-                                                         (v / width for v in db), (v / width for v in dg))
-            ])
+            source.add_gradient(
+                [
+                    [scale * (p - shift - gain * u) for p, u in zip(row, unit)]
+                    for row, unit, scale, shift, gain in zip(
+                        gradient, normalized, scales, (v / width for v in db), (v / width for v in dg)
+                    )
+                ]
+            )
 
         return _Tensor(output, tape, backward)
 
@@ -207,8 +210,7 @@ def _depth_layout(rows):
 
 
 def _channel_layout(rows, batch):
-    return [[row[i] for i in range(start, start + batch) for row in rows]
-            for start in range(0, len(rows[0]), batch)]
+    return [[row[i] for i in range(start, start + batch) for row in rows] for start in range(0, len(rows[0]), batch)]
 
 
 def _head_layout(rows):
@@ -216,8 +218,7 @@ def _head_layout(rows):
 
 
 def _unflatten(rows):
-    return [[value for column in zip(*rows[i:i + COLUMNS]) for value in column]
-            for i in range(0, len(rows), COLUMNS)]
+    return [[value for column in zip(*rows[i : i + COLUMNS]) for value in column] for i in range(0, len(rows), COLUMNS)]
 
 
 def _flatten_head(source, tape):
@@ -233,12 +234,15 @@ def _pool(source, use_max, tape):
     rows = source.rows
     starts = range(0, len(rows[0]), COLUMNS)
     if tape is None and use_max:
-        return _Tensor([[max(row[start:start + COLUMNS]) for start in starts] for row in rows])
-    indices = [[max(range(start, start + COLUMNS), key=row.__getitem__) for start in starts]
-               for row in rows] if use_max else None
-    output = [[row[i] for i in offsets] for row, offsets in zip(rows, indices)] if use_max else [
-        [sum(row[start:start + COLUMNS]) / COLUMNS for start in starts] for row in rows
-    ]
+        return _Tensor([[max(row[start : start + COLUMNS]) for start in starts] for row in rows])
+    indices = (
+        [[max(range(start, start + COLUMNS), key=row.__getitem__) for start in starts] for row in rows] if use_max else None
+    )
+    output = (
+        [[row[i] for i in offsets] for row, offsets in zip(rows, indices)]
+        if use_max
+        else [[sum(row[start : start + COLUMNS]) / COLUMNS for start in starts] for row in rows]
+    )
 
     def backward(gradient):
         if use_max:
@@ -257,15 +261,16 @@ def _scale(source, gate, tape):
     if tape is not None and tape.vectorized is not None:
         rows, backward = tape.vectorized.scale(source, gate)
         return _Tensor(rows, tape, backward)
-    rows = [[value * factors[i // COLUMNS] for i, value in enumerate(row)]
-            for row, factors in zip(source.rows, gate.rows)]
+    rows = [[value * factors[i // COLUMNS] for i, value in enumerate(row)] for row, factors in zip(source.rows, gate.rows)]
 
     def backward(gradient):
-        source.add_gradient([[g * factors[i // COLUMNS] for i, g in enumerate(row)]
-                             for row, factors in zip(gradient, gate.rows)])
+        source.add_gradient(
+            [[g * factors[i // COLUMNS] for i, g in enumerate(row)] for row, factors in zip(gradient, gate.rows)]
+        )
         starts = range(0, len(rows[0]), COLUMNS)
-        gate.add_gradient([[_dot(row[i:i + COLUMNS], diff[i:i + COLUMNS]) for i in starts]
-                           for row, diff in zip(source.rows, gradient)])
+        gate.add_gradient(
+            [[_dot(row[i : i + COLUMNS], diff[i : i + COLUMNS]) for i in starts] for row, diff in zip(source.rows, gradient)]
+        )
 
     return _Tensor(rows, tape, backward)
 
@@ -325,6 +330,7 @@ class _Network:
         self._inference = None
         if backend == "numpy":
             from gemulator.ai.backend.numpy_inference import load_numpy
+
             load_numpy()
         self._rng = random.Random(seed)
         self._parameters, self._buffers = {}, {}
@@ -358,7 +364,7 @@ class _Network:
             rows = tape.vectorized.board_rows(boards)
         else:
             decoded = [tuple(map(_SIGNED.__getitem__, board)) if isinstance(board, bytes) else board for board in boards]
-            rows = [[value for board in decoded for value in board[i:i + COLUMNS]] for i in range(0, _SIZE, COLUMNS)]
+            rows = [[value for board in decoded for value in board[i : i + COLUMNS]] for i in range(0, _SIZE, COLUMNS)]
         first = self.first(_Tensor(rows), tape)
         return self.trunk(self.first_norm(first, tape), tape)
 
@@ -374,12 +380,14 @@ class _Network:
         return self.v_out(_activate(self.v_dense(value, tape), "leaky", tape), tape)
 
     def predict_actions(self, board, actions):
-        prediction, = self.predict_actions_batch(((board, actions),))
+        (prediction,) = self.predict_actions_batch(((board, actions),))
         return prediction
 
     def to_dict(self):
-        state = {key: [row.copy() for row in part.rows] if isinstance(part.rows, list) else part.rows.tolist()
-                 for key, part in self._parameters.items()}
+        state = {
+            key: [row.copy() for row in part.rows] if isinstance(part.rows, list) else part.rows.tolist()
+            for key, part in self._parameters.items()
+        }
         state.update({key: [values.copy()] for key, values in self._buffers.items()})
         return {"schema": self.schema, "dropout": self.dropout, "state": state}
 
@@ -394,9 +402,11 @@ class _Network:
             if name == "lowvalue":
                 continue
             dest = fields[name]
-            if (not isinstance(source, (list, tuple)) or len(source) != len(dest)
-                    or any(not isinstance(given, (list, tuple)) or len(given) != len(row)
-                           for given, row in zip(source, dest))):
+            if (
+                not isinstance(source, (list, tuple))
+                or len(source) != len(dest)
+                or any(not isinstance(given, (list, tuple)) or len(given) != len(row) for given, row in zip(source, dest))
+            ):
                 raise ValueError(f"Invalid MCTS tensor dimensions for {name}.")
             for given, row in zip(source, dest):
                 if not all(type(value) in (int, float) and math.isfinite(value) for value in given):

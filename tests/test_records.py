@@ -1,4 +1,5 @@
 """Portable record imports are validated and replace a live game atomically."""
+
 import json
 import unittest
 from copy import deepcopy
@@ -18,13 +19,17 @@ class GameRecordTests(unittest.TestCase):
         self.thread.start()
         self.client = Client(f"http://127.0.0.1:{self.server.server_port}")
         self.source = Application()
-        state = self.source.request("/api/new-game", "POST", body={"revision": 1, "seed": 42,
-                                    "controllers": ["human", "human"]})
-        for command in ({"action": "take", "tokens": {"white": 2}},
-                        {"action": "reserve", "level": 2},
-                        {"action": "reserve", "card_id": state["market"]["1"][0]["id"]}):
-            state = self.source.request("/api/actions", "POST", body=dict(command,
-                                       revision=state["revision"], player_id=state["current_player"]))
+        state = self.source.request(
+            "/api/new-game", "POST", body={"revision": 1, "seed": 42, "controllers": ["human", "human"]}
+        )
+        for command in (
+            {"action": "take", "tokens": {"white": 2}},
+            {"action": "reserve", "level": 2},
+            {"action": "reserve", "card_id": state["market"]["1"][0]["id"]},
+        ):
+            state = self.source.request(
+                "/api/actions", "POST", body=dict(command, revision=state["revision"], player_id=state["current_player"])
+            )
         self.record = json.loads(json.dumps(self.source.request("/api/record/export")))
 
     def tearDown(self):
@@ -34,8 +39,10 @@ class GameRecordTests(unittest.TestCase):
 
     def upload(self, record, **fields):
         state = self.server.store.read()
-        return self.client.post("/api/record/import", json=dict(record=record, revision=state["revision"],
-                                                              session_id=state["session_id"], **fields))
+        return self.client.post(
+            "/api/record/import",
+            json=dict(record=record, revision=state["revision"], session_id=state["session_id"], **fields),
+        )
 
     def test_http_roundtrip_preserves_every_board_private_cards_and_strengths(self):
         before = self.server.store.read()
@@ -131,8 +138,16 @@ class GameRecordTests(unittest.TestCase):
 
     def test_strength_changes_keep_historical_decisions_and_compact_roundtrips(self):
         source = self.source
-        state = source.request("/api/new-game", "POST", body={"revision": source.store.read()["revision"],
-                               "seed": 42, "controllers": ["ai", "ai"], "ai_levels": ["standard", "standard"]})
+        state = source.request(
+            "/api/new-game",
+            "POST",
+            body={
+                "revision": source.store.read()["revision"],
+                "seed": 42,
+                "controllers": ["ai", "ai"],
+                "ai_levels": ["standard", "standard"],
+            },
+        )
         for _ in range(2):
             state = source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
         decisions = {step: source.store._ai_decisions[step] for step in (1, 2)}
@@ -159,11 +174,17 @@ class GameRecordTests(unittest.TestCase):
 
     def test_ai_controls_between_operations_and_after_last_move_preserve_import(self):
         source = Application()
-        state = source.request("/api/new-game", "POST", body={"revision": 1, "seed": 42,
-                               "controllers": ["human", "ai"], "ai_levels": ["standard", "standard"]})
+        state = source.request(
+            "/api/new-game",
+            "POST",
+            body={"revision": 1, "seed": 42, "controllers": ["human", "ai"], "ai_levels": ["standard", "standard"]},
+        )
         state = source.request("/api/ai-control", "POST", body={"revision": state["revision"], "running": False})
-        state = source.request("/api/actions", "POST", body={"revision": state["revision"], "player_id": 0,
-                               "action": "take", "tokens": {"white": 2}})
+        state = source.request(
+            "/api/actions",
+            "POST",
+            body={"revision": state["revision"], "player_id": 0, "action": "take", "tokens": {"white": 2}},
+        )
         state = source.request("/api/ai-control", "POST", body={"revision": state["revision"], "running": True})
         state = source.request("/api/ai-step", "POST", body={"revision": state["revision"], "automatic": True})
         state = source.request("/api/ai-control", "POST", body={"revision": state["revision"], "running": False})
@@ -188,8 +209,11 @@ class GameRecordTests(unittest.TestCase):
 
     def test_controls_before_first_move_can_be_restored_but_revisions_cannot_go_backwards(self):
         source = Application()
-        state = source.request("/api/new-game", "POST", body={"revision": 1, "seed": 42,
-                               "controllers": ["ai", "ai"], "ai_levels": ["standard", "standard"]})
+        state = source.request(
+            "/api/new-game",
+            "POST",
+            body={"revision": 1, "seed": 42, "controllers": ["ai", "ai"], "ai_levels": ["standard", "standard"]},
+        )
         source.request("/api/ai-control", "POST", body={"revision": state["revision"], "running": False})
         self.assertEqual(self.upload(source.export_session()).status_code, 200)
         self.assertEqual(self.server.store.read()["history_length"], 0)
@@ -203,8 +227,16 @@ class GameRecordTests(unittest.TestCase):
 
     def test_ai_decision_metadata_survives_import_and_actual_reanalysis(self):
         source = self.source
-        state = source.request("/api/new-game", "POST", body={"revision": source.store.read()["revision"],
-                               "seed": 42, "controllers": ["ai", "ai"], "ai_levels": ["standard", "standard"]})
+        state = source.request(
+            "/api/new-game",
+            "POST",
+            body={
+                "revision": source.store.read()["revision"],
+                "seed": 42,
+                "controllers": ["ai", "ai"],
+                "ai_levels": ["standard", "standard"],
+            },
+        )
         source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
         record = source.export_session()
         self.assertEqual(self.upload(record).status_code, 200)
@@ -255,8 +287,11 @@ class GameRecordTests(unittest.TestCase):
 
     def test_incremental_autosave_preserves_live_control_revision_and_full_ai_metadata(self):
         source = Application()
-        state = source.request("/api/new-game", "POST", body={"revision": 1, "seed": 42,
-                               "controllers": ["ai", "ai"], "ai_levels": ["standard", "standard"]})
+        state = source.request(
+            "/api/new-game",
+            "POST",
+            body={"revision": 1, "seed": 42, "controllers": ["ai", "ai"], "ai_levels": ["standard", "standard"]},
+        )
         for _ in range(2):
             state = source.request("/api/ai-control", "POST", body={"revision": state["revision"], "running": True})
             state = source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
@@ -277,8 +312,9 @@ class GameRecordTests(unittest.TestCase):
     def test_retired_ai_strength_is_migrated_without_changing_the_recorded_budget(self):
         record = deepcopy(self.record)
         decision = {"level": "fast", "simulations": 100, "score": 13.2}
-        record.update(controllers=["ai", "human"], ai_levels=["fast", "strong"],
-                      ai_method="mcts", ai_decisions={"1": decision})
+        record.update(
+            controllers=["ai", "human"], ai_levels=["fast", "strong"], ai_method="mcts", ai_decisions={"1": decision}
+        )
         response = self.upload(record)
         self.assertEqual(response.status_code, 200, response.text)
         state = response.json()

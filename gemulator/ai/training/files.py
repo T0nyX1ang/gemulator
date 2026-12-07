@@ -52,4 +52,3 @@ def write_json(path, value):
     """Serialize before touching disk, then atomically save with bounded retry."""
     data = (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
     atomic_write_bytes(path, data)
-

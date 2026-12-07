@@ -1,4 +1,5 @@
 """Shared valid game positions for regression checks and manual profilers."""
+
 from gemulator.catalog import CARDS, COLORS, TOKEN_COLORS
 from gemulator.engine import affordable, apply_action, new_game
 

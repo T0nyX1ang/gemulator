@@ -13,8 +13,10 @@ def _counts(indices, size):
 
 
 def _distributions(colors, count):
-    return tuple(_counts((index - offset for offset, index in enumerate(indices)), colors)
-                 for indices in combinations(range(colors + count - 1), count))
+    return tuple(
+        _counts((index - offset for offset, index in enumerate(indices)), colors)
+        for indices in combinations(range(colors + count - 1), count)
+    )
 
 
 _COLORS, _TOKENS = len(COLORS), len(TOKEN_COLORS)
@@ -29,9 +31,16 @@ _RESERVE_VARIANTS = 1 + _TOKENS  # No discard, or one token of a specific color.
 _PICKUPS = tuple(_counts(indices, _TOKENS) for count in range(1, 4) for indices in combinations(range(_COLORS), count))
 _PICKUPS += tuple(_counts((color, color), _TOKENS) for color in range(_COLORS))
 _RETURNS_BY_COUNT = tuple(_distributions(_TOKENS, count) for count in range(4))
-_EXCHANGES = tuple(sorted({tuple(a - b for a, b in zip(pickup, returned))
-                           for pickup in _PICKUPS for count in range(sum(pickup) + 1)
-                           for returned in _RETURNS_BY_COUNT[count]}))
+_EXCHANGES = tuple(
+    sorted(
+        {
+            tuple(a - b for a, b in zip(pickup, returned))
+            for pickup in _PICKUPS
+            for count in range(sum(pickup) + 1)
+            for returned in _RETURNS_BY_COUNT[count]
+        }
+    )
+)
 _EXCHANGE_ID = {bytes(n + 3 for n in vector): index for index, vector in enumerate(_EXCHANGES)}
 _RETURNS = tuple(vector for batch in _RETURNS_BY_COUNT[1:] for vector in batch)
 _RETURN_ID = {bytes(vector): index for index, vector in enumerate(_RETURNS)}
@@ -57,8 +66,9 @@ def noble_slots(game, order=None):
 def action_indices(game, moves, nobles):
     """Convert legal plans to unique action IDs before the policy is evaluated."""
     player = game["players"][game["current_player"]]
-    market = {card: 4 * level + slot for level, tier in enumerate(("1", "2", "3"))
-              for slot, card in enumerate(game["market"][tier])}
+    market = {
+        card: 4 * level + slot for level, tier in enumerate(("1", "2", "3")) for slot, card in enumerate(game["market"][tier])
+    }
     reserved = {card: 12 + slot for slot, card in enumerate(player["reserved"])}
     defaults = {}
     result = []
@@ -115,5 +125,3 @@ def permute_action_indices(actions, slots):
             base = _RESERVE + (slots.get(12 + slot, 12 + slot) - 12) * _RESERVE_VARIANTS + variant
         result.append(base * _NOBLE_CHOICES + noble)
     return tuple(result)
-
-

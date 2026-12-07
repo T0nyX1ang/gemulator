@@ -27,21 +27,31 @@ def _init_worker(storage):
 
 def _write_tile(task):
     left_at, right_at, out_at, rows_start, rows_stop, cols_start, cols_stop, width, stride = task
-    right = _right[right_at + cols_start * width:right_at + cols_stop * width].tolist()
-    right = [right[i:i + width] for i in range(0, len(right), width)]
+    right = _right[right_at + cols_start * width : right_at + cols_stop * width].tolist()
+    right = [right[i : i + width] for i in range(0, len(right), width)]
     for i in range(rows_start, rows_stop):
-        row = _left[left_at + i * width:left_at + (i + 1) * width].tolist()
+        row = _left[left_at + i * width : left_at + (i + 1) * width].tolist()
         output = array("d", (_dot(row, column) for column in right))
         start = out_at + i * stride + cols_start
-        _destination[start:start + len(output)] = output
+        _destination[start : start + len(output)] = output
 
 
 def _tiles(rows, columns, width, offsets, tasks):
     row_parts = max(1, min(rows, tasks, round(math.sqrt(tasks * rows / columns))))
     col_parts = min(columns, max(1, tasks // row_parts))
-    return [(*offsets, i * rows // row_parts, (i + 1) * rows // row_parts,
-             j * columns // col_parts, (j + 1) * columns // col_parts, width, columns)
-            for i in range(row_parts) for j in range(col_parts)]
+    return [
+        (
+            *offsets,
+            i * rows // row_parts,
+            (i + 1) * rows // row_parts,
+            j * columns // col_parts,
+            (j + 1) * columns // col_parts,
+            width,
+            columns,
+        )
+        for i in range(row_parts)
+        for j in range(col_parts)
+    ]
 
 
 class ParallelProducts:
@@ -68,8 +78,9 @@ class ParallelProducts:
         context = multiprocessing.get_context()
         storage = tuple(context.RawArray("d", self.capacity) for _ in range(3))
         self.left, self.right, self.destination = map(_view, storage)
-        self.pool = ProcessPoolExecutor(max_workers=self.jobs, mp_context=context,
-                                        initializer=_init_worker, initargs=(storage,))
+        self.pool = ProcessPoolExecutor(
+            max_workers=self.jobs, mp_context=context, initializer=_init_worker, initargs=(storage,)
+        )
 
     def __call__(self, *pairs):
         # dW and dX use the same incoming gradient and can run together.
@@ -112,6 +123,6 @@ class ParallelProducts:
         for _ in workers:
             pass
         for i, (start, rows, columns) in shared.items():
-            flat = self.destination[start:start + rows * columns].tolist()
-            results[i] = [flat[j:j + columns] for j in range(0, len(flat), columns)]
+            flat = self.destination[start : start + rows * columns].tolist()
+            results[i] = [flat[j : j + columns] for j in range(0, len(flat), columns)]
         return tuple(results)

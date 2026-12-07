@@ -20,8 +20,10 @@ def write_browser_model(model, path):
             scale = [weight / sqrt(variance + 1e-5) for weight, variance in zip(norm.weight.rows[0], norm.var)]
             for row, factor in zip(rows, scale):
                 packed.extend(value * factor for value in row)
-            packed.extend(offset + (value - mean) * factor
-                          for offset, value, mean, factor in zip(norm.bias.rows[0], bias, norm.mean, scale))
+            packed.extend(
+                offset + (value - mean) * factor
+                for offset, value, mean, factor in zip(norm.bias.rows[0], bias, norm.mean, scale)
+            )
 
     def residual(block):
         affine(block.expand, block.expand_norm)

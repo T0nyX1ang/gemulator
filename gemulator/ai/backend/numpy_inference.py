@@ -25,8 +25,7 @@ def board_array(boards):
     if all(isinstance(board, bytes) for board in boards):
         encoded = np.frombuffer(b"".join(boards), dtype=np.int8)
     else:
-        encoded = np.asarray([np.frombuffer(board, dtype=np.int8) if isinstance(board, bytes) else board
-                              for board in boards])
+        encoded = np.asarray([np.frombuffer(board, dtype=np.int8) if isinstance(board, bytes) else board for board in boards])
     return encoded.reshape(-1, ROWS, COLUMNS)
 
 
@@ -42,8 +41,7 @@ def relu(rows):
 
 def _dense(layer):
     np = load_numpy()
-    return (np.asarray(layer.weight.rows, dtype=np.float64).T,
-            np.asarray(layer.bias.rows[0], dtype=np.float64))
+    return (np.asarray(layer.weight.rows, dtype=np.float64).T, np.asarray(layer.bias.rows[0], dtype=np.float64))
 
 
 def _normalization(norm):

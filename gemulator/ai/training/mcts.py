@@ -47,15 +47,31 @@ class TrainingSettings:
     parallel_inferences: int = 1
 
     def __post_init__(self):
-        positive = (self.games, self.history_iterations, self.max_examples, self.epochs,
-                    self.batch_size, self.parallel_inferences)
+        positive = (
+            self.games,
+            self.history_iterations,
+            self.max_examples,
+            self.epochs,
+            self.batch_size,
+            self.parallel_inferences,
+        )
         counts = (*positive, self.arena_games, self.stop_after_failures)
-        if (any(type(n) is not int for n in counts) or min(positive) < 1
-                or self.arena_games < 0 or self.arena_games % 2 or self.stop_after_failures < 0):
+        if (
+            any(type(n) is not int for n in counts)
+            or min(positive) < 1
+            or self.arena_games < 0
+            or self.arena_games % 2
+            or self.stop_after_failures < 0
+        ):
             raise ValueError("Invalid MCTS training sizes; arena games must be an even number.")
         values = (self.learning_rate, self.q_weight, self.update_threshold, self.dropout)
-        if (any(not math.isfinite(n) for n in values) or self.learning_rate <= 0 or self.q_weight < 0
-                or not 0 <= self.update_threshold <= 1 or not 0 <= self.dropout < 1):
+        if (
+            any(not math.isfinite(n) for n in values)
+            or self.learning_rate <= 0
+            or self.q_weight < 0
+            or not 0 <= self.update_threshold <= 1
+            or not 0 <= self.dropout < 1
+        ):
             raise ValueError("Invalid MCTS optimizer, dropout, or arena settings.")
 
 
@@ -88,11 +104,11 @@ def _read_examples(path):
     while index < len(data):
         if index + _LENGTH.size > len(data):
             raise ValueError(f"Truncated MCTS replay at {path}.")
-        size, = _LENGTH.unpack_from(data, index)
+        (size,) = _LENGTH.unpack_from(data, index)
         index += _LENGTH.size
         if not size or index + size > len(data):
             raise ValueError(f"Invalid MCTS example length at {path}.")
-        examples.append(data[index:index + size])
+        examples.append(data[index : index + size])
         index += size
     return examples
 
@@ -104,8 +120,7 @@ def play_match(seed, models, search_settings, *, candidate_seat=0, selfplay=Fals
     agents = models if candidate_seat == 0 else models[::-1]
     rng = random.Random(f"mcts-search:{seed}")
     trees = tuple(
-        MCTSSearch(model, settings=search_settings,
-                                                       seed=rng.getrandbits(64), selfplay=selfplay, noble_order=game["nobles"])
+        MCTSSearch(model, settings=search_settings, seed=rng.getrandbits(64), selfplay=selfplay, noble_order=game["nobles"])
         for model in agents
     )
     winners, samples, turns = (), [], 0
@@ -114,8 +129,9 @@ def play_match(seed, models, search_settings, *, candidate_seat=0, selfplay=Fals
         seat = game["current_player"]
         view = engine.snapshot(game, seat)
         temperature = None if selfplay else search_settings.arena_temperature(turns + 1)
-        result = trees[seat].search(view, temperature=temperature, details=False,
-                                    greedy=not selfplay and search_settings.arena_temperature_turns >= 0)
+        result = trees[seat].search(
+            view, temperature=temperature, details=False, greedy=not selfplay and search_settings.arena_temperature_turns >= 0
+        )
         if selfplay and result.full_search:
             full_moves += 1
             samples.append((seat, result.board, result.action_specs, result.policy_target, result.q))
@@ -128,9 +144,15 @@ def play_match(seed, models, search_settings, *, candidate_seat=0, selfplay=Fals
         positions = symmetries(board, actions) if augment else ((board, actions),)
         examples.extend(_pack(TrainingExample(encoded, specs, target, expected, q)) for encoded, specs in positions)
     result = {
-        "seed": seed, "candidate_seat": candidate_seat, "scores": [engine.score(p) for p in game["players"]],
-        "winners": list(winners), "turns": turns, "turn_cap": game["phase"] != "finished",
-        "full_search_moves": full_moves, "examples": len(examples), "seconds": round(perf_counter() - started, 3),
+        "seed": seed,
+        "candidate_seat": candidate_seat,
+        "scores": [engine.score(p) for p in game["players"]],
+        "winners": list(winners),
+        "turns": turns,
+        "turn_cap": game["phase"] != "finished",
+        "full_search_moves": full_moves,
+        "examples": len(examples),
+        "seconds": round(perf_counter() - started, 3),
     }
     return result, examples
 
@@ -232,13 +254,14 @@ def _run_matches(cases, models, settings, jobs, *, selfplay=False, augment=True,
         if jobs > 1 and getattr(models[0], "backend", None) == "numpy":
             batches = _balanced_batches(cases, jobs, parallel_inferences)
         else:
-            batches = [cases[i:i + parallel_inferences] for i in range(0, len(cases), parallel_inferences)]
+            batches = [cases[i : i + parallel_inferences] for i in range(0, len(cases), parallel_inferences)]
         if jobs == 1 or len(batches) <= 1:
             for batch in batches:
                 yield from _play_batch(batch, models[0], settings, augment)
         else:
-            with ProcessPoolExecutor(max_workers=min(jobs, len(batches)), initializer=_start_worker,
-                                     initargs=(models, settings, selfplay, augment)) as pool:
+            with ProcessPoolExecutor(
+                max_workers=min(jobs, len(batches)), initializer=_start_worker, initargs=(models, settings, selfplay, augment)
+            ) as pool:
                 for batch in pool.map(_batch_worker, batches):
                     yield from batch
         return
@@ -247,8 +270,9 @@ def _run_matches(cases, models, settings, jobs, *, selfplay=False, augment=True,
             yield play_match(seed, models, settings, candidate_seat=seat, selfplay=selfplay, augment=augment)
         return
     # Install each model once per worker; tasks carry only their opening seeds.
-    with ProcessPoolExecutor(max_workers=min(jobs, len(cases)), initializer=_start_worker,
-                             initargs=(models, settings, selfplay, augment)) as pool:
+    with ProcessPoolExecutor(
+        max_workers=min(jobs, len(cases)), initializer=_start_worker, initargs=(models, settings, selfplay, augment)
+    ) as pool:
         yield from pool.map(_worker, cases)
 
 
@@ -274,17 +298,22 @@ def fit_weights(model, examples, settings, seed, *, jobs=1):
     total_steps = batches * settings.epochs
     order = list(range(len(examples)))
     losses = {"policy": 0.0, "value": 0.0}
-    pool = ParallelProducts(jobs, min(len(examples), settings.batch_size)) if jobs > 1 and model.backend == "python" else nullcontext()
+    pool = (
+        ParallelProducts(jobs, min(len(examples), settings.batch_size))
+        if jobs > 1 and model.backend == "python"
+        else nullcontext()
+    )
     arrays = nullcontext()
     if model.backend == "numpy":
         from gemulator.ai.backend.numpy_training import parameter_arrays
+
         arrays = parameter_arrays(model)
     with pool as products, arrays:
         for _ in range(settings.epochs):
             rng.shuffle(order)
             for batch in range(batches):
                 start = batch * settings.batch_size
-                samples = [_unpack(examples[i]) for i in order[start:start + settings.batch_size]]
+                samples = [_unpack(examples[i]) for i in order[start : start + settings.batch_size]]
                 loss = model.gradients(samples, q_weight=settings.q_weight, rng=rng, products=products)
                 for name in losses:
                     losses[name] += loss[name]
@@ -306,8 +335,7 @@ def _arena(rng, pairs, models, settings, jobs, report):
         report(result)
     totals = {key: sum(seat[key] for seat in by_seat) for key in by_seat[0]}
     decisive = totals["wins"] + totals["losses"]
-    return {**totals, "decisive_win_rate": totals["wins"] / decisive if decisive else None,
-            "by_seat": by_seat, "games": games}
+    return {**totals, "decisive_win_rate": totals["wins"] / decisive if decisive else None, "by_seat": by_seat, "games": games}
 
 
 def _emit(event, **data):
@@ -317,8 +345,9 @@ def _emit(event, **data):
 def _settings(cls, args, saved=None):
     saved = saved or {}
     values = {field.name: saved[field.name] for field in fields(cls) if field.name in saved}
-    values.update({field.name: getattr(args, field.name) for field in fields(cls)
-                   if getattr(args, field.name, None) is not None})
+    values.update(
+        {field.name: getattr(args, field.name) for field in fields(cls) if getattr(args, field.name, None) is not None}
+    )
     return cls(**values)
 
 
@@ -343,8 +372,16 @@ def train(args):
         champion = Model.from_dict(initial, backend=args.backend)
         training = _settings(TrainingSettings, args, dict(initial.get("training", {}), dropout=champion.dropout))
         search = _settings(SearchSettings, args, initial.get("search"))
-        state = {"schema": "mcts-run-1", "seed": seed, "iterations": [], "replay": [], "consecutive_failures": 0,
-                 "training": asdict(training), "search": asdict(search), "model": champion.to_dict()}
+        state = {
+            "schema": "mcts-run-1",
+            "seed": seed,
+            "iterations": [],
+            "replay": [],
+            "consecutive_failures": 0,
+            "training": asdict(training),
+            "search": asdict(search),
+            "model": champion.to_dict(),
+        }
         atomic_write_bytes(checkpoint, state_bytes(state))
 
     history = state["iterations"]
@@ -352,28 +389,44 @@ def train(args):
     target = args.iterations if args.iterations is not None else start
     if target < len(history):
         raise ValueError("--iterations is the target total of completed iterations.")
-    replay = [] if args.forget_examples else [
-        (generation, _read_examples(args.run / f"examples-{generation}.mctsr")) for generation in state["replay"]
-    ]
+    replay = (
+        []
+        if args.forget_examples
+        else [(generation, _read_examples(args.run / f"examples-{generation}.mctsr")) for generation in state["replay"]]
+    )
     for iteration in range(start, target + 1):
         rng = random.Random(f"mcts-training:{state['seed']}:{iteration}")
         cases = [(rng.getrandbits(64), 0) for _ in range(training.games)]
-        _emit("iteration_started", iteration=iteration, games=training.games, jobs=args.jobs, backend=args.backend,
-              policy=champion.schema,
-              policy_width=champion.policy_width, policy_outputs=champion.action_size,
-              selfplay_source="champion")
+        _emit(
+            "iteration_started",
+            iteration=iteration,
+            games=training.games,
+            jobs=args.jobs,
+            backend=args.backend,
+            policy=champion.schema,
+            policy_width=champion.policy_width,
+            policy_outputs=champion.action_size,
+            selfplay_source="champion",
+        )
         selfplay_start = perf_counter()
         games, examples = [], []
-        for result, records in _run_matches(cases, (champion, champion), search, args.jobs, selfplay=True,
-                                            augment=training.augmentation, parallel_inferences=training.parallel_inferences):
+        for result, records in _run_matches(
+            cases,
+            (champion, champion),
+            search,
+            args.jobs,
+            selfplay=True,
+            augment=training.augmentation,
+            parallel_inferences=training.parallel_inferences,
+        ):
             games.append(result)
             examples.extend(records)
             _emit("selfplay_finished", iteration=iteration, **result)
 
-        examples = examples[-training.max_examples:]
+        examples = examples[-training.max_examples :]
         _write_examples(args.run / f"examples-{iteration}.mctsr", examples)
-        replay = [*replay, (iteration, examples)][-training.history_iterations:]
-        window = [example for _, batch in replay for example in batch][-training.max_examples:]
+        replay = [*replay, (iteration, examples)][-training.history_iterations :]
+        window = [example for _, batch in replay for example in batch][-training.max_examples :]
         seconds = {"selfplay": round(perf_counter() - selfplay_start, 3), "fit": 0.0, "arena": 0.0}
         loss = arena = accepted = None
         if window:
@@ -387,8 +440,14 @@ def train(args):
             _emit("fit_finished", iteration=iteration, loss=loss, seconds=seconds["fit"])
             if training.arena_games:
                 arena_start = perf_counter()
-                arena = _arena(rng, training.arena_games // 2, (candidate, champion), search, args.jobs,
-                               lambda result, number=iteration: _emit("arena_game_finished", iteration=number, **result))
+                arena = _arena(
+                    rng,
+                    training.arena_games // 2,
+                    (candidate, champion),
+                    search,
+                    args.jobs,
+                    lambda result, number=iteration: _emit("arena_game_finished", iteration=number, **result),
+                )
                 seconds["arena"] = round(perf_counter() - arena_start, 3)
                 rate = arena["decisive_win_rate"]
                 accepted = rate is not None and rate >= training.update_threshold
@@ -397,12 +456,24 @@ def train(args):
             if accepted:
                 champion = candidate
             state["consecutive_failures"] = 0 if accepted else state["consecutive_failures"] + 1
-        summary = {"iteration": iteration, "new_examples": len(examples), "examples": len(window),
-                   "loss": loss, "arena": arena, "accepted": accepted, "games": games, "seconds": seconds,
-                   "selfplay_source": "champion"}
+        summary = {
+            "iteration": iteration,
+            "new_examples": len(examples),
+            "examples": len(window),
+            "loss": loss,
+            "arena": arena,
+            "accepted": accepted,
+            "games": games,
+            "seconds": seconds,
+            "selfplay_source": "champion",
+        }
         history.append(summary)
-        state.update(model=champion.to_dict(), replay=[generation for generation, _ in replay],
-                     training=asdict(training), search=asdict(search))
+        state.update(
+            model=champion.to_dict(),
+            replay=[generation for generation, _ in replay],
+            training=asdict(training),
+            search=asdict(search),
+        )
         atomic_write_bytes(checkpoint, state_bytes(state))
         _emit("iteration_finished", **{key: value for key, value in summary.items() if key != "games"})
         if training.stop_after_failures and state["consecutive_failures"] >= training.stop_after_failures:
@@ -417,10 +488,15 @@ def evaluate(args):
     opponent_name = str(args.opponent_weights)
     settings = _settings(SearchSettings, args, state.get("search"))
     seed = args.seed if args.seed is not None else random.SystemRandom().getrandbits(64)
-    report = _arena(random.Random(seed), args.pairs, (model, opponent), settings, args.jobs,
-                    lambda result: _emit("game_finished", **result))
-    summary = {"seed": seed, "candidate": str(args.weights), "opponent": opponent_name,
-               "settings": asdict(settings), **report}
+    report = _arena(
+        random.Random(seed),
+        args.pairs,
+        (model, opponent),
+        settings,
+        args.jobs,
+        lambda result: _emit("game_finished", **result),
+    )
+    summary = {"seed": seed, "candidate": str(args.weights), "opponent": opponent_name, "settings": asdict(settings), **report}
     if args.output is not None:
         write_json(args.output, summary)
     _emit("evaluation_finished", **summary)
@@ -451,8 +527,12 @@ def main(argv=None):
         command.add_argument("--seed", type=int)
         help_text = "Maximum processes for games and network updates." if command is training else "Concurrent games."
         command.add_argument("--jobs", type=_positive, default=1, help=help_text)
-        command.add_argument("--backend", choices=("python", "numpy"), default="python",
-                             help="Choose the standard-library or optional NumPy network backend.")
+        command.add_argument(
+            "--backend",
+            choices=("python", "numpy"),
+            default="python",
+            help="Choose the standard-library or optional NumPy network backend.",
+        )
         _add_settings(command, SearchSettings)
     _add_settings(training, TrainingSettings)
     training.add_argument("--run", type=Path, required=True)

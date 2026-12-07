@@ -3,6 +3,7 @@
 The MT19937 integer seed, bit generation, shuffle and sample algorithms match
 CPython. Real, unseeded deals use Web Crypto rather than this deterministic RNG.
 """
+
 import math
 import time
 from collections import OrderedDict as OrderedDict
@@ -184,6 +185,7 @@ class SystemRandom(Random):
 
     def getrandbits(self, bits):
         import js
+
         count = (bits + 31) // 32
         values = js.Uint32Array.new(count)
         js.crypto.getRandomValues(values)

@@ -38,8 +38,10 @@ class KifuConversionTests(unittest.TestCase):
         text = render_kifu({"schema": RECORD_SCHEMA, "initial": game, "actions": actions})
         self.assertIn("nobles:[0,2,10]", text)
         self.assertIn(f"reserved:[?C{int(hidden[1:])}]", text)
-        self.assertIn("1. P0 reserve:C34 # reveal:C1\n2. P0 return:K\n3. P1 reserve:L1 # reveal:C6\n"
-                      "4. P0 buy:C34/pay:W0U1G0R2K0D1\n", text)
+        self.assertIn(
+            "1. P0 reserve:C34 # reveal:C1\n2. P0 return:K\n3. P1 reserve:L1 # reveal:C6\n4. P0 buy:C34/pay:W0U1G0R2K0D1\n",
+            text,
+        )
         self.assertIn("Result: ONGOING\nFinalScores: P0=0 P1=0\nTotalTurns: 1\n", text)
 
     def test_normalizes_both_take_return_forms_and_keeps_noble_choice(self):
