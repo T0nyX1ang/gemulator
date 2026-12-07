@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from gemulator import engine
 from gemulator.ai import analyze_position, choose_action
-from gemulator.ai.bruteforce import FORCED_LOSS, POSSIBLE_LOSS, SAFE, purchase_loss_statuses, winning_moves
+from gemulator.ai.bruteforce import winning_moves
 from gemulator.ai.bruteforce.analysis import LIMITS as MATE_LIMITS
 from gemulator.ai.bruteforce.analysis import analyze_tactics
 from gemulator.ai.bruteforce.parallel import _batch, default_jobs
@@ -100,11 +100,11 @@ class MateSolverTests(unittest.TestCase):
         game = engine.new_game(seed=42)
         for cid in ("c70", "c82"):
             grant(game, 0, cid)
-        skipped = analyze_tactics(engine.snapshot(game), "standard")[-1]["attack"]
+        skipped = analyze_tactics(engine.snapshot(game), "standard")[1]
         self.assertEqual((skipped["status"], skipped["reason"]), ("skipped", "score_threshold"))
 
         grant(game, 0, "c23")
-        searched = analyze_tactics(engine.snapshot(game), "standard")[-1]["attack"]
+        searched = analyze_tactics(engine.snapshot(game), "standard")[1]
         self.assertNotEqual(searched["status"], "skipped")
         self.assertEqual(searched["max_depth"], MATE_LIMITS["standard"][0])
 
@@ -154,7 +154,7 @@ class MateSolverTests(unittest.TestCase):
 
         def tactics(*args, **kwargs):
             yield from ()
-            return {}, {}, None, None, {"attack": attack, "opponent": None}
+            return {}, attack
 
         def report(actual):
             return analyze_position(
@@ -478,38 +478,43 @@ class MateSolverTests(unittest.TestCase):
         self.assertEqual(advance(game, action)["winners"], [1])
 
 
-class PurchaseDefenseTests(unittest.TestCase):
-    def test_requires_a_block_in_live_play_and_replay_even_with_a_full_hand(self):
-        game = _late_game()
-        _show(game, "c23")
-        give_tokens(game, 0, {"white": 2, "blue": 1, "green": 2, "red": 2, "black": 2, "gold": 1})
-        view = engine.snapshot(game)
-        take = next(move for move in legal_moves(game) if move["action"] == "take")
-        actual = {"step": 1, "through_step": 1, "action": take, "followups": [], "complete": True}
-        model = _TakeFirstModel()
-        decision = choose_action(view, "standard", model=model)
-        replay = analyze_position(view, "standard", model=model, actual_operation=actual)
-        self.assertEqual(decision.stats["defense"], "blocked")
-        self.assertEqual(decision.action["card_id"], "c23")
-        self.assertEqual(decision.action["action"], "reserve")
-        self.assertNotIn("return_tokens", decision.action)
-        self.assertEqual(replay["recommendation"]["action"], decision.action)
-        self.assertEqual(replay["win_rate"]["method"], "model")
-        self.assertGreater(replay["actual_operation"]["visits"], 0)
-        self.assertFalse(replay["actual_operation"].get("forced_loss"))
-        self.assertEqual(
-            replay["actual_operation"]["score"], next(item["score"] for item in replay["actions"] if item["action"] == take)
-        )
-
-    def test_unavoidable_opponent_win_overrides_the_replay_model(self):
+class AttackOnlyTests(unittest.TestCase):
+    def test_opponent_win_does_not_trigger_a_second_probe_or_override_mcts(self):
         game = _late_game()
         game["decks"]["1"].remove("c23")
         game["players"][1]["reserved"].append("c23")
         game["players"][1]["public_reserved"].append("c23")
-        with patch.dict(LEVELS, standard=6):
-            replay = analyze_position(engine.snapshot(game), "standard", model=_TakeFirstModel())
-        self.assertEqual(replay["stats"]["defense"], "unavoidable")
-        self.assertEqual(replay["win_rate"], {"method": "forced", "probabilities": [0.0, 1.0, 0.0]})
+        view = engine.snapshot(game)
+        with (
+            patch.dict(LEVELS, standard=6),
+            patch("gemulator.ai.bruteforce.analysis.mate_steps") as solver,
+        ):
+            decision = choose_action(view, "standard", model=_TakeFirstModel())
+            replay = analyze_position(view, "standard", model=_TakeFirstModel())
+        solver.assert_not_called()
+        self.assertNotIn("defense", decision.stats)
+        self.assertEqual(set(replay["mate"]), {"attack"})
+        self.assertEqual(replay["mate"]["attack"]["reason"], "score_threshold")
+        self.assertEqual(replay["win_rate"]["method"], "model")
+
+    def test_private_reservation_is_available_to_the_mover_only(self):
+        game = _two_turn_game()
+        own = engine.snapshot(game, 1)
+        other = engine.snapshot(game, 0)
+        self.assertEqual(own["players"][1]["reserved"][0]["id"], "c23")
+        self.assertNotIn("id", other["players"][1]["reserved"][0])
+        with patch.dict(LEVELS, standard=6), patch.dict(MATE_LIMITS, standard=(3, 0)):
+            with patch("gemulator.ai.bruteforce.analysis.mate_steps", wraps=mate_steps) as solver:
+                replay = analyze_position(own, "standard", model=_TakeFirstModel())
+            solver.assert_called_once()
+            self.assertEqual((replay["mate"]["attack"]["status"], replay["mate"]["attack"]["depth"]), (MATE, 2))
+            with patch("gemulator.ai.bruteforce.analysis.mate_steps") as solver:
+                public_replay = analyze_position(other, "standard", model=_TakeFirstModel())
+            solver.assert_not_called()
+        self.assertEqual(public_replay["mate"]["attack"]["reason"], "actor_view_required")
+        self.assertEqual(public_replay["win_rate"]["method"], "model")
+        self.assertFalse(any(item.get("forced_win") for item in public_replay["actions"]))
+        self.assertFalse(any(item["action"].get("card_id") == "c23" for item in public_replay["actions"]))
 
     def test_ai_chooses_a_return_after_the_actual_reservation(self):
         game = engine.new_game(seed=42)
@@ -531,49 +536,6 @@ class PurchaseDefenseTests(unittest.TestCase):
         self.assertEqual(choose.call_count, 2)
         self.assertEqual(result["current_player"], 1)
         self.assertIn("归还蓝宝石×1", result["last_ai"][0]["explanation"])
-
-    def test_refill_risk_and_blind_reservations_do_not_use_private_identities(self):
-        game = _late_game()
-        view = engine.snapshot(game)
-        plans = legal_moves(game)
-        take = next(i for i, move in enumerate(plans) if move["action"] == "take")
-        reserve = next(
-            i for i, move in enumerate(plans) if move.get("card_id") == game["market"]["1"][0] and move["action"] == "reserve"
-        )
-        statuses = purchase_loss_statuses(view)
-        self.assertEqual((statuses[take], statuses[reserve]), (SAFE, POSSIBLE_LOSS))
-
-        reports = []
-        harmless = next(cid for cid in game["decks"]["1"] if not CARDS[cid]["points"])
-        for hidden in ("c23", harmless):
-            other = deepcopy(game)
-            other["decks"]["1"].remove(hidden)
-            other["players"][1]["reserved"] = [hidden]
-            detached = engine.snapshot(other)
-            expected = purchase_loss_statuses(detached)
-            detached["players"][1]["reserved"] = engine.snapshot(other, 1)["players"][1]["reserved"]
-            self.assertEqual(purchase_loss_statuses(detached), expected)
-            reports.append(expected)
-        self.assertEqual(reports[0], reports[1])
-        self.assertEqual(reports[0][take], POSSIBLE_LOSS)
-
-    def test_tie_requires_fewer_cards_for_a_forced_loss(self):
-        game = _late_game()
-        _show(game, "c23")
-        _show(game, "c07", slot=1)
-        for cid in ("c80", "c85", "c89"):
-            grant(game, 0, cid)
-        give_tokens(game, 0, {"red": engine.price(game["players"][0], "c07")["red"]})
-        for extra_card, expected_winners, expected_status in ((None, [0, 1], SAFE), ("c21", [1], FORCED_LOSS)):
-            with self.subTest(extra_card=extra_card):
-                if extra_card:
-                    grant(game, 0, extra_card)
-                plans = legal_moves(game)
-                buy = next(i for i, move in enumerate(plans) if move["action"] == "buy" and move["card_id"] == "c07")
-                after = advance(game, plans[buy])
-                reply = {"action": "buy", "player_id": 1, "card_id": "c23"}
-                self.assertEqual(advance(after, reply)["winners"], expected_winners)
-                self.assertEqual(purchase_loss_statuses(engine.snapshot(game))[buy], expected_status)
 
 
 class WinningMoveTests(unittest.TestCase):
