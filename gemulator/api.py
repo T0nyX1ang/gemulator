@@ -416,11 +416,11 @@ class Application:
             prepared._game = after
         # Portable records retain compact decision metrics. Descriptions and
         # followups come from the reconstructed rule log, never saved messages.
-        for step in sorted(decisions, reverse=True):
-            actor = prepared._entries[step]["player_id"]
-            if prepared._last_ai[actor] is not None or decisions[step].get("evaluation_source") == "turn_plan":
-                continue
-            prepared._last_ai[actor] = prepared._recent_decision(step)
+        if decisions:
+            for step in range(len(prepared._turn_ends) - 1, 0, -1):
+                actor = prepared._entries[prepared._turn_ends[step]]["player_id"]
+                if prepared._last_ai[actor] is None:
+                    prepared._last_ai[actor] = prepared._recent_decision(step)
         resume = value.get("resume", {})
         if not isinstance(resume, dict):
             raise ValueError("Invalid session continuation")
@@ -437,7 +437,7 @@ class Application:
 
     def restore_session(self, value, *, revision=None, session_id=None):
         # Prepare and validate off the current table; commit only after success.
-        names = ("_game", "_controllers", "_ai_levels", "_ai_running", "_last_ai", "_session_id", "_history", "_entries")
+        names = ("_game", "_controllers", "_ai_levels", "_ai_running", "_last_ai", "_session_id", "_history", "_entries", "_turn_ends")
         try:
             prepared = self._restore_incremental(value)
             prepared.read()

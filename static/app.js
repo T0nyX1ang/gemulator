@@ -215,12 +215,6 @@ function formatActionScore(item) {
   return [formatReplayScore(item), formatAIVisits(item)].filter(Boolean).join(" · ");
 }
 
-function returnedTokensText(action) {
-  return TOKEN_COLORS.filter((color) => action?.return_tokens?.[color] > 0)
-    .map((color) => `${GEMS[color].name} ×${action.return_tokens[color]}`)
-    .join("、");
-}
-
 function ratingMarkup(id, deck = false) {
   if (
     !replay ||
@@ -305,11 +299,7 @@ function cardMarkup(
   card,
   { interactive = true, publicView = false } = {},
 ) {
-  const description = `${card.level}级${GEMS[card.bonus].name}卡牌，${card.points}声望；费用：${COLORS.filter(
-    (c) => card.cost[c],
-  )
-    .map((c) => `${GEMS[c].name}${card.cost[c]}`)
-    .join("、")}`;
+  const description = escapeHTML(card.description);
   const tag = interactive ? "button" : "div";
   const costRows = COLORS.filter((color) => card.cost[color] > 0).length > 2;
   return `<${tag} class="gem-card" data-card-id="${card.id}" data-bonus="${card.bonus}" style="${gemStyle(card.bonus)}" ${interactive ? `${publicView ? "data-public-card" : "data-card"}="${card.id}" aria-label="${description}"` : ""}>
@@ -864,13 +854,6 @@ function renderActualOperation() {
   label.textContent = actual.expected ? "复盘重算期望评分" : "复盘重算评分";
   setReplayActualEvaluation(actual);
   const notes = [];
-  if (actual.action?.action === "reserve") {
-    const returned = actual.followups.find((step) => step.action === "return_tokens")?.tokens;
-    const text = returnedTokensText(returned ? { return_tokens: returned } : actual.action);
-    if (text) notes.push(`实际归还：${text}`);
-  }
-  if (actual.through_step > actual.step)
-    notes.push(`计入后续归还或贵族选择，至操作 ${actual.through_step}`);
   if (actual.expected)
     notes.push("盲抽按当时信息计算期望，不使用后来抽到的卡牌");
   const best = replay.analysis.recommendation?.score;
@@ -887,10 +870,8 @@ function renderActualOperation() {
 
 function mateStepText({ action, explanation, reveal }) {
   const draw = action.level ? "示例盲抽" : "示例补牌";
-  const noble = action.noble_id ?? action.followups?.[0]?.noble_id;
-  const payment = TOKEN_COLORS.filter((color) => action.payment?.[color] > 0)
-    .map((color) => `${GEMS[color].name} ×${action.payment[color]}`).join("、");
-  return [explanation, action.card_id, payment ? `支付 ${payment}` : "",
+  const noble = action.followups?.find((choice) => choice.action === "choose_noble")?.noble_id;
+  return [explanation,
     noble ? `贵族 ${noble}` : "", reveal ? `${draw} ${reveal}` : ""].filter(Boolean).join(" · ");
 }
 
@@ -899,11 +880,15 @@ function renderMateAnalysis(mate) {
   const evidence = $("#replay-mate-evidence");
   const line = $("#replay-mate-line");
   const attack = mate?.attack;
-  const proved = attack?.line?.length && (attack.status === "mate" || attack.proven_actions?.length) ? attack : null;
+  const openings = attack?.proven_actions ?? [];
+  const proved = attack?.status === "mate" || openings.length > 0;
+  const steps = proved ? attack.line ?? [] : [];
   let status = "";
-  if (attack && attack.status !== "skipped" && (attack !== proved || attack.status !== "mate")) {
+  if (attack && attack.status !== "skipped" && (attack.status !== "mate" || !steps.length)) {
     const name = state.players[attack.attacker].name;
-    if (attack.status === "no_mate") {
+    if (proved && attack.reason === "time") {
+      status = "存在必胜路线（因达到限时而未搜索完全）";
+    } else if (attack.status === "no_mate") {
       status = `${name}在 ${attack.checked_depth} 手内无必胜策略`;
     } else if (attack.status === "mate") {
       status = `${name}${mateDepthLabel(attack.depth)}必胜`;
@@ -914,13 +899,11 @@ function renderMateAnalysis(mate) {
   }
   summary.hidden = !status;
   summary.textContent = status;
-  const steps = proved?.line ?? [];
-  evidence.hidden = !steps.length;
-  $("#replay-mate-evidence-title").textContent = proved
-    ? `${state.players[proved.attacker].name} · ${mateDepthLabel(proved.depth)}必胜实例路线`
+  evidence.hidden = !steps.length && !openings.length;
+  $("#replay-mate-evidence-title").textContent = !evidence.hidden
+    ? `${state.players[attack.attacker].name} · ${steps.length ? `${mateDepthLabel(attack.depth)}必胜实例路线` : "已证实的必胜首着"}`
     : "";
-  const openings = proved?.proven_actions ?? [];
-  const showOpenings = openings.length > 1;
+  const showOpenings = openings.length > 1 || (!steps.length && openings.length > 0);
   $("#replay-mate-openings").hidden = !showOpenings;
   $("#replay-mate-first-actions").replaceChildren(...(showOpenings ? openings : []).map((opening) => {
     const element = document.createElement("li");
@@ -1297,7 +1280,13 @@ function acceptState(updated, { handoff = true } = {}) {
       updated.id === replay.gameId &&
       updated.session_id === replay.sessionId
     ) {
-      if (previous.history_length !== updated.history_length) {
+      const completedPendingTurn = previous.history_length === updated.history_length &&
+        ["return_tokens", "choose_noble"].includes(previous.phase) && previous.phase !== updated.phase;
+      if (completedPendingTurn && replay.step === updated.history_length) {
+        void seekReplay(replay.step);
+        return;
+      }
+      if (completedPendingTurn || previous.history_length !== updated.history_length) {
         invalidateReplayAnalysis();
         scheduleReplayAnalysis();
       }
@@ -1577,7 +1566,7 @@ function openPublicCard(cardId) {
   payment = {};
   $("#card-dialog .dialog-feedback")?.remove();
   $("#card-detail").innerHTML =
-    `<p class="eyebrow">RESERVED CARD</p><h2 id="card-modal-title">${card.level} 级 · ${GEMS[card.bonus].name}</h2><p class="detail-caption">${escapeHTML(owner.name)}的预留卡牌。购入后获得 1 个${GEMS[card.bonus].name}永久加成，以及 ${card.points} 点声望。</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><p class="detail-caption">从市场预留的卡牌对双方公开，仅预留者可以购买。</p>`;
+    `<p class="eyebrow">RESERVED CARD</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><p class="detail-caption">${escapeHTML(card.description)}</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><p class="detail-caption">由${escapeHTML(owner.name)}公开预留，仅预留者可以购买。</p>`;
   showDialog("#card-dialog");
 }
 
@@ -1595,7 +1584,7 @@ function openCard(cardId) {
   const isReserved = player.reserved.some((item) => item.id === card.id);
   const hasGold = player.tokens.gold > 0;
   $("#card-detail").innerHTML =
-    `<p class="eyebrow">${isReserved ? "YOUR RESERVED CARD" : "A NEW OPPORTUNITY"}</p><h2 id="card-modal-title">${card.level} 级 · ${GEMS[card.bonus].name}</h2><p class="detail-caption">购入后获得 1 个${GEMS[card.bonus].name}永久加成，以及 ${card.points} 点声望。</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div class="detail-section-label">永久加成抵扣后的费用</div><div class="detail-costs">${total(card.discounted_cost) ? costChips(card.discounted_cost) : '<span class="detail-caption">已有足够加成，可免费购入</span>'}</div>
+    `<p class="eyebrow">${isReserved ? "YOUR RESERVED CARD" : "A NEW OPPORTUNITY"}</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><p class="detail-caption">${escapeHTML(card.description)}</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div class="detail-section-label">永久加成抵扣后的费用</div><div class="detail-costs">${total(card.discounted_cost) ? costChips(card.discounted_cost) : '<span class="detail-caption">已有足够加成，可免费购入</span>'}</div>
     ${canBuy ? `<div class="detail-section-label">本次支付${hasGold ? " · 可调整黄金的使用方式" : ""}</div><div class="payment-grid">${TOKEN_COLORS.map((c) => `<label class="payment-control" style="${gemStyle(c)}"><span class="coin">${gemIcon(c)}</span><span>${GEMS[c].name}</span><input type="number" data-payment="${c}" aria-label="支付${GEMS[c].name}数量" min="0" max="${c === "gold" ? player.tokens.gold : Math.min(card.discounted_cost[c], player.tokens[c])}" value="${payment[c]}" ${c === "gold" || !hasGold ? "readonly" : ""}></label>`).join("")}</div><p id="payment-note" class="payment-note">${hasGold ? "减少某色支付数量，系统会用等量黄金补足。" : "费用已自动扣除永久加成。"}</p>` : '<p class="detail-caption">目前宝石不足。先收集宝石，或预留这张卡牌。</p>'}
     <div class="detail-actions"><button id="card-reserve" class="button outline" ${canReserve ? "" : "disabled"}>${isReserved ? "已经预留" : player.reserved.length >= 3 ? "预留已满" : "预留卡牌"}</button><button id="card-buy" class="button primary" ${canBuy ? "" : "disabled"}>${canBuy ? "确认购买" : "暂不可购买"}${icon("arrow")}</button></div>`;
   if (replay) {

@@ -124,6 +124,13 @@ def check(page, address):
         assert evidence.locator("#replay-mate-first-actions li").count() == len(scored)
     assert page.evaluate("""getComputedStyle(document.querySelector('#replay-mate-line li')).fontSize ===
                             getComputedStyle(document.querySelector('#replay-score-best')).fontSize""")
+    page.evaluate("""() => {
+        const attack = {...replay.analysis.mate.attack, status:'unknown', complete:false, reason:'time', line:[]};
+        renderMateAnalysis({attack});
+    }""")
+    assert page.locator("#replay-mate-summary").inner_text() == "存在必胜路线（因达到限时而未搜索完全）"
+    assert evidence.is_visible()
+    assert evidence.locator("#replay-mate-first-actions li").count() == len(scored)
     page.locator("#replay-ai-level").select_option("strong")
     page.wait_for_function("replay?.analysisStatus === 'ready' && replay.analysis.level === 'strong'")
     assert evidence.get_attribute("open") is None
@@ -172,10 +179,11 @@ def check(page, address):
     assert preview.is_visible()
     dialog.locator('[data-plan-return="blue"][data-delta="1"]').click()
     dialog.locator("#take-return-confirm").click()
-    page.wait_for_function("state.current_player === 1 && state.history_length === 2")
+    page.wait_for_function("state.current_player === 1 && state.history_length === 1")
     assert not dialog.is_visible()
-    actions = page.evaluate("state.log.slice(1).map(entry => entry.action.action)")
-    assert actions == ["reserve", "return_tokens"]
+    (entry,) = page.evaluate("state.log.slice(1)")
+    assert entry["action"] == {"action": "reserve", "player_id": 0, "level": 3, "return_tokens": {"blue": 1}}
+    assert entry["message"] == "从 3 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1。"
 
     report = page.evaluate(
         """async (initial) => {

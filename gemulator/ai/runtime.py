@@ -44,8 +44,8 @@ def _search(model, level):
     return MCTSSearch(model, settings=SearchSettings(simulations=LEVELS[level], forced_playouts=False, max_turns=0))
 
 
-def explain_action(move, defense=None, *, forced_win=False, mate_depth=None):
-    detail = describe(move)
+def explain_action(move, board, defense=None, *, forced_win=False, mate_depth=None):
+    detail = describe(move, board)
     if forced_win:
         depth = "一步" if not mate_depth or mate_depth == 1 else f"{mate_depth} 手"
         return f"{detail} · {depth}必胜"
@@ -71,7 +71,7 @@ def choose_action_steps(view, level="strong", *, model=None, cancelled=None, job
             "nodes": attack["nodes"],
             "elapsed_ms": round((perf_counter() - started) * 1000),
         }
-        return Decision(plan, explain_action(plan, forced_win=True, mate_depth=win_depth), stats)
+        return Decision(plan, explain_action(plan, view, forced_win=True, mate_depth=win_depth), stats)
     tree = _search(load_model() if model is None else model, level)
     decision = tree.search(view, cancelled=cancelled, greedy=True, root_choices=tuple(wins) if wins else None).decision
     if wins:
@@ -80,9 +80,9 @@ def choose_action_steps(view, level="strong", *, model=None, cancelled=None, job
         ratings = _ratings(tree, None, cancelled, only=win_ids)
         best = max(win_ids, key=lambda i: (ratings[i]["score"], ratings[i]["visits"], -i))
         decision.action = win_ids[best]
-        decision.explanation = explain_action(decision.action, forced_win=True, mate_depth=win_depth)
         decision.stats.update(value=1.0, forced_win=True, mate_depth=win_depth)
         decision.stats["mcts_score"] = round(100 * ratings[best]["score"], 2)
+    decision.explanation = explain_action(decision.action, view, forced_win=bool(wins), mate_depth=win_depth)
     decision.stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
     decision.stats["value"] = round(100 * decision.stats["value"], 2)
     return decision
@@ -290,7 +290,7 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
             (index,) = action_indices(board, (decision.action,), slots)
         item = ratings[index]
         move = item["action"]
-        result["recommendation"] = dict(_entry(move, item, mate_depths.get(index)), explanation=explain_action(move))
+        result["recommendation"] = dict(_entry(move, item, mate_depths.get(index)), explanation=explain_action(move, board))
     else:
         result["status"] = "limited"
     stats["value"] = result["recommendation"]["score"] if result["recommendation"] else None

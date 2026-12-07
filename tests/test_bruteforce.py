@@ -15,6 +15,7 @@ from gemulator.ai.bruteforce.solver import (
     MATE,
     NO_MATE,
     UNKNOWN,
+    _annotated,
     _payable_mask,
     _Position,
     _position,
@@ -381,7 +382,12 @@ class MateSolverTests(unittest.TestCase):
                 repay["tokens"] for repay in legal_moves(outcome.board) if search.after(outcome, repay, 2)[0] == MATE
             ]
             self.assertEqual(preserving, [{"blue" if card == "c79" else "red": 1}])
-        self.assertEqual(search.after(position, move, 2)[0], MATE)
+        status, line = search.after(position, move, 2)
+        self.assertEqual(status, MATE)
+        first = _annotated(line)[0]
+        self.assertEqual(first["action"]["followups"][0]["action"], "return_tokens")
+        self.assertIn("获得黄金 ×1，归还 ", first["explanation"])
+        self.assertEqual(sum(step["action"]["action"] == "return_tokens" for step in _annotated(line)), 0)
         for color in ("blue", "red", "gold"):
             self.assertEqual(search.after(position, dict(move, return_tokens={color: 1}), 2)[0], NO_MATE)
 
@@ -535,7 +541,12 @@ class AttackOnlyTests(unittest.TestCase):
             result = store.ai_step(game["revision"], store._session_id)
         self.assertEqual(choose.call_count, 2)
         self.assertEqual(result["current_player"], 1)
-        self.assertIn("归还蓝宝石×1", result["last_ai"][0]["explanation"])
+        self.assertEqual(result["history_length"], 1)
+        entry = result["log"][-1]
+        self.assertEqual(entry["action"]["return_tokens"], {"blue": 1})
+        self.assertEqual(entry["message"], "从 1 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1。")
+        self.assertEqual(result["last_ai"][0]["explanation"], entry["message"])
+        self.assertEqual(store.replay(1)["state"]["current_player"], 1)
 
 
 class WinningMoveTests(unittest.TestCase):

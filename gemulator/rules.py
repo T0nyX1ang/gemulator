@@ -1,6 +1,6 @@
 """Complete legal turns, player views, and hidden-position reconstruction."""
 
-from gemulator.catalog import CARDS, COLOR_NAMES, COLORS, TOKEN_COLORS
+from gemulator.catalog import CARDS, COLORS, TOKEN_COLORS
 from gemulator.compat import lru_cache
 from gemulator.engine import (
     RuleError,
@@ -11,6 +11,8 @@ from gemulator.engine import (
     _payment_for_cost,
     _reservable_cards,
     apply_action,
+    default_payment,
+    describe_action,
     legal_takes,
     price,
 )
@@ -262,24 +264,14 @@ def advance(game, move):
     return game
 
 
-def describe(move):
-    def coins(tokens):
-        return "、".join(f"{COLOR_NAMES[c]}×{n}" for c, n in tokens.items() if n)
-
-    kind, cid = move["action"], move.get("card_id")
-    if cid is not None:
-        card = CARDS[cid]
-        verb = "购买" if kind == "buy" else "预留"
-        detail = f"{verb}{card['level']}级{COLOR_NAMES[card['bonus']]}卡（{card['points']} 点声望）"
-    elif kind == "reserve":
-        detail = f"盲抽预留{move['level']}级卡牌"
-    elif kind in ("take", "return_tokens"):
-        detail = ("拿取" if kind == "take" else "归还") + coins(move["tokens"])
-    else:
-        detail = "选择贵族来访" if kind == "choose_noble" else "跳过回合"
-    returned = move.get("return_tokens") or next(
-        (step["tokens"] for step in move.get("followups", ()) if step["action"] == "return_tokens"), None
-    )
-    if returned:
-        detail += "，归还" + coins(returned)
-    return detail
+def describe(move, board):
+    if move["action"] == "buy" and move.get("payment") is None:
+        player = board["players"][move["player_id"]]
+        cid = move["card_id"]
+        if "deck_counts" in board:
+            cards = player["reserved"] + board["market"][str(CARDS[cid]["level"])]
+            payment = next(card["suggested_payment"] for card in cards if card.get("id") == cid)
+        else:
+            payment = default_payment(player, cid)
+        move = dict(move, payment=payment)
+    return describe_action(move, gold=board["bank"]["gold"] > 0)

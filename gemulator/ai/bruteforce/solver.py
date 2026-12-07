@@ -11,11 +11,12 @@ from gemulator.engine import (
     _card_totals,
     _eligible_noble_ids,
     affordable,
+    default_payment,
+    describe_action,
     score,
 )
 from gemulator.rules import (
     advance,
-    describe,
     iter_legal_moves,
     position_from_decks,
     public_view,
@@ -409,7 +410,7 @@ def _purchase_step(board, card, nobles=None):
     )
     if len(eligible) > 1:
         move["followups"] = [{"action": "choose_noble", "player_id": 1, "noble_id": eligible[0]}]
-    return _step(move)
+    return _step(board, move)
 
 
 def _back_seat_purchase_reply(position, move, refills):
@@ -458,12 +459,12 @@ def _back_seat_purchase_reply(position, move, refills):
         draws = position.pools[tier] if refills is None else refills
     if known is None:
         if not draws:
-            return NO_MATE, (_step(move),)
+            return NO_MATE, (_step(board, move),)
         counterexample = next((card for card in draws if not wins & _CARD_BIT[card]), None)
         if counterexample is not None:
-            return NO_MATE, (_step(move, counterexample),)
+            return NO_MATE, (_step(board, move, counterexample),)
         known = draws[0]
-    return MATE, (_step(move, draws[0] if draws else None), _purchase_step(board, known, nobles))
+    return MATE, (_step(board, move, draws[0] if draws else None), _purchase_step(board, known, nobles))
 
 
 @lru_cache(maxsize=4096)
@@ -583,8 +584,15 @@ def _final_plans(board, attacker):
     return iter_legal_moves(board, order=("buy",), buy_cards=cards) if cards else ()
 
 
-def _step(move, reveal=None):
-    return {"action": move} if reveal is None else {"action": move, "reveal": reveal}
+def _step(board, move, reveal=None):
+    step = {"action": move}
+    if reveal is not None:
+        step["reveal"] = reveal
+    if move["action"] == "buy" and move.get("payment") is None:
+        step["payment"] = default_payment(board["players"][move["player_id"]], move["card_id"])
+    if move["action"] == "reserve" and board["bank"]["gold"]:
+        step["gold"] = True
+    return step
 
 
 class _Search:
@@ -808,12 +816,12 @@ class _Search:
                 won = not position.final_replies.can_prevent_win(after, move.get("card_id"))
             else:
                 won = False
-            return (MATE if won else NO_MATE), (_step(move),)
+            return (MATE if won else NO_MATE), (_step(board, move),)
 
         # The last defender reply cannot change the winner by drawing a card.
         if board["final_round"] and board["current_player"] == 1 and not deferred:
             won = advance(board, move)["winners"] == [self.attacker]
-            return (MATE if won else NO_MATE), (_step(move),)
+            return (MATE if won else NO_MATE), (_step(board, move),)
 
         if (
             not attacking
@@ -840,9 +848,9 @@ class _Search:
                     if card is None:
                         refutes = next((cid for cid in position.pools[tier] if not buys & _CARD_BIT[cid]), None)
                         if refutes is not None:
-                            return NO_MATE, (_step(move, refutes),)
+                            return NO_MATE, (_step(board, move, refutes),)
                         card = reveal
-                    return MATE, (_step(move, reveal), _purchase_step(child.board, card))
+                    return MATE, (_step(board, move, reveal), _purchase_step(child.board, card))
 
         cid = move.get("card_id")
         tier = _CARD_TIER.get(cid)
@@ -866,11 +874,11 @@ class _Search:
             if verdict == NO_MATE:
                 if hint_key is not None:
                     self.refill_hints[hint_key] = reveal
-                return NO_MATE, (_step(move, reveal),) + continuation
+                return NO_MATE, (_step(board, move, reveal),) + continuation
             if verdict == UNKNOWN:
                 result = UNKNOWN
             elif len(continuation) + 1 > len(line):
-                line = (_step(move, reveal),) + continuation
+                line = (_step(board, move, reveal),) + continuation
             if index == 0 and public_refill:
                 # Keep one real continuation as the witness. The blank grants
                 # the defender extra options, so only its positive result can
@@ -979,7 +987,7 @@ class _Search:
                 child, reveal = next(self.outcomes(assigned, move))
                 result, continuation = yield from self.node_steps(child, remaining)
                 if result == MATE:
-                    line = (_step(move, reveal),) + continuation
+                    line = (_step(board, move, reveal),) + continuation
         else:
             verdict, line, examined = (NO_MATE if attacking else MATE), (), False
             # A useful move often survives an unrelated refill. Use it only
@@ -1023,7 +1031,22 @@ class _Search:
 
 
 def _annotated(line):
-    return [dict(step, explanation=describe(step["action"])) for step in line]
+    grouped = []
+    for step in line:
+        move = step["action"]
+        if grouped and move["action"] in ("return_tokens", "choose_noble"):
+            previous = grouped[-1]["action"]
+            if previous["player_id"] == move["player_id"]:
+                grouped[-1]["action"] = dict(previous, followups=list(previous.get("followups", ())) + [move])
+                continue
+        grouped.append(step.copy())
+    for step in grouped:
+        move = step["action"]
+        payment = step.pop("payment", None)
+        if payment is not None:
+            move = dict(move, payment=payment)
+        step["explanation"] = describe_action(move, gold=step.pop("gold", False))
+    return grouped
 
 
 def root_batches(plans, jobs):

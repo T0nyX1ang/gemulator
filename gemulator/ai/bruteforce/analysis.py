@@ -9,8 +9,8 @@ LIMITS = {"standard": (3, 10), "strong": (3, 10), "extreme": (3, 10)}
 _ENDGAME_SCORE = 7
 
 
-def _immediate(seat, move=None):
-    line = [] if move is None else [{"action": move, "explanation": describe(move)}]
+def _immediate(seat, move, view):
+    line = [{"action": move, "explanation": describe(move, view)}]
     return {
         "status": MATE,
         "attacker": seat,
@@ -51,12 +51,14 @@ def tactics_steps(view, level, *, check_cancelled=None, jobs=1, include_openings
     actor = view["current_player"]
     wins = {} if include_openings else winning_moves(view, check_cancelled=check_cancelled)
     if wins:
-        attack = _immediate(actor, wins[min(wins)])
+        attack = _immediate(actor, wins[min(wins)], view)
     else:
         attack = yield from _probe(view, LIMITS[level], check_cancelled, jobs, min_depth=1 if include_openings else 2)
     if include_openings:
         if attack.get("proven_actions"):
-            attack["proven_actions"] = [dict(item, explanation=describe(item["action"])) for item in attack["proven_actions"]]
+            attack["proven_actions"] = [
+                dict(item, explanation=describe(item["action"], view)) for item in attack["proven_actions"]
+            ]
         return {}, attack
     wins_found = attack.pop("proven_actions", ())
     if wins_found:

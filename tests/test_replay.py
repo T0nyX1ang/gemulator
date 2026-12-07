@@ -8,9 +8,12 @@ from threading import Thread
 from unittest.mock import patch
 
 from gemulator.ai import Decision
-from gemulator.catalog import CARDS, COLOR_NAMES
+from gemulator.api import Application
+from gemulator.catalog import CARDS, COLORS, COLOR_NAMES
+from gemulator.engine import new_game
 from main import create_server
 from scripts.http_client import Client
+from tests.scenarios import give_tokens
 
 
 class ReplayTests(unittest.TestCase):
@@ -123,6 +126,30 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(self.server.store.replay(1, 0)["state"]["log"][1]["action"]["tokens"]["white"], 2)
         self.assertEqual(self.client.get("/api/state").json(), live)
 
+    def test_public_reservation_and_return_update_the_same_replay_step(self):
+        store = self.server.store
+        store._game = new_game(seed=42)
+        give_tokens(store._game, 0, dict.fromkeys(COLORS, 2))
+        store._start_history()
+        card = store._game["market"]["1"][0]
+        pending = self.post_action(store.read(), action="reserve", card_id=card)
+        self.assertEqual((pending["history_length"], pending["phase"]), (1, "return_tokens"))
+        self.assertFalse(store._actual_operation(0)["complete"])
+        finished = self.post_action(pending, action="return_tokens", tokens={"gold": 1})
+        self.assertEqual((finished["history_length"], finished["current_player"]), (1, 1))
+        entry = finished["log"][1]
+        self.assertEqual(entry["action"]["return_tokens"], {"gold": 1})
+        self.assertTrue(entry["message"].startswith(f"预留 {card}（"))
+        self.assertTrue(entry["message"].endswith("，获得黄金 x1，归还 金币 x1。"))
+        operation = store._actual_operation(0)
+        self.assertTrue(operation["complete"])
+        self.assertEqual((operation["step"], operation["through_step"]), (1, 1))
+        record = self.server.application.export_session()
+        self.assertEqual([action["action"] for action in record["actions"]], ["reserve", "return_tokens"])
+        imported = Application()
+        self.assertEqual(imported.restore_session(record)["log"], finished["log"])
+        self.assertEqual(imported.store.replay(1)["state"]["current_player"], 1)
+
     def test_complete_game_replays_every_operation_and_reports_actual_payments(self):
         state = self.server.store.reset(["甲", "乙"], 1, seed=42, controllers=["human", "human"])
         rng = random.Random(4)
@@ -160,7 +187,10 @@ class ReplayTests(unittest.TestCase):
                 command = {"action": "pass"}
             previous = deepcopy(state)
             state = self.post_action(state, **command)
-            boards.append(self.server.store.read(0))
+            if state["history_length"] == previous["history_length"]:
+                boards[-1] = self.server.store.read(0)
+            else:
+                boards.append(self.server.store.read(0))
             entry = state["log"][-1]
             if command["action"] == "buy":
                 actor = previous["current_player"]
@@ -171,7 +201,7 @@ class ReplayTests(unittest.TestCase):
                 self.assertEqual(entry["action"]["payment"], spent)
                 for color, count in spent.items():
                     if count:
-                        self.assertIn(f"{COLOR_NAMES[color]} ×{count}", entry["message"])
+                        self.assertIn(f"{COLOR_NAMES[color]} x{count}", entry["message"])
                 if not any(spent.values()):
                     self.assertIn("0 枚宝石", entry["message"])
             if "来访" in entry["message"]:

@@ -233,9 +233,10 @@ class EngineTests(unittest.TestCase):
         assert bonuses(game["players"][0])["black"] == 1
         assert game["bank"]["gold"] == 5
         assert_components(game)
-        for token in ("钻石 ×1", "蓝宝石 ×1", "祖母绿 ×1", "黄金 ×1"):
-            assert token in game["log"][-1]["message"]
-        assert "红宝石 ×1" not in game["log"][-1]["message"]
+        self.assertEqual(
+            game["log"][-1]["message"],
+            "购买 c21（1 级缟玛瑙卡牌，0 点声望，支付：钻石 x1、蓝宝石 x1、祖母绿 x1、黄金 x1）；获得 1 个缟玛瑙永久加成和 0 点声望。",
+        )
 
     def test_noble_selection_is_mandatory_and_only_one_can_visit(self):
         game = new_game()
