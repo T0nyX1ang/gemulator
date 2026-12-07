@@ -10,7 +10,7 @@ from gemulator.ai import (
 from gemulator.ai.runtime import explain_action
 from gemulator.compat import Event, Lock, OrderedDict, deepcopy, uuid4
 from gemulator.engine import RuleError, apply_action, default_payment, new_game, snapshot
-from gemulator.rules import turn_steps
+from gemulator.rules import describe, turn_steps
 
 
 class StaleStateError(ValueError):
@@ -53,6 +53,7 @@ class GameStore:
         self._analysis_cancelled = OrderedDict()
         self._history = [self._board(self._game)]
         self._entries = [{"step": 0, "turn": 1, "player_id": None, "action": None, "message": self._game["log"][0]["message"]}]
+        self._turn_ends = [0]
         self._ai_decisions = {}
 
     def _record(self, before, after, command, *, ai_decision=None):
@@ -76,15 +77,21 @@ class GameStore:
             }
         )
         self._history.append(self._board(after))
+        raw_step = len(self._entries) - 1
+        previous = self._entries[raw_step - 1]
+        if (
+            before["phase"] in ("return_tokens", "choose_noble")
+            and previous["turn"] == before["turn"]
+            and previous["player_id"] == action["player_id"]
+        ):
+            self._turn_ends[-1] = raw_step
+        else:
+            self._turn_ends.append(raw_step)
         if ai_decision is not None:
-            self._ai_decisions[len(self._entries) - 1] = deepcopy(ai_decision)
+            self._ai_decisions[raw_step] = deepcopy(ai_decision)
         # The last position may already be cached without a subsequent action.
         # A recorded return/noble also completes earlier operations in this turn.
-        affected = set()
-        for step in range(len(self._history) - 2, -1, -1):
-            if self._history[step]["turn"] != before["turn"]:
-                break
-            affected.add(step)
+        affected = (len(self._turn_ends) - 2, len(self._turn_ends) - 1)
         for key in list(self._analysis_cache):
             if key[0] in affected:
                 del self._analysis_cache[key]
@@ -92,12 +99,35 @@ class GameStore:
             self._analysis_job["event"].set()
             self._analysis_job = None
 
+    def _display_entry(self, step):
+        first, end = self._turn_ends[step - 1] + 1, self._turn_ends[step]
+        initial = self._entries[first]
+        action = initial["action"]
+        messages = [initial["message"]]
+        followups = []
+        for entry in self._entries[first + 1 : end + 1]:
+            followup = entry["action"]
+            if followup["action"] == "return_tokens" and action["action"] in ("reserve", "take"):
+                action = dict(action, return_tokens=followup["tokens"])
+                messages[0] = describe(action, self._history[first - 1])
+                _, _, extra = entry["message"].partition("\n")
+                if extra:
+                    messages.append(extra)
+            else:
+                followups.append(followup)
+                messages.append(entry["message"])
+        if followups:
+            action = dict(action, followups=followups)
+        return dict(initial, step=step, action=action, message="\n".join(messages))
+
     def _view(self, viewer=None, *, board=None, step=None):
         replaying = board is not None
         if replaying:
             viewer = board["current_player"] if viewer is None else viewer
         else:
             board, viewer = self._game, self._viewer(viewer)
+        last = len(self._turn_ends) - 1
+        log = [self._entries[0]] + [self._display_entry(i) for i in range(1, (step if replaying else last) + 1)]
         view = dict(
             snapshot(board, viewer),
             session_id=self._session_id,
@@ -107,8 +137,8 @@ class GameStore:
             ai_running=False if replaying else self._ai_running,
             ai_thinking=not replaying and self._ai_job is not None,
             last_ai=[None, None] if replaying else deepcopy(self._last_ai),
-            log=deepcopy(self._entries[: step + 1] if replaying else self._entries),
-            history_length=len(self._history) - 1,
+            log=deepcopy(log),
+            history_length=last,
         )
         if replaying:
             view["legal_actions"] = {"take": [], "buy": [], "reserve": [], "reserve_deck": [], "pass": False}
@@ -136,68 +166,55 @@ class GameStore:
             session_id is not None and session_id != self._session_id
         ):
             raise StaleStateError("对局已经更换或服务已重启，请返回当前牌桌。")
-        if type(step) is not int or not 0 <= step < len(self._history):
+        if type(step) is not int or not 0 <= step < len(self._turn_ends):
             raise RuleError("复盘操作序号不存在。")
-        return dict(self._history[step], log=[])
+        return dict(self._history[self._turn_ends[step]], log=[])
 
     def replay(self, step=0, viewer=None, game_id=None, session_id=None):
         with self._lock:
             historical = self._history_board(step, game_id, session_id)
             return {
                 "step": step,
-                "total_steps": len(self._history) - 1,
+                "total_steps": len(self._turn_ends) - 1,
                 "game_id": self._game["id"],
                 "session_id": self._session_id,
                 "state": self._view(viewer, board=historical, step=step),
             }
 
     def _actual_operation(self, step):
-        if step + 1 >= len(self._entries):
+        if step + 1 >= len(self._turn_ends):
             return None
-        through = step + 1
-        before = self._history[step]
-        while through + 1 < len(self._entries):
-            board = self._history[through]
-            if (
-                board["turn"] != before["turn"]
-                or board["current_player"] != before["current_player"]
-                or board["phase"] not in ("return_tokens", "choose_noble")
-            ):
-                break
-            through += 1
+        first, through = self._turn_ends[step] + 1, self._turn_ends[step + 1]
+        before = self._history[first - 1]
         after = self._history[through]
         return {
             "step": step + 1,
-            "through_step": through,
-            "action": deepcopy(self._entries[step + 1]["action"]),
-            "followups": [deepcopy(self._entries[i]["action"]) for i in range(step + 2, through + 1)],
-            "decision": deepcopy(self._ai_decisions.get(step + 1)),
+            "through_step": step + 1,
+            "action": deepcopy(self._entries[first]["action"]),
+            "followups": [deepcopy(self._entries[i]["action"]) for i in range(first + 1, through + 1)],
+            "decision": deepcopy(self._ai_decisions.get(first)),
             "complete": after["phase"] == "finished" or after["current_player"] != before["current_player"],
         }
 
     def _recent_decision(self, step):
-        if step > 1 and step - 1 in self._ai_decisions:
-            entry, previous = self._entries[step], self._entries[step - 1]
-            if (
-                entry["action"]["action"] == "return_tokens"
-                and previous["action"]["action"] == "reserve"
-                and entry["turn"] == previous["turn"]
-            ):
-                step -= 1
         actual = self._actual_operation(step - 1)
         action = actual["action"]
         if actual["followups"]:
             action = dict(action, followups=actual["followups"])
-        stats = actual["decision"]
+        first, end = self._turn_ends[step - 1] + 1, self._turn_ends[step]
+        stats = actual["decision"] or deepcopy(self._ai_decisions.get(end))
+        if stats is None or stats.get("evaluation_source") == "turn_plan":
+            return None
         level = stats.pop("level")
         stats.update(method=stats.get("method", "mcts"), value=stats.pop("score"))
         explanation = explain_action(
-            action, stats.get("defense"), forced_win=stats.get("forced_win") is True, mate_depth=stats.get("mate_depth")
+            action, self._history[first - 1], stats.get("defense"),
+            forced_win=stats.get("forced_win") is True, mate_depth=stats.get("mate_depth")
         )
         return {
             "action": action,
             "explanation": explanation,
-            "turn": self._entries[step]["turn"],
+            "turn": self._entries[first]["turn"],
             "level": level,
             "stats": stats,
         }
@@ -386,13 +403,12 @@ class GameStore:
             if stats.get("method") == "bruteforce":
                 metadata["method"] = "bruteforce"
             metadata.update(level=level, score=stats.get("value"))
-            first_step = len(self._entries)
             for step, (before, after, command) in enumerate(transitions):
                 if step:
                     metadata = {"level": level, "evaluation_source": "turn_plan"}
                 self._record(before, after, command, ai_decision=metadata)
             self._game = transitions[-1][1]
-            self._last_ai[actor] = self._recent_decision(first_step)
+            self._last_ai[actor] = self._recent_decision(len(self._turn_ends) - 1)
             self._ai_job = None
             return self._view()
 
