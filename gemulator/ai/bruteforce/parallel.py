@@ -8,10 +8,11 @@ from multiprocessing.shared_memory import SharedMemory
 from threading import Lock
 from time import perf_counter
 
-from gemulator.ai.bruteforce.solver import evaluate_batch, root_batches
+from gemulator.ai.bruteforce.solver import NO_MATE, _Search, evaluate_batch, root_batches
 
 _POOLS = {}
 _LOCK = Lock()
+_worker_search = None
 
 
 def default_jobs(requested=0):
@@ -35,31 +36,59 @@ class _Cancelled(Exception):
     pass
 
 
-def _batch(attacker, depth, plans, flag_name, decisive):
+def _batch(attacker, depth, plans, flag_name, decisive, group_slots):
+    global _worker_search
     try:
         flag = SharedMemory(name=flag_name)
     except FileNotFoundError:
         return 0, {}
 
-    def check_cancelled():
-        if flag.buf[0]:
-            raise _Cancelled()
+    if _worker_search is None or _worker_search[0] != flag_name:
+        _worker_search = (flag_name, _Search(attacker, 0, None))
+    search = _worker_search[1]
+    start_nodes = search.nodes
+    results = {}
 
     try:
-        return evaluate_batch(attacker, depth, plans, decisive, check_cancelled)
-    except _Cancelled:
-        return 0, {}
+        for index, position, move, refills in plans:
+            if flag.buf[0]:
+                break
+            group = group_slots.get(index)
+            if group is not None and flag.buf[group]:
+                continue
+
+            def check_cancelled(group=group):
+                if flag.buf[0] or (group is not None and flag.buf[group]):
+                    raise _Cancelled()
+
+            search.check_cancelled = check_cancelled
+            try:
+                verdict, line = search.after(position, move, depth, refills)
+            except _Cancelled:
+                continue
+            results[index] = (verdict, line)
+            if verdict == NO_MATE and group is not None:
+                # Refuting any draw settles this move. Other moves still run.
+                flag.buf[group] = 1
+            if verdict == decisive:
+                break
+        return search.nodes - start_nodes, results
     finally:
+        search.check_cancelled = None
         flag.close()
 
 
-def evaluate_roots(attacker, depth, plans, worker_count, decisive, deadline=None, *, check_cancelled=None):
+def evaluate_roots(attacker, depth, plans, worker_count, decisive, deadline=None, parts=None, *, check_cancelled=None):
     """Return completed branches and cancel outstanding work at the deadline."""
     jobs = min(worker_count, len(plans))
-    batches = root_batches(plans, jobs)
+    # Long searches return each finished part immediately. The worker retains
+    # its proof cache across tasks from the same evaluation.
+    batches = ((plan,) for plan in plans) if depth >= 3 else root_batches(plans, jobs)
+    split_moves = [indices for indices in (parts or {}).values() if len(indices) > 1]
+    group_slots = {index: slot for slot, indices in enumerate(split_moves, 1) for index in indices}
     pool = _pool(worker_count)
-    flag = SharedMemory(create=True, size=1)
-    flag.buf[0] = 0
+    flag = SharedMemory(create=True, size=1 + len(split_moves))
+    flag.buf[:] = bytes(len(flag.buf))
     pending = set()
     results = {}
     nodes = 0
@@ -71,7 +100,7 @@ def evaluate_roots(attacker, depth, plans, worker_count, decisive, deadline=None
                 batch = next(batches, None)
                 if batch is None:
                     break
-                pending.add(pool.submit(_batch, attacker, depth, batch, flag.name, decisive))
+                pending.add(pool.submit(_batch, attacker, depth, batch, flag.name, decisive, group_slots))
             if not pending:
                 return nodes, results, jobs, False
             if check_cancelled is not None:
