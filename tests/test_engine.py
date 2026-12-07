@@ -235,7 +235,7 @@ class EngineTests(unittest.TestCase):
         assert_components(game)
         self.assertEqual(
             game["log"][-1]["message"],
-            "购买 c21（1 级缟玛瑙卡牌，0 点声望，支付：钻石 x1、蓝宝石 x1、祖母绿 x1、黄金 x1）；获得 1 个缟玛瑙永久加成和 0 点声望。",
+            "购买 c21（1 级缟玛瑙卡牌，0 点声望，支付：钻石 x1、蓝宝石 x1、祖母绿 x1、黄金 x1）；获得 1 个缟玛瑙永久加成和 0 点声望",
         )
 
     def test_noble_selection_is_mandatory_and_only_one_can_visit(self):

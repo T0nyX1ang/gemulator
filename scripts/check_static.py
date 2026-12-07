@@ -183,7 +183,7 @@ def check(page, address):
     assert not dialog.is_visible()
     (entry,) = page.evaluate("state.log.slice(1)")
     assert entry["action"] == {"action": "reserve", "player_id": 0, "level": 3, "return_tokens": {"blue": 1}}
-    assert entry["message"] == "从 3 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1。"
+    assert entry["message"] == "从 3 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1"
 
     report = page.evaluate(
         """async (initial) => {

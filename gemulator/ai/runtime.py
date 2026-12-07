@@ -189,6 +189,17 @@ def _win_rate(view, tree=None, *, attack=None):
     return {"method": "model", "probabilities": wins + [draw]}
 
 
+def _recorded_plan(actual, deferred):
+    action = actual["action"].copy()
+    followups = list(actual["followups"])
+    if action["action"] == "take" and followups and followups[0]["action"] == "return_tokens":
+        action["return_tokens"] = followups.pop(0)["tokens"]
+    if deferred:
+        action.pop("return_tokens", None)
+        return action
+    return dict(action, followups=followups) if actual["complete"] else None
+
+
 def _actual(actual, known, board, ratings, view, mate_depths):
     if actual is None:
         return None
@@ -215,13 +226,11 @@ def _actual(actual, known, board, ratings, view, mate_depths):
     if action.get("card_id") is not None and action["card_id"] not in known:
         return dict(result, status="hidden", action=None, followups=[])
     deferred = action["action"] == "reserve" and reserve_needs_return(board)
-    if actual["complete"] or deferred:
+    plan = _recorded_plan(actual, deferred)
+    if plan is not None:
         if action["action"] == "take" and followups and followups[0]["action"] == "return_tokens":
-            action["return_tokens"] = followups.pop(0)["tokens"]
-        if deferred:
-            plan = {key: value for key, value in action.items() if key != "return_tokens"}
-        else:
-            plan = dict(action, followups=followups)
+            action["return_tokens"] = plan["return_tokens"]
+            followups.pop(0)
         (index,) = action_indices(board, (plan,), noble_slots(board))
         item = ratings.get(index)
         if item is not None:
@@ -257,8 +266,15 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
     known = {card["id"] for row in belief["market"].values() for card in row}
     known.update(cid for _, cid in reservations(belief["players"][actor]) if cid is not None)
     check = None if cancelled is None else lambda: check_cancelled(cancelled)
+    preferred = None
+    if actor == viewer and actual_operation is not None:
+        move = actual_operation["action"]
+        if move.get("card_id") is None or move["card_id"] in known:
+            deferred = move["action"] == "reserve" and reserve_needs_return(view)
+            if not (deferred and move.get("return_tokens")):
+                preferred = _recorded_plan(actual_operation, deferred)
     _, attack = yield from tactics_steps(
-        view, level, check_cancelled=check, jobs=jobs, include_openings=True
+        view, level, check_cancelled=check, jobs=jobs, include_openings=True, preferred_action=preferred
     )
     result["mate"] = {"attack": attack}
     tree = _search(load_model() if model is None else model, level)
@@ -323,6 +339,9 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
             take_options[key] = item
     result["take_options"] = list(take_options.values())
     result["actual_operation"] = _actual(actual_operation, known, board, ratings, view, mate_depths)
+    preferred_opening = attack.pop("preferred_opening", None)
+    if preferred_opening is not None and result["actual_operation"] is not None:
+        result["actual_operation"]["mate"] = preferred_opening
     result["win_rate"] = _win_rate(view, tree, attack=attack)
     stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
     return result
