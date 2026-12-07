@@ -1079,13 +1079,14 @@ function renderWinRate() {
     return;
   }
   if (!rate) return;
-  const exact = rate.method === "terminal";
+  const exact = rate.method === "terminal" || rate.method === "forced";
   const percent = (value) => {
     if (!exact && value > 0.9995) return ">99.9%";
     if (!exact && value < 0.0005) return "<0.1%";
     return `${(value * 100).toFixed(1)}%`;
   };
-  const label = exact ? "终局结果" : "当前胜率（模型估计）";
+  const labels = { terminal: "终局结果", forced: "当前胜率（已证明必胜）", model: "当前胜率（模型估计）" };
+  const label = labels[rate.method] || labels.model;
   box.textContent = `${label} · ${state.players[0].name}胜率 ${percent(rate.probabilities[0])} · ${state.players[1].name}胜率 ${percent(rate.probabilities[1])} · 平局概率 ${percent(rate.probabilities[2])}`;
   box.hidden = false;
 }
