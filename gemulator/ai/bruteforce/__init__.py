@@ -37,7 +37,7 @@ def _position(view):
 
 
 class _SecondSeatReplies:
-    def __init__(self, game, unseen):
+    def __init__(self, game, unseen, *, blank=False):
         opponent = game["players"][1]
         self.points = score(opponent)
         self.card_count = len(opponent["cards"])
@@ -47,6 +47,7 @@ class _SecondSeatReplies:
         self.refills = {cid: tier for cid, tier in market_tiers.items() if game["decks"][tier]}
         self.unseen = unseen
         self.hidden = {tier: len(cards) - len(game["decks"][tier]) for tier, cards in unseen.items()}
+        self.blank = blank
         candidates = self.visible.union(cid for cards in unseen.values() for cid in cards)
         self.buyable = {cid for cid in candidates if affordable(opponent, cid)}
         self.bonuses_after_buy = {
@@ -88,7 +89,9 @@ class _SecondSeatReplies:
         # that offer neither of those actions nor any affordable purchase.
         second = game["players"][1]
         can_take = any(game["bank"][color] for color in COLORS)
-        can_reserve = len(second["reserved"]) < 3 and (any(game["market"].values()) or any(game["decks"].values()))
+        can_reserve = len(second["reserved"]) < 3 and (
+            self.blank or any(game["market"].values()) or any(game["decks"].values())
+        )
         return can_take or can_reserve or self.availability(self.buyable, removed) != FORCED_LOSS
 
 
