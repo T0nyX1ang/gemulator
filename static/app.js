@@ -885,34 +885,47 @@ function renderActualOperation() {
   $("#replay-actual-note").textContent = notes.join("；");
 }
 
+function mateStepText({ action, explanation, reveal }) {
+  const draw = action.level ? "示例盲抽" : "示例补牌";
+  const noble = action.noble_id ?? action.followups?.[0]?.noble_id;
+  const payment = TOKEN_COLORS.filter((color) => action.payment?.[color] > 0)
+    .map((color) => `${GEMS[color].name} ×${action.payment[color]}`).join("、");
+  return [explanation, action.card_id, payment ? `支付 ${payment}` : "",
+    noble ? `贵族 ${noble}` : "", reveal ? `${draw} ${reveal}` : ""].filter(Boolean).join(" · ");
+}
+
 function renderMateAnalysis(mate) {
   const summary = $("#replay-mate-summary");
   const evidence = $("#replay-mate-evidence");
   const line = $("#replay-mate-line");
   const proofs = [mate?.attack, mate?.opponent].filter((item) => item && item.status !== "skipped");
-  const proved = proofs.find((item) => item.status === "mate" && item.line?.length);
-  const statuses = proofs.filter((item) => item !== proved);
+  const proved = proofs.find((item) => item.line?.length && (item.status === "mate" || item.proven_actions?.length));
+  const statuses = proofs.filter((item) => item !== proved || item.status !== "mate");
   summary.hidden = !statuses.length;
   summary.textContent = statuses.map((item) => {
     const name = state.players[item.attacker].name;
     if (item.status === "mate") return `${name}${mateDepthLabel(item.depth)}必胜`;
     if (item.status === "no_mate") return `${name}在 ${item.checked_depth} 手内无必胜策略`;
-    const reason = { time: "达到限时", nodes: "达到节点上限", attacker_private_cards: "攻方盲预留不可见" }[item.reason];
+    const reason = { time: "达到限时", attacker_private_cards: "攻方盲预留不可见" }[item.reason];
     return `${name}的必胜检查未判定${reason ? `（${reason}）` : ""}`;
   }).join(" · ");
-  const counter = proofs.find((item) => item.status === "no_mate" && item.refutation)?.refutation;
-  const steps = proved?.line ?? (counter ? [counter] : []);
+  const steps = proved?.line ?? [];
   evidence.hidden = !steps.length;
   $("#replay-mate-evidence-title").textContent = proved
     ? `${state.players[proved.attacker].name} · ${mateDepthLabel(proved.depth)}必胜实例路线`
-    : "查看能破坏必胜的应手示例";
+    : "";
+  const openings = proved?.proven_actions ?? [];
+  const showOpenings = openings.length > 1;
+  $("#replay-mate-openings").hidden = !showOpenings;
+  $("#replay-mate-first-actions").replaceChildren(...(showOpenings ? openings : []).map((opening) => {
+    const element = document.createElement("li");
+    element.textContent = `${mateStepText(opening)} · ${mateDepthLabel(opening.depth)}必胜`;
+    return element;
+  }));
   line.replaceChildren(...steps.map((step) => {
     const element = document.createElement("li");
     const player = state.players[step.action.player_id].name;
-    const draw = step.action.level ? "示例盲抽" : "示例补牌";
-    const noble = step.action.noble_id ?? step.action.followups?.[0]?.noble_id;
-    element.textContent = [`${player} ${step.explanation}`, step.action.card_id,
-      noble ? `贵族 ${noble}` : "", step.reveal ? `${draw} ${step.reveal}` : ""].filter(Boolean).join(" · ");
+    element.textContent = `${player} ${mateStepText(step)}`;
     return element;
   }));
 }
