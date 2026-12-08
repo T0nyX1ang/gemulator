@@ -199,7 +199,7 @@ class CheckmateSolverTests(unittest.TestCase):
             attack.update(status=UNKNOWN, complete=False, reason="time")
             self.assertEqual(report(first)["win_rate"], {"method": "forced", "probabilities": [1.0, 0.0, 0.0]})
             attack["proven_actions"] = []
-            self.assertEqual(report(first)["win_rate"]["method"], "model")
+            self.assertEqual(report(first)["win_rate"]["method"], "mcts")
         self.assertTrue(alternative["forced_win"])
         self.assertEqual(alternative["score"], 100.0)
 
@@ -523,7 +523,7 @@ class AttackOnlyTests(unittest.TestCase):
         self.assertNotIn("defense", decision.stats)
         self.assertEqual(set(replay["checkmate"]), {"attack"})
         self.assertEqual(replay["checkmate"]["attack"]["reason"], "score_threshold")
-        self.assertEqual(replay["win_rate"]["method"], "model")
+        self.assertEqual(replay["win_rate"]["method"], "mcts")
 
     def test_private_reservation_is_available_to_the_mover_only(self):
         game = _two_turn_game()
@@ -540,7 +540,7 @@ class AttackOnlyTests(unittest.TestCase):
                 public_replay = analyze_position(other, "standard", model=_TakeFirstModel())
             solver.assert_not_called()
         self.assertEqual(public_replay["checkmate"]["attack"]["reason"], "actor_view_required")
-        self.assertEqual(public_replay["win_rate"]["method"], "model")
+        self.assertEqual(public_replay["win_rate"]["method"], "mcts")
         self.assertFalse(any(item.get("forced_win") for item in public_replay["actions"]))
         self.assertFalse(any(item["action"].get("card_id") == "c23" for item in public_replay["actions"]))
 

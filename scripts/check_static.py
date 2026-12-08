@@ -79,6 +79,9 @@ def check(page, address):
     actual = page.evaluate("replay.analysis")
     assert actual["stats"]["simulations"] == 400
     assert actual["actual_operation"]["status"] == "scored"
+    assert actual["actual_operation"]["visits"] >= actual["stats"]["played_visit_floor"] == 50
+    assert actual["win_rate"]["method"] == "mcts"
+    assert "胜率" in page.locator("#replay-actual-win-rate").inner_text()
     assert len(actual["decks"]) == 3 and len(actual["cards"]) == 12 and actual["take_options"]
     assert abs(sum(actual["win_rate"]["probabilities"]) - 1.0) < 1e-12
     assert "当前胜率" in page.locator("#win-rate-result").inner_text()
@@ -142,7 +145,7 @@ def check(page, address):
     }""")
     assert list(public_report["checkmate"]) == ["attack"]
     assert public_report["checkmate"]["attack"]["reason"] == "actor_view_required"
-    assert public_report["win_rate"]["method"] == "model"
+    assert public_report["win_rate"]["method"] == "mcts"
     assert all(item["action"].get("card_id") != "c23" and not item.get("forced_win") for item in public_report["actions"])
     page.locator("#replay-exit").click()
 

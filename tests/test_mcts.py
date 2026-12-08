@@ -5,6 +5,7 @@ import random
 import unittest
 from collections import Counter
 from importlib.util import find_spec
+from unittest.mock import patch
 
 from gemulator import engine
 from gemulator.ai import analyze_position
@@ -13,6 +14,7 @@ from gemulator.ai.mcts.board import encode_board, prepare_draw, symmetries
 from gemulator.ai.mcts.features import _action_parts
 from gemulator.ai.mcts.policy import Model
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings
+from gemulator.ai.runtime import LEVELS
 from gemulator.ai.training.mcts import TrainingSettings, _pack, _play_batch, _unpack, fit_weights, play_match
 from gemulator.ai.training.optimization import AdamW, TrainingExample
 from gemulator.catalog import CARDS, COLORS, TOKEN_COLORS
@@ -38,6 +40,41 @@ class MCTSTests(unittest.TestCase):
         self.assertAlmostEqual(sum(shared["win_rate"]["probabilities"]), 1)
         self.assertNotIn(hidden, shared["cards"])
         self.assertTrue(all(item["action"].get("card_id") != hidden for item in shared["actions"]))
+
+    def test_replay_converts_root_value_and_actual_q_from_the_acting_seat(self):
+        game = act(engine.new_game(seed=53), "take", tokens={"red": 2})
+        move = next(move for move in legal_moves(game) if move["action"] == "take")
+        actual = {"step": 2, "through_step": 2, "action": move, "followups": [], "complete": True}
+        with patch.dict(LEVELS, standard=2):
+            report = analyze_position(engine.snapshot(game), "standard", model=_FixedModel(), actual_operation=actual)
+        self.assertEqual(report["actor"], 1)
+        self.assertEqual(report["win_rate"], {"method": "mcts", "probabilities": [0.5, 0.5, 0.0]})
+        self.assertAlmostEqual(report["root_value"], 0.0)
+        played = report["actual_operation"]
+        self.assertEqual((played["status"], played["visits"], played["score"]), ("scored", 1, -22.5))
+        self.assertAlmostEqual(played["q"], -0.225)
+        self.assertAlmostEqual(played["win_probability"], 0.3875)
+        unvisited = [item for item in report["actions"] if item["visits"] == 0]
+        self.assertTrue(unvisited)
+        self.assertTrue(all(item["q"] is None and item["win_probability"] is None for item in unvisited))
+
+    def test_replay_spends_floor_on_blind_reservation_before_its_return(self):
+        game = engine.new_game(seed=53)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        game["players"][1]["reserved"] = [game["decks"]["1"].pop()]
+        move = {"action": "reserve", "level": 2, "player_id": 0}
+        returned = {"action": "return_tokens", "tokens": {"gold": 1}, "player_id": 0}
+        actual = {"step": 1, "through_step": 1, "action": move, "followups": [returned], "complete": True}
+        with patch.dict(LEVELS, standard=17):
+            report = analyze_position(engine.snapshot(game), "standard", model=_FixedModel(), actual_operation=actual)
+        played = report["actual_operation"]
+        self.assertEqual(report["stats"]["simulations"], 17)
+        self.assertEqual(report["stats"]["played_visit_floor"], 3)
+        self.assertGreaterEqual(played["visits"], 3)
+        self.assertEqual((played["status"], played["expected"], played["followups"]), ("scored", True, [returned]))
+        self.assertEqual(played["q"], report["decks"]["2"]["q"])
+        self.assertAlmostEqual(played["win_probability"], (1 + played["q"]) / 2)
+        self.assertEqual(sum(item["visits"] for item in report["actions"]), 14)
 
     def test_full_hand_actions_and_hidden_reservations(self):
         game = engine.new_game(seed=53)
