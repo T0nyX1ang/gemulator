@@ -203,16 +203,29 @@ function checkmateDepthLabel(depth = 1) {
 
 function formatAIVisits({ visits }) {
   if (!Number.isInteger(visits) || visits < 0) return "";
-  return visits ? `访问 ${visits} 次` : "访问 0 次（单步估值）";
+  return `访问 ${visits} 次`;
+}
+
+function formatWinProbability(value, exact = false) {
+  if (!exact && value > 0.9995) return ">99.9%";
+  if (!exact && value < 0.0005) return "<0.1%";
+  return `${(value * 100).toFixed(1)}%`;
 }
 
 function formatReplayScore(item) {
+  if (!Number.isFinite(item.score)) return "未估值";
   const score = formatAIScore(item.score);
   return !item.forced_win && score === "+100.0" ? "≥99.9" : score;
 }
 
 function formatActionScore(item) {
-  return [formatReplayScore(item), formatAIVisits(item)].filter(Boolean).join(" · ");
+  return [formatReplayScore(item), actionWinRate(item), formatAIVisits(item)].filter(Boolean).join(" · ");
+}
+
+function actionWinRate(item) {
+  return Number.isFinite(item?.win_probability)
+    ? `胜率 ${formatWinProbability(item.win_probability, item.forced_win)}`
+    : "";
 }
 
 function ratingMarkup(id, deck = false) {
@@ -614,7 +627,7 @@ function renderReplayTakeValue() {
       ]
         .filter(Boolean)
         .join(" · ");
-      message = `<div class="replay-take-score-line"><span>组合评分</span><strong id="replay-take-score">${formatReplayScore(option)}</strong></div><p>${details}</p>${returns ? `<div class="replay-take-returns"><span>建议归还</span>${costChips(returns)}</div>` : "<p>无需归还宝石</p>"}`;
+      message = `<div class="replay-take-score-line"><span>组合评分</span><strong id="replay-take-score">${formatReplayScore(option)}</strong></div><p>${[actionWinRate(option), details].filter(Boolean).join(" · ")}</p>${returns ? `<div class="replay-take-returns"><span>建议归还</span>${costChips(returns)}</div>` : "<p>无需归还宝石</p>"}`;
     } else message = "此组合暂无评分，请重新评估。";
   }
   if (result.innerHTML !== message) result.innerHTML = message;
@@ -769,9 +782,12 @@ function usesPublicAnalysis(analysis) {
 function setReplayActualEvaluation(item) {
   const score = $("#replay-actual-score");
   const visits = $("#replay-actual-visits");
+  const winRate = $("#replay-actual-win-rate");
   score.hidden = !Number.isFinite(item?.score);
   score.textContent = score.hidden ? "" : formatReplayScore(item);
-  visits.textContent = score.hidden ? "" : formatAIVisits(item);
+  winRate.textContent = actionWinRate(item);
+  winRate.hidden = !winRate.textContent;
+  visits.textContent = item ? formatAIVisits(item) : "";
   visits.hidden = !visits.textContent;
 }
 
@@ -845,6 +861,11 @@ function renderActualOperation() {
   }
   if (actual.status === "pending") {
     label.textContent = "等待本回合的归还或贵族选择完成后评分。";
+    return;
+  }
+  if (actual.status === "unvisited") {
+    label.textContent = "搜索尚未访问此操作";
+    setReplayActualEvaluation(actual);
     return;
   }
   if (!Number.isFinite(actual.score)) {
@@ -958,7 +979,10 @@ function renderReplayAnalysis() {
   }
   const analysis = replay.analysis;
   const visited = analysis.actions.filter((item) => item.visits > 0).length;
-  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · ${analysis.stats.simulations} 次模拟 · 已访问 ${visited}/${analysis.actions.length} 个候选 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
+  const publicSearch = analysis.stats.public_simulations
+    ? ` + ${analysis.stats.public_simulations} 次公开局面模拟`
+    : "";
+  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · ${analysis.stats.simulations} 次模拟${publicSearch} · 已访问 ${visited}/${analysis.actions.length} 个候选 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
   $("#replay-score-result").hidden = false;
   $("#replay-score-best").textContent = analysis.recommendation
     ? `AI 建议：${analysis.recommendation.explanation} · 评分 ${formatActionScore(analysis.recommendation)}`
@@ -1073,14 +1097,10 @@ function renderWinRate() {
   }
   if (!rate) return;
   const exact = rate.method === "terminal" || rate.method === "forced";
-  const percent = (value) => {
-    if (!exact && value > 0.9995) return ">99.9%";
-    if (!exact && value < 0.0005) return "<0.1%";
-    return `${(value * 100).toFixed(1)}%`;
-  };
-  const labels = { terminal: "终局结果", forced: "当前胜率（已证明必胜）", model: "当前胜率（模型估计）" };
-  const label = labels[rate.method] || labels.model;
-  box.textContent = `${label} · ${state.players[0].name}胜率 ${percent(rate.probabilities[0])} · ${state.players[1].name}胜率 ${percent(rate.probabilities[1])} · 平局概率 ${percent(rate.probabilities[2])}`;
+  const labels = { terminal: "终局结果", forced: "当前胜率（已证明必胜）", mcts: "当前胜率（MCTS 搜索估计）" };
+  const [first, second, draw] = rate.probabilities;
+  const drawResult = rate.method === "terminal" && draw === 1 ? " · 平局" : "";
+  box.textContent = `${labels[rate.method]} · ${state.players[0].name}胜率 ${formatWinProbability(first, exact)} · ${state.players[1].name}胜率 ${formatWinProbability(second, exact)}${drawResult}`;
   box.hidden = false;
 }
 

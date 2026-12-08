@@ -242,9 +242,12 @@ class GameRecordTests(unittest.TestCase):
         self.assertEqual(self.upload(record).status_code, 200)
         self.assertEqual(self.server.store._ai_decisions, record["ai_decisions"])
         result = self.client.get("/api/replay-analysis?step=0&level=standard").json()
-        self.assertEqual(result["actual_operation"]["status"], "scored")
-        self.assertEqual(result["actual_operation"]["decision"]["simulations"], 400)
-        self.assertEqual(result["actual_operation"]["score"], record["ai_decisions"][1]["score"])
+        actual = result["actual_operation"]
+        self.assertEqual(actual["status"], "scored")
+        self.assertEqual(actual["decision"]["simulations"], 400)
+        self.assertEqual(actual["decision"]["score"], record["ai_decisions"][1]["score"])
+        self.assertGreaterEqual(actual["visits"], 50)
+        self.assertEqual(actual["score"], round(100 * actual["q"], 2))
 
     def test_portable_record_is_opening_and_actions_only_with_regenerated_messages(self):
         record = self.source.request("/api/record/export")

@@ -207,12 +207,13 @@ class _Node:
 class MCTSSearch:
     """One model and a reusable tree scoped to a game."""
 
-    def __init__(self, model, *, settings=None, seed=0, selfplay=False, noble_order=None):
+    def __init__(self, model, *, settings=None, seed=0, selfplay=False, noble_order=None, zero_sum_values=False):
         self.model = model
         self.settings = SearchSettings() if settings is None else settings
         self.rng = random.Random(seed)
         self.selfplay = selfplay
         self.noble_order = noble_order
+        self.zero_sum_values = zero_sum_values
         self.nodes = {}
         self.last_cleaning = 0
         self.game = None
@@ -229,12 +230,15 @@ class MCTSSearch:
             return node, False
         winners = terminal_winners(board, self.settings.max_turns)
         if winners:
-            node = _Node(board, (), encoded, (), (), outcome(winners, actor))
+            moves, actions, priors, values = (), (), (), outcome(winners, actor)
         else:
             moves = legal_moves(board)
             actions = action_indices(board, moves, noble_slots(board, self.noble_order))
             priors, values = self.model.predict_actions(encoded, actions)
-            node = _Node(board, moves, encoded, actions, priors, values)
+        if self.zero_sum_values:
+            value = (values[0] - values[1]) / 2
+            values = (value, -value)
+        node = _Node(board, moves, encoded, actions, priors, values)
         self.nodes[key] = node
         return node, True
 
@@ -248,11 +252,15 @@ class MCTSSearch:
         priors = _distribution(root.priors, self.settings.prior_temperature)
         root.priors = tuple(0.75 * prior + 0.25 * weight for prior, weight in zip(priors, _distribution(noise)))
 
-    def _simulate(self, root, universe, forced, iteration, cancelled, root_choices):
+    def _simulate(self, root, universe, forced, iteration, cancelled, root_choices, opening=None):
         path, node, expanded = [], root, False
         while node.moves and not expanded:
             check_cancelled(cancelled)
-            index = node.pick(self.settings, forced and not path, not path, iteration, root_choices if not path else None)
+            index = (
+                opening
+                if not path and opening is not None
+                else node.pick(self.settings, forced and not path, not path, iteration, root_choices if not path else None)
+            )
             path.append((node, index))
             move = node.moves[index]
             kind = move["action"]
@@ -273,8 +281,25 @@ class MCTSSearch:
             parent.backup(index, values)
             actor = parent.actor
 
-    def search(self, view, *, temperature=None, cancelled=None, greedy=False, details=True, root_choices=None):
-        """Optionally restrict root visits to a subset of legal move indices."""
+    def root_value(self):
+        """Mean value from the acting seat, including each distinct root expansion."""
+        roots = {id(root): root for _, root in self.roots}.values()
+        return sum((root.n + 1) * root.q[0] for root in roots) / sum(root.n + 1 for root in roots)
+
+    def root_action_values(self):
+        """Return action ID to (visits, Q) for root moves with completed visits."""
+        totals = {}
+        for root in {id(root): root for _, root in self.roots}.values():
+            for action, count, value in zip(root.actions, root.visits, root.edge_q):
+                if count:
+                    visits, total = totals.get(action, (0, 0.0))
+                    totals[action] = visits + count, total + count * value
+        return {action: (visits, total / visits) for action, (visits, total) in totals.items()}
+
+    def search(
+        self, view, *, temperature=None, cancelled=None, greedy=False, details=True, root_choices=None, root_visit_floor=None
+    ):
+        """Search with optional root restrictions or a visit floor for one legal plan."""
         if view["phase"] == "finished" or view["viewer"] != view["current_player"]:
             raise RuleError("需要从行动方视角分析尚未结束的对局。")
         check_cancelled(cancelled)
@@ -292,9 +317,15 @@ class MCTSSearch:
             self.game = view["id"]
         budget = self.settings.simulations if full else max(1, self.settings.simulations // self.settings.full_ratio)
         forced = full and self.settings.forced_playouts
-        seeds = WORLD_SEEDS[: min(self.settings.worlds, budget)] or (-1,)
+        opening_plan, minimum = (None, 0) if root_visit_floor is None else root_visit_floor
+        if not 0 <= minimum <= budget:
+            raise ValueError("Root visit floor exceeds the simulation budget.")
+        seeds = WORLD_SEEDS[: min(self.settings.worlds, max(1, budget - minimum))] or (-1,)
         world_roots = [None] * len(seeds)
         world_choices = [None] * len(seeds)
+        world_openings = [None] * len(seeds)
+        # Spread forced visits across draw seeds even when several share a root.
+        visits_by_world = [minimum // len(seeds) + int(slot < minimum % len(seeds)) for slot in range(len(seeds))]
         hidden_actor = any(cid is None for _, cid in reservations(view["players"][actor]))
         hidden = hidden_actor or any(cid is None for _, cid in reservations(view["players"][1 - actor]))
         common = None if hidden else sample_position(view, random.Random(seeds[0]))
@@ -313,9 +344,18 @@ class MCTSSearch:
                 if root_choices is not None:
                     weights = _distribution(tuple(root.priors[i] for i in root_choices))
                     world_choices[slot] = tuple((index, weights[i]) for i, index in enumerate(root_choices))
+                if visits_by_world[slot]:
+                    (action,) = action_indices(position, (opening_plan,), noble_slots(position, self.noble_order))
+                    if action in root.actions:
+                        index = root.actions.index(action)
+                        if root_choices is None or index in root_choices:
+                            world_openings[slot] = index
                 if expanded:
                     continue
-            self._simulate(root, seed, forced, root.n + 1 if hidden else step, cancelled, world_choices[slot])
+            opening = world_openings[slot] if visits_by_world[slot] else None
+            self._simulate(root, seed, forced, root.n + 1 if hidden else step, cancelled, world_choices[slot], opening)
+            if opening is not None:
+                visits_by_world[slot] -= 1
 
         self.roots = tuple(zip(seeds, world_roots))
         first = world_roots[0]

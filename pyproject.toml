@@ -34,6 +34,7 @@ pythonVersion = "3.10"
 pythonPlatform = "All"
 typeCheckingMode = "basic"
 reportAttributeAccessIssue = false
+extraPaths = ["."]
 
 [tool.coverage.run]
 branch = true
