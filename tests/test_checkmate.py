@@ -266,7 +266,9 @@ class CheckmateSolverTests(unittest.TestCase):
                 if move["action"] == "take" and move["followups"][0]["noble_id"] == noble
             )
             after = advance(position.board, move)
-            self.assertEqual(any(advance(after, reply)["winners"] == [1] for reply in legal_moves(after)), verdict == CHECKMATE)
+            self.assertEqual(
+                any(advance(after, reply)["winners"] == [1] for reply in legal_moves(after)), verdict == CHECKMATE
+            )
             with patch("gemulator.ai.checkmate.solver.advance", side_effect=AssertionError("expected direct verdict")):
                 result, line = search.after(position, move, 1)
             self.assertEqual(result, verdict)
@@ -553,9 +555,13 @@ class AttackOnlyTests(unittest.TestCase):
 
         def decide(view, level, **kwargs):
             if view["phase"] == "action":
-                return Decision({"action": "reserve", "level": 1, "player_id": 0}, "盲预留", {"nodes": 400, "simulations": 400})
+                return Decision(
+                    {"action": "reserve", "level": 1, "player_id": 0}, "盲预留", {"nodes": 400, "simulations": 400}
+                )
             self.assertEqual(view["players"][0]["reserved"][-1]["id"], card)
-            return Decision({"action": "return_tokens", "tokens": {"blue": 1}, "player_id": 0}, "归还", {"nodes": 12, "simulations": 0})
+            return Decision(
+                {"action": "return_tokens", "tokens": {"blue": 1}, "player_id": 0}, "归还", {"nodes": 12, "simulations": 0}
+            )
 
         with patch("gemulator.storage.choose_action", side_effect=decide) as choose:
             result = store.ai_step(game["revision"], store._session_id)

@@ -193,7 +193,8 @@ def legal_actions(game):
 def _token_text(tokens, *, gold_name="黄金"):
     return "、".join(
         f"{gold_name if color == 'gold' else COLOR_NAMES[color]} x{tokens[color]}"
-        for color in TOKEN_COLORS if tokens.get(color)
+        for color in TOKEN_COLORS
+        if tokens.get(color)
     )
 
 
@@ -303,9 +304,7 @@ def _finish_turn(game, record_log=True):
         game["winners"] = [i for i, rank in enumerate(ranking) if rank == max(ranking)]
         game["phase"] = "finished"
         if record_log:
-            _log(
-                game, "对局结束：" + "、".join(game["players"][i]["name"] for i in game["winners"]) + "获胜", player_id=None
-            )
+            _log(game, "对局结束：" + "、".join(game["players"][i]["name"] for i in game["winners"]) + "获胜", player_id=None)
     else:
         game["current_player"] = 1 - game["current_player"]
         game["turn"] += 1

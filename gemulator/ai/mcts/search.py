@@ -362,5 +362,10 @@ class MCTSSearch:
             "elapsed_ms": round((perf_counter() - start) * 1000),
         }
         return SearchResult(
-            Decision(plan, describe(plan, first.board) if details else "", stats), policy, q, full, first.encoded, first.actions
+            Decision(plan, describe(plan, first.board) if details else "", stats),
+            policy,
+            q,
+            full,
+            first.encoded,
+            first.actions,
         )

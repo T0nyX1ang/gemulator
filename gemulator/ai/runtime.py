@@ -308,7 +308,9 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
             (index,) = action_indices(board, (decision.action,), slots)
         item = ratings[index]
         move = item["action"]
-        result["recommendation"] = dict(_entry(move, item, checkmate_depths.get(index)), explanation=explain_action(move, board))
+        result["recommendation"] = dict(
+            _entry(move, item, checkmate_depths.get(index)), explanation=explain_action(move, board)
+        )
     else:
         result["status"] = "limited"
     stats["value"] = result["recommendation"]["score"] if result["recommendation"] else None
