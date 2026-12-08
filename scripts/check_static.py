@@ -71,6 +71,7 @@ def check(page, address):
     page.wait_for_function("!aiInFlight && state.history_length === 2")
     stats = page.evaluate("state.last_ai[1].stats")
     assert (stats["method"], stats["backend"], stats["simulations"]) == ("mcts", "browser", 400)
+    assert stats["nodes"] == 400
 
     page.locator("#replay-button").click()
     page.locator("#replay-ai-level").select_option("standard")

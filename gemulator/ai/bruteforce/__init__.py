@@ -96,6 +96,11 @@ class _SecondSeatReplies:
 
 
 def winning_moves(view, *, check_cancelled=None):
+    """Return the legal move indices that guarantee an immediate win."""
+    return _winning_moves(view, check_cancelled=check_cancelled)[0]
+
+
+def _winning_moves(view, *, check_cancelled=None):
     """Map legal move indices to plans that guarantee the acting seat wins.
 
     Uses the same order as legal_moves. A first-seat plan must end the round
@@ -104,21 +109,22 @@ def winning_moves(view, *, check_cancelled=None):
     """
     actor = view["current_player"]
     if view["viewer"] != actor or view["phase"] == "finished":
-        return {}
+        return {}, 0
     player, opponent = view["players"][actor], view["players"][1 - actor]
     goal = 0 if view["final_round"] else TARGET_SCORE
     minimum = max(goal, opponent["score"])
     noble_ceiling = NOBLE_POINTS if view["nobles"] else 0
     if player["score"] + _MAX_CARD_POINTS + noble_ceiling < minimum:
-        return {}
+        return {}, 0
     if any(cid is None for _, cid in reservations(player)):
-        return {}
+        return {}, 0
 
     game, unseen = _position(view)
     quiet_score = player["score"] + NOBLE_POINTS * bool(eligible_nobles(game))
     replies = None
     wins = {}
     deferred = {}
+    nodes = 0
     for index, move in enumerate(legal_moves(game)):
         cid = move.get("card_id")
         ceiling = player["score"] + CARDS[cid]["points"] + noble_ceiling if move["action"] == "buy" else quiet_score
@@ -127,6 +133,7 @@ def winning_moves(view, *, check_cancelled=None):
         if check_cancelled is not None:
             check_cancelled()
         after = advance(game, move)
+        nodes += 1
         if after["phase"] == "return_tokens":
             deferred[index] = move
         elif actor == 1:
@@ -141,6 +148,7 @@ def winning_moves(view, *, check_cancelled=None):
         from gemulator.ai.bruteforce.solver import move_key, solve_mate
 
         result = solve_mate(view, max_depth=1, classify=True, check_cancelled=check_cancelled)
+        nodes += result["nodes"]
         proven = {move_key(item["action"]) for item in result["proven_actions"]}
         wins.update((index, move) for index, move in deferred.items() if move_key(move) in proven)
-    return wins
+    return wins, nodes

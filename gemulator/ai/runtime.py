@@ -74,6 +74,7 @@ def choose_action_steps(view, level="strong", *, model=None, cancelled=None, job
         return Decision(plan, explain_action(plan, view, forced_win=True, mate_depth=win_depth), stats)
     tree = _search(load_model() if model is None else model, level)
     decision = tree.search(view, cancelled=cancelled, greedy=True, root_choices=tuple(wins) if wins else None).decision
+    decision.stats["nodes"] = decision.stats["simulations"] + attack.get("nodes", 0)
     if wins:
         root_actions = tree.roots[0][1].actions
         win_ids = {root_actions[i]: plan for i, plan in wins.items()}
@@ -280,6 +281,7 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
     tree = _search(load_model() if model is None else model, level)
     decision = tree.search(belief, cancelled=cancelled, greedy=True).decision
     stats = result["stats"] = decision.stats
+    stats["nodes"] = stats["simulations"] + attack.get("nodes", 0)
     root = tree.roots[0][1]
     board = root.board
     ratings = _ratings(tree, known, cancelled)

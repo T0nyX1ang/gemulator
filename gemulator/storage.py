@@ -205,6 +205,14 @@ class GameStore:
         stats = actual["decision"] or deepcopy(self._ai_decisions.get(end))
         if stats is None or stats.get("evaluation_source") == "turn_plan":
             return None
+        if actual["decision"] is not None:
+            for index in range(first + 1, end + 1):
+                followup = self._ai_decisions.get(index, {})
+                for key in ("nodes", "simulations", "elapsed_ms"):
+                    value = followup.get(key)
+                    if type(value) is int:
+                        prior = stats.get(key)
+                        stats[key] = (prior if type(prior) is int else 0) + value
         level = stats.pop("level")
         stats.update(method=stats.get("method", "mcts"), value=stats.pop("score"))
         explanation = explain_action(

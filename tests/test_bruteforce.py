@@ -553,9 +553,9 @@ class AttackOnlyTests(unittest.TestCase):
 
         def decide(view, level, **kwargs):
             if view["phase"] == "action":
-                return Decision({"action": "reserve", "level": 1, "player_id": 0}, "盲预留", {})
+                return Decision({"action": "reserve", "level": 1, "player_id": 0}, "盲预留", {"nodes": 400, "simulations": 400})
             self.assertEqual(view["players"][0]["reserved"][-1]["id"], card)
-            return Decision({"action": "return_tokens", "tokens": {"blue": 1}, "player_id": 0}, "归还", {})
+            return Decision({"action": "return_tokens", "tokens": {"blue": 1}, "player_id": 0}, "归还", {"nodes": 12, "simulations": 0})
 
         with patch("gemulator.storage.choose_action", side_effect=decide) as choose:
             result = store.ai_step(game["revision"], store._session_id)
@@ -566,6 +566,7 @@ class AttackOnlyTests(unittest.TestCase):
         self.assertEqual(entry["action"]["return_tokens"], {"blue": 1})
         self.assertEqual(entry["message"], "从 1 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1")
         self.assertEqual(result["last_ai"][0]["explanation"], entry["message"])
+        self.assertEqual(result["last_ai"][0]["stats"]["nodes"], 412)
         self.assertEqual(store.replay(1)["state"]["current_player"], 1)
 
 
@@ -579,6 +580,8 @@ class WinningMoveTests(unittest.TestCase):
         replay = analyze_position(view, "standard", model=_TakeFirstModel())
         self.assertEqual(decision.stats["method"], "bruteforce")
         self.assertEqual(decision.stats["simulations"], 0)
+        self.assertEqual(decision.stats["nodes"], analyze_tactics(view, "standard")[1]["nodes"])
+        self.assertGreater(decision.stats["nodes"], 0)
         self.assertEqual(decision.action["card_id"], "c23")
         self.assertEqual(advance(game, decision.action)["winners"], [1])
         self.assertEqual(replay["recommendation"]["action"], decision.action)
@@ -661,6 +664,8 @@ class WinningMoveTests(unittest.TestCase):
             actual = {"step": 1, "through_step": 1, "action": decision.action, "followups": [], "complete": True}
             with patch("gemulator.ai.bruteforce.solver._root_answers", wraps=_root_answers) as searches:
                 replay = analyze_position(view, "standard", model=model, actual_operation=actual)
+        self.assertEqual(decision.stats["nodes"], 3 + analyze_tactics(view, "standard")[1]["nodes"])
+        self.assertEqual(replay["stats"]["nodes"], 3 + replay["mate"]["attack"]["nodes"])
         self.assertEqual([call.args[2] for call in searches.call_args_list], [1])
         scored = [item for item in replay["actions"] if item.get("forced_win")]
         self.assertCountEqual([item["action"]["card_id"] for item in scored], ["c23", "c07"])

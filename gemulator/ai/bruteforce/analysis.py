@@ -1,6 +1,6 @@
 """Tactical analysis used by both live play and replay."""
 
-from gemulator.ai.bruteforce import _position, winning_moves
+from gemulator.ai.bruteforce import _position, _winning_moves
 from gemulator.ai.bruteforce.solver import MATE, SKIPPED, mate_steps, move_key, run_search, search_jobs
 from gemulator.rules import describe, legal_moves
 
@@ -9,7 +9,7 @@ LIMITS = {"standard": (3, 10), "strong": (3, 10), "extreme": (3, 10)}
 _ENDGAME_SCORE = 7
 
 
-def _immediate(seat, move, view):
+def _immediate(seat, move, view, nodes):
     line = [{"action": move, "explanation": describe(move, view)}]
     return {
         "status": MATE,
@@ -18,7 +18,7 @@ def _immediate(seat, move, view):
         "max_depth": 1,
         "checked_depth": 0,
         "complete": True,
-        "nodes": 0,
+        "nodes": nodes,
         "elapsed_ms": 0,
         "jobs": 1,
         "line": line,
@@ -50,11 +50,12 @@ def _probe(view, limits, check_cancelled, jobs, min_depth, preferred_action):
 def tactics_steps(view, level, *, check_cancelled=None, jobs=1, include_openings=False, preferred_action=None):
     """Find proven openings for the acting seat from its own view."""
     actor = view["current_player"]
-    wins = {} if include_openings else winning_moves(view, check_cancelled=check_cancelled)
+    wins, nodes = ({}, 0) if include_openings else _winning_moves(view, check_cancelled=check_cancelled)
     if wins:
-        attack = _immediate(actor, wins[min(wins)], view)
+        attack = _immediate(actor, wins[min(wins)], view, nodes)
     else:
         attack = yield from _probe(view, LIMITS[level], check_cancelled, jobs, 1 if include_openings else 2, preferred_action)
+        attack["nodes"] = attack.get("nodes", 0) + nodes
     if include_openings:
         if attack.get("proven_actions"):
             attack["proven_actions"] = [
