@@ -8,7 +8,7 @@ from multiprocessing.shared_memory import SharedMemory
 from threading import Lock
 from time import perf_counter
 
-from gemulator.ai.bruteforce.solver import NO_MATE, _Search, evaluate_batch, root_batches
+from gemulator.ai.checkmate.solver import NO_CHECKMATE, _Search, evaluate_batch, root_batches
 
 _POOLS = {}
 _LOCK = Lock()
@@ -19,7 +19,7 @@ def default_jobs(requested=0):
     maximum = max(1, (os.cpu_count() or 1) * 3 // 4)
     if os.name == "nt":
         maximum = min(maximum, 61)  # ProcessPoolExecutor's Windows handle limit.
-    configured = os.environ.get("GEMULATOR_MATE_JOBS", "")
+    configured = os.environ.get("GEMULATOR_CHECKMATE_JOBS", "")
     if not requested and configured.isdecimal():
         requested = int(configured)
     return min(maximum, requested or maximum)
@@ -67,7 +67,7 @@ def _batch(attacker, depth, plans, flag_name, decisive, group_slots):
             except _Cancelled:
                 continue
             results[index] = (verdict, line)
-            if verdict == NO_MATE and group is not None:
+            if verdict == NO_CHECKMATE and group is not None:
                 # Refuting any draw settles this move. Other moves still run.
                 flag.buf[group] = 1
             if verdict == decisive:

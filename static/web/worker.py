@@ -6,14 +6,14 @@ import json
 from pyscript import sync
 
 from gemulator.ai import Decision
-from gemulator.ai.bruteforce.solver import _Position, batch_steps, root_batches
+from gemulator.ai.checkmate.solver import _Position, batch_steps, root_batches
 from gemulator.ai.runtime import analyze_position_steps, choose_action_steps
 from gemulator.api import API_ERRORS, Application, RequestError, error_response
 from gemulator.compat import asdict, perf_counter
 
 application = None
 computation = None
-mate_computation = None
+checkmate_computation = None
 
 
 def continue_computation(result=None):
@@ -40,7 +40,7 @@ def continue_computation(result=None):
     batches = list(root_batches(packed, jobs))
     remaining_ms = None if deadline is None else max(0, (deadline - perf_counter()) * 1000)
     return {
-        "mate": {
+        "checkmate": {
             "attacker": attacker,
             "depth": depth,
             "jobs": jobs,
@@ -53,21 +53,21 @@ def continue_computation(result=None):
     }
 
 
-def mate_batch(message):
-    global mate_computation
+def checkmate_batch(message):
+    global checkmate_computation
     pools = {tier: tuple(cards) for tier, cards in message["pools"].items()}
     positions = {int(index): _Position(board, pools, tuple(hidden)) for index, (board, hidden) in message["positions"].items()}
     plans = [(index, positions[position], move, refills) for index, position, move, refills in message["plans"]]
-    mate_computation = batch_steps(message["attacker"], message["depth"], plans, message["decisive"])
-    return resume_mate()
+    checkmate_computation = batch_steps(message["attacker"], message["depth"], plans, message["decisive"])
+    return resume_checkmate()
 
 
-def resume_mate():
-    global mate_computation
+def resume_checkmate():
+    global checkmate_computation
     try:
-        next(mate_computation)
+        next(checkmate_computation)
     except StopIteration as done:
-        mate_computation = None
+        checkmate_computation = None
         nodes, results = done.args[0]
         return {"nodes": nodes, "results": [(index, verdict, line) for index, (verdict, line) in results.items()]}
     # The WASM port collects only once control returns to JavaScript. Keep
@@ -95,10 +95,10 @@ def execute(message):
             return continue_computation()
         results = {index: (verdict, line) for index, verdict, line in reply["results"]}
         return continue_computation((reply["nodes"], results, reply["jobs"], reply["timed_out"]))
-    if operation == "mate-batch":
-        return mate_batch(message)
-    if operation == "resume-mate":
-        return resume_mate()
+    if operation == "checkmate-batch":
+        return checkmate_batch(message)
+    if operation == "resume-checkmate":
+        return resume_checkmate()
     if operation == "initialize":
         application = Application()
         if message.get("session") is not None:

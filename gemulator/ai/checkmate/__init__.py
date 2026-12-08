@@ -145,9 +145,9 @@ def _winning_moves(view, *, check_cancelled=None):
             if not replies.can_prevent_win(after, cid):
                 wins[index] = move
     if deferred:
-        from gemulator.ai.bruteforce.solver import move_key, solve_mate
+        from gemulator.ai.checkmate.solver import move_key, solve_checkmate
 
-        result = solve_mate(view, max_depth=1, classify=True, check_cancelled=check_cancelled)
+        result = solve_checkmate(view, max_depth=1, classify=True, check_cancelled=check_cancelled)
         nodes += result["nodes"]
         proven = {move_key(item["action"]) for item in result["proven_actions"]}
         wins.update((index, move) for index, move in deferred.items() if move_key(move) in proven)
