@@ -197,7 +197,7 @@ function formatAIScore(value) {
   return `${value > 0 ? "+" : ""}${value.toFixed(1)}`;
 }
 
-function mateDepthLabel(depth = 1) {
+function checkmateDepthLabel(depth = 1) {
   return ["", "一步", "两手", "三手", "四手"][depth] || `${depth} 手`;
 }
 
@@ -854,9 +854,9 @@ function renderActualOperation() {
   label.textContent = actual.expected ? "复盘重算期望评分" : "复盘重算评分";
   setReplayActualEvaluation(actual);
   const notes = [];
-  if (actual.mate?.status === "no_mate") {
-    notes.push(`已优先验证实战操作：${actual.mate.depth} 手内无必胜策略`);
-  } else if (actual.mate?.status === "unknown" && !actual.forced_win) {
+  if (actual.checkmate?.status === "no_checkmate") {
+    notes.push(`已优先验证实战操作：${actual.checkmate.depth} 手内无必胜策略`);
+  } else if (actual.checkmate?.status === "unknown" && !actual.forced_win) {
     notes.push("实战操作的必胜检查未完成，评分为 MCTS 估值");
   }
   if (actual.expected)
@@ -873,30 +873,30 @@ function renderActualOperation() {
   $("#replay-actual-note").textContent = notes.join("；");
 }
 
-function mateStepText({ action, explanation, reveal }) {
+function checkmateStepText({ action, explanation, reveal }) {
   const draw = action.level ? "示例盲抽" : "示例补牌";
   const noble = action.followups?.find((choice) => choice.action === "choose_noble")?.noble_id;
   return [explanation,
     noble ? `贵族 ${noble}` : "", reveal ? `${draw} ${reveal}` : ""].filter(Boolean).join(" · ");
 }
 
-function renderMateAnalysis(mate) {
-  const summary = $("#replay-mate-summary");
-  const evidence = $("#replay-mate-evidence");
-  const line = $("#replay-mate-line");
-  const attack = mate?.attack;
+function renderCheckmateAnalysis(checkmate) {
+  const summary = $("#replay-checkmate-summary");
+  const evidence = $("#replay-checkmate-evidence");
+  const line = $("#replay-checkmate-line");
+  const attack = checkmate?.attack;
   const openings = attack?.proven_actions ?? [];
-  const proved = attack?.status === "mate" || openings.length > 0;
+  const proved = attack?.status === "checkmate" || openings.length > 0;
   const steps = proved ? attack.line ?? [] : [];
   let status = "";
-  if (attack && attack.status !== "skipped" && (attack.status !== "mate" || !steps.length)) {
+  if (attack && attack.status !== "skipped" && (attack.status !== "checkmate" || !steps.length)) {
     const name = state.players[attack.attacker].name;
     if (proved && attack.reason === "time") {
       status = "存在必胜路线（因达到限时而未搜索完全）";
-    } else if (attack.status === "no_mate") {
+    } else if (attack.status === "no_checkmate") {
       status = `${name}在 ${attack.checked_depth} 手内无必胜策略`;
-    } else if (attack.status === "mate") {
-      status = `${name}${mateDepthLabel(attack.depth)}必胜`;
+    } else if (attack.status === "checkmate") {
+      status = `${name}${checkmateDepthLabel(attack.depth)}必胜`;
     } else {
       const reason = attack.reason === "time" ? "（达到限时）" : "";
       status = `${name}的必胜检查未判定${reason}`;
@@ -905,20 +905,20 @@ function renderMateAnalysis(mate) {
   summary.hidden = !status;
   summary.textContent = status;
   evidence.hidden = !steps.length && !openings.length;
-  $("#replay-mate-evidence-title").textContent = !evidence.hidden
-    ? `${state.players[attack.attacker].name} · ${steps.length ? `${mateDepthLabel(attack.depth)}必胜实例路线` : "已证实的必胜首着"}`
+  $("#replay-checkmate-evidence-title").textContent = !evidence.hidden
+    ? `${state.players[attack.attacker].name} · ${steps.length ? `${checkmateDepthLabel(attack.depth)}必胜实例路线` : "已证实的必胜首着"}`
     : "";
   const showOpenings = openings.length > 1 || (!steps.length && openings.length > 0);
-  $("#replay-mate-openings").hidden = !showOpenings;
-  $("#replay-mate-first-actions").replaceChildren(...(showOpenings ? openings : []).map((opening) => {
+  $("#replay-checkmate-openings").hidden = !showOpenings;
+  $("#replay-checkmate-first-actions").replaceChildren(...(showOpenings ? openings : []).map((opening) => {
     const element = document.createElement("li");
-    element.textContent = mateStepText(opening);
+    element.textContent = checkmateStepText(opening);
     return element;
   }));
   line.replaceChildren(...steps.map((step) => {
     const element = document.createElement("li");
     const player = state.players[step.action.player_id].name;
-    element.textContent = `${player} ${mateStepText(step)}`;
+    element.textContent = `${player} ${checkmateStepText(step)}`;
     return element;
   }));
 }
@@ -963,7 +963,7 @@ function renderReplayAnalysis() {
   $("#replay-score-best").textContent = analysis.recommendation
     ? `AI 建议：${analysis.recommendation.explanation} · 评分 ${formatActionScore(analysis.recommendation)}`
     : "当前没有可按公开信息比较的具体行动。";
-  renderMateAnalysis(analysis.mate);
+  renderCheckmateAnalysis(analysis.checkmate);
 }
 
 function invalidateReplayAnalysis() {
@@ -979,7 +979,7 @@ function invalidateReplayAnalysis() {
     }).catch(() => {});
   }
   if (replay) {
-    $("#replay-mate-evidence").open = false;
+    $("#replay-checkmate-evidence").open = false;
     replay.analysis = null;
     replay.analysisStatus = "idle";
     replay.analysisError = "";

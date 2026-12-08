@@ -1,5 +1,5 @@
 import { MPWorker } from "./vendor/pyscript/core.js";
-import { createMatePool, mateWorkerLimit } from "./mate-workers.mjs";
+import { createCheckmatePool, checkmateWorkerLimit } from "./checkmate-workers.mjs";
 
 await customElements.whenDefined("mpy-script");
 const runtimeURL = new URL("./micropython-loader.mjs", import.meta.url).href;
@@ -33,7 +33,7 @@ async function rpc(worker, message) {
   return response.body;
 }
 
-const evaluateMate = createMatePool(spawn, rpc);
+const evaluateCheckmate = createCheckmatePool(spawn, rpc);
 
 function cancel(kind, job = active[kind]) {
   if (!job || active[kind] !== job) return;
@@ -65,9 +65,9 @@ async function compute(kind, message, signal) {
     }
     job.worker = worker;
     const { signal } = job.controller;
-    let answer = await rpc(worker, { ...message, jobs: mateWorkerLimit });
-    while (answer.mate || answer.paused) {
-      const result = answer.mate ? await evaluateMate(answer.mate, signal) : null;
+    let answer = await rpc(worker, { ...message, jobs: checkmateWorkerLimit });
+    while (answer.checkmate || answer.paused) {
+      const result = answer.checkmate ? await evaluateCheckmate(answer.checkmate, signal) : null;
       signal.throwIfAborted();
       answer = await rpc(worker, { op: "resume-compute", result });
     }

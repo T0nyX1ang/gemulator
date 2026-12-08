@@ -1,6 +1,6 @@
 """Full-width AND/OR proofs using only the proving player's information."""
 
-from gemulator.ai.bruteforce import _SecondSeatReplies
+from gemulator.ai.checkmate import _SecondSeatReplies
 from gemulator.catalog import CARDS, COLORS, NOBLES, TOKEN_COLORS
 from gemulator.compat import IS_MICROPYTHON, lru_cache, perf_counter
 from gemulator.engine import (
@@ -25,7 +25,7 @@ from gemulator.rules import (
     unseen_cards_by_level,
 )
 
-MATE, NO_MATE, UNKNOWN, SKIPPED = "mate", "no_mate", "unknown", "skipped"
+CHECKMATE, NO_CHECKMATE, UNKNOWN, SKIPPED = "checkmate", "no_checkmate", "unknown", "skipped"
 TIERS = ("1", "2", "3")
 _PHASES = ("action", "return_tokens", "choose_noble")
 _ORDER = ("buy", "reserve", "take", "reserve_deck", "pass")
@@ -475,12 +475,12 @@ def _back_seat_purchase_reply(position, move, refills):
         draws = position.pools[tier] if refills is None else refills
     if known is None:
         if not draws:
-            return NO_MATE, (_step(board, move),)
+            return NO_CHECKMATE, (_step(board, move),)
         counterexample = next((card for card in draws if not wins & _CARD_BIT[card]), None)
         if counterexample is not None:
-            return NO_MATE, (_step(board, move, counterexample),)
+            return NO_CHECKMATE, (_step(board, move, counterexample),)
         known = draws[0]
-    return MATE, (_step(board, move, draws[0] if draws else None), _purchase_step(board, known, nobles))
+    return CHECKMATE, (_step(board, move, draws[0] if draws else None), _purchase_step(board, known, nobles))
 
 
 @lru_cache(maxsize=4096)
@@ -832,12 +832,12 @@ class _Search:
                 won = not position.final_replies.can_prevent_win(after, move.get("card_id"))
             else:
                 won = False
-            return (MATE if won else NO_MATE), (_step(board, move),)
+            return (CHECKMATE if won else NO_CHECKMATE), (_step(board, move),)
 
         # The last defender reply cannot change the winner by drawing a card.
         if board["final_round"] and board["current_player"] == 1 and not deferred:
             won = advance(board, move)["winners"] == [self.attacker]
-            return (MATE if won else NO_MATE), (_step(board, move),)
+            return (CHECKMATE if won else NO_CHECKMATE), (_step(board, move),)
 
         if (
             not attacking
@@ -864,9 +864,9 @@ class _Search:
                     if card is None:
                         refutes = next((cid for cid in position.pools[tier] if not buys & _CARD_BIT[cid]), None)
                         if refutes is not None:
-                            return NO_MATE, (_step(board, move, refutes),)
+                            return NO_CHECKMATE, (_step(board, move, refutes),)
                         card = reveal
-                    return MATE, (_step(board, move, reveal), _purchase_step(child.board, card))
+                    return CHECKMATE, (_step(board, move, reveal), _purchase_step(child.board, card))
 
         cid = move.get("card_id")
         tier = _CARD_TIER.get(cid)
@@ -882,15 +882,15 @@ class _Search:
             hint_key = (board["current_player"], tier, remaining)
             cards = position.pools[tier] if refills is None else refills
             refills = self._order_refills(board, cards, attacking, self.refill_hints.get(hint_key))
-        result, line = MATE, ()
+        result, line = CHECKMATE, ()
         for index, (child, reveal) in enumerate(self.outcomes(position, move, refills)):
             completed = child.board["phase"] == "finished" or child.board["current_player"] != board["current_player"]
             depth = remaining - (attacking and completed)
             verdict, continuation = yield from self.node_steps(child, depth)
-            if verdict == NO_MATE:
+            if verdict == NO_CHECKMATE:
                 if hint_key is not None:
                     self.refill_hints[hint_key] = reveal
-                return NO_MATE, (_step(board, move, reveal),) + continuation
+                return NO_CHECKMATE, (_step(board, move, reveal),) + continuation
             if verdict == UNKNOWN:
                 result = UNKNOWN
             elif len(continuation) + 1 > len(line):
@@ -901,7 +901,7 @@ class _Search:
                 # cover the remaining draws.
                 blank = self._blank_refill(position, move, tier, child)
                 covered, _ = yield from self.node_steps(blank, depth)
-                if covered == MATE:
+                if covered == CHECKMATE:
                     break
         return result, line
 
@@ -981,31 +981,31 @@ class _Search:
             yield None
         board = position.board
         if board["phase"] == "finished":
-            return (MATE if board["winners"] == [self.attacker] else NO_MATE), ()
+            return (CHECKMATE if board["winners"] == [self.attacker] else NO_CHECKMATE), ()
         attacking = board["current_player"] == self.attacker
         if attacking and self.attacker == 1 and remaining == 1 and board["phase"] == "action":
             buys = _second_seat_finish_mask(board)
             if buys is not None:
                 card = _finishing_buy(board, buys)
-                return (MATE, (_purchase_step(board, card),)) if card is not None else (NO_MATE, ())
+                return (CHECKMATE, (_purchase_step(board, card),)) if card is not None else (NO_CHECKMATE, ())
         if not remaining or not _could_reach(position, self.attacker, remaining):
-            return NO_MATE, ()
+            return NO_CHECKMATE, ()
         key = position.key(remaining)
         cached = self.memo.get(key)
         if cached is not None:
             return cached
         if not attacking and remaining == 1 and self._last_reply_cut(position):
-            verdict, line = MATE, ()
+            verdict, line = CHECKMATE, ()
             # Choose a sample continuation; the bound above covers every reply.
             sample = next(self.plans(position, remaining), None) if position.blanks is None else None
             if sample is not None and sample[1] is not None:
                 assigned, move = sample
                 child, reveal = next(self.outcomes(assigned, move))
                 result, continuation = yield from self.node_steps(child, remaining)
-                if result == MATE:
+                if result == CHECKMATE:
                     line = (_step(board, move, reveal),) + continuation
         else:
-            verdict, line, examined = (NO_MATE if attacking else MATE), (), False
+            verdict, line, examined = (NO_CHECKMATE if attacking else CHECKMATE), (), False
             # A useful move often survives an unrelated refill. Use it only
             # for ordering, then prove it again in the current exact position.
             hint_key = None
@@ -1026,7 +1026,7 @@ class _Search:
             for assigned, move in self._ordered_plans(position, remaining, self.hints.get(hint_key), resource_variants):
                 examined = True
                 result, continuation = yield from self.after_steps(assigned, move, remaining)
-                if (attacking and result == MATE) or (not attacking and result == NO_MATE):
+                if (attacking and result == CHECKMATE) or (not attacking and result == NO_CHECKMATE):
                     verdict, line = result, continuation
                     if hint_key is not None:
                         if len(self.hints) >= _MAX_MOVE_HINTS:
@@ -1106,10 +1106,10 @@ def _root_tasks(pending, jobs, split_refills):
 
 
 def _refill_answer(results, parts):
-    status, longest = MATE, ()
+    status, longest = CHECKMATE, ()
     for part in parts:
         verdict, line = results.get(part, (UNKNOWN, ()))
-        if verdict == NO_MATE:
+        if verdict == NO_CHECKMATE:
             return verdict, line
         if verdict == UNKNOWN:
             status = UNKNOWN
@@ -1120,13 +1120,13 @@ def _refill_answer(results, parts):
 
 def _root_answers(search, position, depth, proofs, classify, jobs, preferred_answer=None):
     """Evaluate independent root actions, reusing already verified answers."""
-    known = {key: (MATE, proof["line"]) for key, proof in proofs.items() if proof["depth"] <= depth}
+    known = {key: (CHECKMATE, proof["line"]) for key, proof in proofs.items() if proof["depth"] <= depth}
     if preferred_answer is not None:
         key, verdict, line = preferred_answer
         known[key] = (verdict, line)
     plans = search.plans(position, depth)
     attacking = position.board["current_player"] == search.attacker
-    decisive = None if classify else (MATE if attacking else NO_MATE)
+    decisive = None if classify else (CHECKMATE if attacking else NO_CHECKMATE)
     if jobs > 1 and depth >= 2:
         planned = [(move_key(move) if move is not None else None, assigned, move) for assigned, move in plans]
         pending = [(index, assigned, move) for index, (key, assigned, move) in enumerate(planned) if key not in known]
@@ -1179,25 +1179,25 @@ def _check_preferred(search, position, recorded, depths, result, proofs, answers
         if search.tick():
             yield None
         reachable = reach_by_depth[depth] = _could_reach(position, search.attacker, depth)
-        verdict, line = NO_MATE, ()
+        verdict, line = NO_CHECKMATE, ()
         if reachable and any(plan is not None and move_key(plan) == key for _, plan in search.plans(position, depth)):
             verdict, line = yield from search.after_steps(position, move, depth, order_refills=True)
-            if verdict == NO_MATE:
+            if verdict == NO_CHECKMATE:
                 answers[depth] = (key, verdict, line)
         result["preferred_opening"]["status"] = verdict
-        if verdict == MATE:
+        if verdict == CHECKMATE:
             proofs[key] = {"action": move, "depth": depth, "line": line}
-            result.update(status=MATE, depth=depth, line=_annotated(line))
+            result.update(status=CHECKMATE, depth=depth, line=_annotated(line))
             break
 
 
-def mate_steps(
+def checkmate_steps(
     view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=True, check_cancelled=None, jobs=1,
     preferred_action=None,
 ):
     """Yield independent root branches and stop at the first proven depth."""
     if not 1 <= min_depth <= max_depth <= 64 or time_limit < 0:
-        raise ValueError("Invalid mate search limits")
+        raise ValueError("Invalid checkmate search limits")
     actor = view["current_player"]
     attacker = actor if attacker is None else attacker
     if attacker not in (0, 1):
@@ -1216,7 +1216,7 @@ def mate_steps(
     }
     if view["phase"] == "finished":
         won = view["winners"] == [attacker]
-        return dict(result, status=MATE if won else NO_MATE, depth=0 if won else None, complete=True, nodes=0, elapsed_ms=0)
+        return dict(result, status=CHECKMATE if won else NO_CHECKMATE, depth=0 if won else None, complete=True, nodes=0, elapsed_ms=0)
     position, reason = _position(view, attacker)
     if position is None:
         return dict(result, reason=reason, complete=False, nodes=0, elapsed_ms=0)
@@ -1237,7 +1237,7 @@ def mate_steps(
             reachable = reach_by_depth[depth] if depth in reach_by_depth else _could_reach(position, attacker, depth)
             search.check_time()
             if not reachable:
-                result.update(status=NO_MATE, checked_depth=depth, complete=True)
+                result.update(status=NO_CHECKMATE, checked_depth=depth, complete=True)
                 continue
             result.update(status=UNKNOWN, complete=False, refutation=None)
             proved, refuted, unresolved = False, False, False
@@ -1252,20 +1252,20 @@ def mate_steps(
                     continue
                 key, move, verdict, line = answer
                 earlier = proofs.get(key)
-                if verdict == MATE:
+                if verdict == CHECKMATE:
                     proved = True
                     if earlier is None or depth < earlier["depth"]:
                         proofs[key] = {"action": move, "depth": depth, "line": line}
                     if attacking and (result["depth"] is None or depth < result["depth"]):
-                        result.update(status=MATE, depth=depth, line=_annotated(line))
+                        result.update(status=CHECKMATE, depth=depth, line=_annotated(line))
                     if len(line) > len(longest):
                         longest = line
                     if attacking and not classify:
                         break
-                elif verdict == NO_MATE:
+                elif verdict == NO_CHECKMATE:
                     refuted = True
                     if not attacking and result["refutation"] is None:
-                        result.update(status=NO_MATE, checked_depth=depth, refutation=_annotated(line)[0])
+                        result.update(status=NO_CHECKMATE, checked_depth=depth, refutation=_annotated(line)[0])
                     if not attacking and not classify:
                         break
                 else:
@@ -1274,13 +1274,13 @@ def mate_steps(
                 raise _Limit("time")
             search.check_time()
             if (attacking and proved) or (not attacking and not refuted and not unresolved and proved):
-                result.update(status=MATE, complete=not classify or not unresolved)
+                result.update(status=CHECKMATE, complete=not classify or not unresolved)
                 if not attacking:
                     result["depth"] = depth
                     result["line"] = _annotated(longest)
                 break
             if not unresolved or (not attacking and refuted):
-                result.update(status=NO_MATE, checked_depth=depth, complete=not unresolved)
+                result.update(status=NO_CHECKMATE, checked_depth=depth, complete=not unresolved)
     except _Limit:
         result.update(status=UNKNOWN, reason="time", complete=False, checked_depth=previous_depth)
     if result["status"] == UNKNOWN and "reason" not in result:
@@ -1292,10 +1292,10 @@ def mate_steps(
 
 def search_jobs(requested=0):
     if type(requested) is not int or requested < 0:
-        raise ValueError("Invalid mate search job count")
+        raise ValueError("Invalid checkmate search job count")
     if IS_MICROPYTHON or requested == 1:
         return 1
-    from gemulator.ai.bruteforce.parallel import default_jobs
+    from gemulator.ai.checkmate.parallel import default_jobs
 
     return default_jobs(requested)
 
@@ -1311,17 +1311,17 @@ def run_search(steps, check_cancelled=None):
         if work is None:
             result = None
             continue
-        from gemulator.ai.bruteforce.parallel import evaluate_roots
+        from gemulator.ai.checkmate.parallel import evaluate_roots
 
         result = evaluate_roots(*work, check_cancelled=check_cancelled)
 
 
-def solve_mate(
+def solve_checkmate(
     view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=True, check_cancelled=None, jobs=0,
     preferred_action=None,
 ):
     """Prove a sole win within a number of the attacker's complete turns."""
-    steps = mate_steps(
+    steps = checkmate_steps(
         view,
         attacker,
         max_depth=max_depth,

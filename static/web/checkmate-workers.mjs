@@ -1,6 +1,6 @@
-export const mateWorkerLimit = Math.max(1, Math.floor((navigator.hardwareConcurrency || 1) * 0.75));
+export const checkmateWorkerLimit = Math.max(1, Math.floor((navigator.hardwareConcurrency || 1) * 0.75));
 
-export function createMatePool(spawn, rpc) {
+export function createCheckmatePool(spawn, rpc) {
   const workers = [];
   let queue = Promise.resolve();
 
@@ -8,7 +8,7 @@ export function createMatePool(spawn, rpc) {
     signal.throwIfAborted();
     if (report.timed_out) return report;
     const { attacker, depth, decisive, pools, positions, batches } = work;
-    const jobs = Math.min(work.jobs, mateWorkerLimit);
+    const jobs = Math.min(work.jobs, checkmateWorkerLimit);
     report.jobs = jobs;
     const running = new Map();
     let nextBatch = 0;
@@ -27,9 +27,9 @@ export function createMatePool(spawn, rpc) {
         running.set(index, slot);
         const worker = await slot;
         if (done || report.timed_out) return;
-        let response = await rpc(worker, { op: "mate-batch", attacker, depth, decisive, pools, positions: used, plans });
+        let response = await rpc(worker, { op: "checkmate-batch", attacker, depth, decisive, pools, positions: used, plans });
         while (response.paused && !done && !report.timed_out) {
-          response = await rpc(worker, { op: "resume-mate" });
+          response = await rpc(worker, { op: "resume-checkmate" });
         }
         if (done || report.timed_out) return;
         running.delete(index);
@@ -49,7 +49,7 @@ export function createMatePool(spawn, rpc) {
       return report;
     } catch (error) {
       signal.throwIfAborted();
-      console.warn("Parallel mate search fell back to serial search", error);
+      console.warn("Parallel checkmate search fell back to serial search", error);
       return null;
     } finally {
       signal.removeEventListener("abort", onAbort);

@@ -217,7 +217,7 @@ class GameStore:
         stats.update(method=stats.get("method", "mcts"), value=stats.pop("score"))
         explanation = explain_action(
             action, self._history[first - 1], stats.get("defense"),
-            forced_win=stats.get("forced_win") is True, mate_depth=stats.get("mate_depth")
+            forced_win=stats.get("forced_win") is True, checkmate_depth=stats.get("checkmate_depth")
         )
         return {
             "action": action,
@@ -404,12 +404,12 @@ class GameStore:
                 "backend",
                 "defense",
                 "forced_win",
-                "mate_depth",
+                "checkmate_depth",
                 "mcts_score",
             )
             metadata = {key: stats[key] for key in keys if key in stats}
-            if stats.get("method") == "bruteforce":
-                metadata["method"] = "bruteforce"
+            if stats.get("method") == "checkmate":
+                metadata["method"] = "checkmate"
             metadata.update(level=level, score=stats.get("value"))
             for step, (before, after, command) in enumerate(transitions):
                 if step:

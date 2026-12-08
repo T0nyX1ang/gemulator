@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from gemulator.catalog import COLORS
 from gemulator.engine import new_game
 from serve_static import StaticServer, StaticHandler
-from tests.test_bruteforce import _two_turn_game
+from tests.test_checkmate import _two_turn_game
 
 
 class Handler(StaticHandler):
@@ -92,8 +92,8 @@ def check(page, address):
     page.reload()
     page.wait_for_function("typeof state !== 'undefined' && state?.history_length === 2")
 
-    mate_board = _two_turn_game()
-    mate_board.pop("log")
+    checkmate_board = _two_turn_game()
+    checkmate_board.pop("log")
     page.evaluate(
         """async (initial) => {
         const s = await Gemulator.getState();
@@ -101,37 +101,37 @@ def check(page, address):
         const prepared = await Gemulator.request('/api/record/import', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
         acceptState(prepared, {handoff:false});
     }""",
-        mate_board,
+        checkmate_board,
     )
     page.locator("#replay-button").click()
     page.wait_for_function("replay?.analysisStatus === 'ready'")
     analysis = page.evaluate("replay.analysis")
-    proof = analysis["mate"]["attack"]
-    assert (proof["status"], proof["depth"], proof["jobs"]) == ("mate", 2, 5), proof
+    proof = analysis["checkmate"]["attack"]
+    assert (proof["status"], proof["depth"], proof["jobs"]) == ("checkmate", 2, 5), proof
     assert analysis["win_rate"] == {"method": "forced", "probabilities": [0, 1, 0]}
     win_rate = page.locator("#win-rate-result").inner_text()
     assert "已证明必胜" in win_rate and "玩家二胜率 100.0%" in win_rate
     scored = [item for item in analysis["actions"] if item.get("forced_win")]
     assert len(scored) == len(proof["proven_actions"])
     assert all(item["score"] == 100 for item in scored)
-    evidence = page.locator("#replay-mate-evidence")
+    evidence = page.locator("#replay-checkmate-evidence")
     assert evidence.is_visible() and evidence.get_attribute("open") is None
-    assert page.locator("#replay-mate-summary").is_hidden()
+    assert page.locator("#replay-checkmate-summary").is_hidden()
     assert evidence.locator("summary").inner_text() == "玩家二 · 两手必胜实例路线"
     assert "+100.0" in page.locator("#replay-score-best").inner_text()
     evidence.locator("summary").click()
     assert evidence.locator("li").first.is_visible()
     if len(scored) > 1:
-        assert evidence.locator("#replay-mate-first-actions li").count() == len(scored)
-    assert page.evaluate("""getComputedStyle(document.querySelector('#replay-mate-line li')).fontSize ===
+        assert evidence.locator("#replay-checkmate-first-actions li").count() == len(scored)
+    assert page.evaluate("""getComputedStyle(document.querySelector('#replay-checkmate-line li')).fontSize ===
                             getComputedStyle(document.querySelector('#replay-score-best')).fontSize""")
     page.evaluate("""() => {
-        const attack = {...replay.analysis.mate.attack, status:'unknown', complete:false, reason:'time', line:[]};
-        renderMateAnalysis({attack});
+        const attack = {...replay.analysis.checkmate.attack, status:'unknown', complete:false, reason:'time', line:[]};
+        renderCheckmateAnalysis({attack});
     }""")
-    assert page.locator("#replay-mate-summary").inner_text() == "存在必胜路线（因达到限时而未搜索完全）"
+    assert page.locator("#replay-checkmate-summary").inner_text() == "存在必胜路线（因达到限时而未搜索完全）"
     assert evidence.is_visible()
-    assert evidence.locator("#replay-mate-first-actions li").count() == len(scored)
+    assert evidence.locator("#replay-checkmate-first-actions li").count() == len(scored)
     page.locator("#replay-ai-level").select_option("strong")
     page.wait_for_function("replay?.analysisStatus === 'ready' && replay.analysis.level === 'strong'")
     assert evidence.get_attribute("open") is None
@@ -140,8 +140,8 @@ def check(page, address):
             session_id: state.session_id, level: 'standard'});
         return Gemulator.request('/api/replay-analysis?' + query);
     }""")
-    assert list(public_report["mate"]) == ["attack"]
-    assert public_report["mate"]["attack"]["reason"] == "actor_view_required"
+    assert list(public_report["checkmate"]) == ["attack"]
+    assert public_report["checkmate"]["attack"]["reason"] == "actor_view_required"
     assert public_report["win_rate"]["method"] == "model"
     assert all(item["action"].get("card_id") != "c23" and not item.get("forced_win") for item in public_report["actions"])
     page.locator("#replay-exit").click()
@@ -210,7 +210,7 @@ def check(page, address):
     )
     assert report["hardest"]["simulations"] == 1600 and report["hardest"]["root_candidates"] == 119
     assert report["phase"] == "finished" and report["winners"], report
-    report["mate_workers"] = proof["jobs"]
+    report["checkmate_workers"] = proof["jobs"]
     return report
 
 

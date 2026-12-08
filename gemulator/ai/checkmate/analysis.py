@@ -1,7 +1,7 @@
 """Tactical analysis used by both live play and replay."""
 
-from gemulator.ai.bruteforce import _position, _winning_moves
-from gemulator.ai.bruteforce.solver import MATE, SKIPPED, mate_steps, move_key, run_search, search_jobs
+from gemulator.ai.checkmate import _position, _winning_moves
+from gemulator.ai.checkmate.solver import CHECKMATE, SKIPPED, checkmate_steps, move_key, run_search, search_jobs
 from gemulator.rules import describe, legal_moves
 
 # Limits are (complete turns of the proving seat, seconds). Zero disables the timer.
@@ -12,7 +12,7 @@ _ENDGAME_SCORE = 7
 def _immediate(seat, move, view, nodes):
     line = [{"action": move, "explanation": describe(move, view)}]
     return {
-        "status": MATE,
+        "status": CHECKMATE,
         "attacker": seat,
         "depth": 1,
         "max_depth": 1,
@@ -34,7 +34,7 @@ def _probe(view, limits, check_cancelled, jobs, min_depth, preferred_action):
     if view["players"][seat]["score"] < _ENDGAME_SCORE and not view["final_round"]:
         return {"status": SKIPPED, "attacker": seat, "max_depth": depth, "reason": "score_threshold"}
     return (
-        yield from mate_steps(
+        yield from checkmate_steps(
             view,
             max_depth=depth,
             min_depth=min_depth,

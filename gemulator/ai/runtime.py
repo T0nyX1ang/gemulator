@@ -1,7 +1,7 @@
 """Shared playing and replay evaluation for the native and browser games."""
 
-from gemulator.ai.bruteforce.analysis import tactics_steps
-from gemulator.ai.bruteforce.solver import MATE, run_search, search_jobs
+from gemulator.ai.checkmate.analysis import tactics_steps
+from gemulator.ai.checkmate.solver import CHECKMATE, run_search, search_jobs
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.board import encode_board, prepare_draw
 from gemulator.ai.mcts.search import WORLD_SEEDS, Decision, MCTSSearch, SearchSettings, check_cancelled, terminal_winners
@@ -15,8 +15,8 @@ _DEFENSE_REASONS = {
     "blocked": "挡住对手下一手的致胜购牌",
     "uncertain": "避开确定会输给对手下一手购牌的走法",
     "unavoidable": "对手下一手必有致胜购牌",
-    "mate_blocked": "避开已经证实的败着",
-    "mate_unavoidable": "对手有必胜策略",
+    "checkmate_blocked": "避开已经证实的败着",
+    "checkmate_unavoidable": "对手有必胜策略",
 }
 
 
@@ -44,10 +44,10 @@ def _search(model, level):
     return MCTSSearch(model, settings=SearchSettings(simulations=LEVELS[level], forced_playouts=False, max_turns=0))
 
 
-def explain_action(move, board, defense=None, *, forced_win=False, mate_depth=None):
+def explain_action(move, board, defense=None, *, forced_win=False, checkmate_depth=None):
     detail = describe(move, board)
     if forced_win:
-        depth = "一步" if not mate_depth or mate_depth == 1 else f"{mate_depth} 手"
+        depth = "一步" if not checkmate_depth or checkmate_depth == 1 else f"{checkmate_depth} 手"
         return f"{detail} · {depth}必胜"
     reason = _DEFENSE_REASONS.get(defense) if isinstance(defense, str) else None
     return f"{detail} · {reason}" if reason else detail
@@ -62,16 +62,16 @@ def choose_action_steps(view, level="strong", *, model=None, cancelled=None, job
     if len(wins) == 1:
         plan = next(iter(wins.values()))
         stats = {
-            "method": "bruteforce",
+            "method": "checkmate",
             "forced_win": True,
             "value": 100.0,
             "simulations": 0,
             "samples": 0,
-            "mate_depth": win_depth,
+            "checkmate_depth": win_depth,
             "nodes": attack["nodes"],
             "elapsed_ms": round((perf_counter() - started) * 1000),
         }
-        return Decision(plan, explain_action(plan, view, forced_win=True, mate_depth=win_depth), stats)
+        return Decision(plan, explain_action(plan, view, forced_win=True, checkmate_depth=win_depth), stats)
     tree = _search(load_model() if model is None else model, level)
     decision = tree.search(view, cancelled=cancelled, greedy=True, root_choices=tuple(wins) if wins else None).decision
     decision.stats["nodes"] = decision.stats["simulations"] + attack.get("nodes", 0)
@@ -81,9 +81,9 @@ def choose_action_steps(view, level="strong", *, model=None, cancelled=None, job
         ratings = _ratings(tree, None, cancelled, only=win_ids)
         best = max(win_ids, key=lambda i: (ratings[i]["score"], ratings[i]["visits"], -i))
         decision.action = win_ids[best]
-        decision.stats.update(value=1.0, forced_win=True, mate_depth=win_depth)
+        decision.stats.update(value=1.0, forced_win=True, checkmate_depth=win_depth)
         decision.stats["mcts_score"] = round(100 * ratings[best]["score"], 2)
-    decision.explanation = explain_action(decision.action, view, forced_win=bool(wins), mate_depth=win_depth)
+    decision.explanation = explain_action(decision.action, view, forced_win=bool(wins), checkmate_depth=win_depth)
     decision.stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
     decision.stats["value"] = round(100 * decision.stats["value"], 2)
     return decision
@@ -151,16 +151,16 @@ def _ratings(tree, known, cancelled, *, only=None):
     return items
 
 
-def _rating_fields(item, mate_depth):
+def _rating_fields(item, checkmate_depth):
     fields = {"score": round(100 * item["score"], 2), "visits": item["visits"]}
-    if mate_depth is not None:
-        fields.update(score=100.0, forced_win=True, mate_depth=mate_depth)
+    if checkmate_depth is not None:
+        fields.update(score=100.0, forced_win=True, checkmate_depth=checkmate_depth)
     return fields
 
 
-def _entry(move, item, mate_depth):
+def _entry(move, item, checkmate_depth):
     action = {key: value for key, value in move.items() if key != "followups"}
-    result = dict(_rating_fields(item, mate_depth), action=action)
+    result = dict(_rating_fields(item, checkmate_depth), action=action)
     if "followups" in move:
         result["followups"] = move["followups"]
     return result
@@ -173,7 +173,7 @@ def _win_rate(view, tree=None, *, attack=None):
             "method": "terminal",
             "probabilities": [float(winners == [0]), float(winners == [1]), float(len(winners) == 2)],
         }
-    if attack is not None and (attack["status"] == MATE or attack.get("proven_actions")):
+    if attack is not None and (attack["status"] == CHECKMATE or attack.get("proven_actions")):
         actor = view["current_player"]
         return {"method": "forced", "probabilities": [float(actor == 0), float(actor == 1), 0.0]}
     # Use the same public board from either seat, regardless of the action analysis scope.
@@ -201,7 +201,7 @@ def _recorded_plan(actual, deferred):
     return dict(action, followups=followups) if actual["complete"] else None
 
 
-def _actual(actual, known, board, ratings, view, mate_depths):
+def _actual(actual, known, board, ratings, view, checkmate_depths):
     if actual is None:
         return None
     action = actual["action"].copy()
@@ -213,7 +213,7 @@ def _actual(actual, known, board, ratings, view, mate_depths):
             decision = dict(decision, score=None, private=True)
             decision.pop("mcts_score", None)
             decision.pop("forced_win", None)
-            decision.pop("mate_depth", None)
+            decision.pop("checkmate_depth", None)
     result = {
         "step": actual["step"],
         "through_step": actual["through_step"],
@@ -235,7 +235,7 @@ def _actual(actual, known, board, ratings, view, mate_depths):
         (index,) = action_indices(board, (plan,), noble_slots(board))
         item = ratings.get(index)
         if item is not None:
-            depth = None if deferred and action.get("return_tokens") else mate_depths.get(index)
+            depth = None if deferred and action.get("return_tokens") else checkmate_depths.get(index)
             rating = _rating_fields(item, depth)
             result.update(rating, status="scored")
     return result
@@ -277,7 +277,7 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
     _, attack = yield from tactics_steps(
         view, level, check_cancelled=check, jobs=jobs, include_openings=True, preferred_action=preferred
     )
-    result["mate"] = {"attack": attack}
+    result["checkmate"] = {"attack": attack}
     tree = _search(load_model() if model is None else model, level)
     decision = tree.search(belief, cancelled=cancelled, greedy=True).decision
     stats = result["stats"] = decision.stats
@@ -288,27 +288,27 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
     slots = noble_slots(board)
     proofs = attack.get("proven_actions", ())
     proven_indices = action_indices(board, (proof["action"] for proof in proofs), slots)
-    mate_depths = {index: proof["depth"] for index, proof in zip(proven_indices, proofs) if index in ratings}
+    checkmate_depths = {index: proof["depth"] for index, proof in zip(proven_indices, proofs) if index in ratings}
     ranked = sorted(
         ratings,
         key=lambda index: (
-            mate_depths.get(index, float("inf")),
+            checkmate_depths.get(index, float("inf")),
             -ratings[index]["visits"],
             -round(100 * ratings[index]["score"], 2),
             index,
         ),
     )
-    actions = [_entry(ratings[index]["action"], ratings[index], mate_depths.get(index)) for index in ranked]
+    actions = [_entry(ratings[index]["action"], ratings[index], checkmate_depths.get(index)) for index in ranked]
     result["actions"] = actions
 
     if ranked:
-        if mate_depths or any(cid is None for _, cid in reservations(belief["players"][actor])):
+        if checkmate_depths or any(cid is None for _, cid in reservations(belief["players"][actor])):
             index = ranked[0]
         else:
             (index,) = action_indices(board, (decision.action,), slots)
         item = ratings[index]
         move = item["action"]
-        result["recommendation"] = dict(_entry(move, item, mate_depths.get(index)), explanation=explain_action(move, board))
+        result["recommendation"] = dict(_entry(move, item, checkmate_depths.get(index)), explanation=explain_action(move, board))
     else:
         result["status"] = "limited"
     stats["value"] = result["recommendation"]["score"] if result["recommendation"] else None
@@ -335,15 +335,15 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
     take_options = {}
     takes = [move for move in legal_moves(board, distinct=False) if move["action"] == "take"]
     for index, move in zip(action_indices(board, takes, slots), takes):
-        item = _entry(move, ratings[index], mate_depths.get(index))
+        item = _entry(move, ratings[index], checkmate_depths.get(index))
         key = bytes(move["tokens"].get(c, 0) for c in COLORS)
         if key not in take_options or item.get("forced_win") or item["score"] > take_options[key]["score"]:
             take_options[key] = item
     result["take_options"] = list(take_options.values())
-    result["actual_operation"] = _actual(actual_operation, known, board, ratings, view, mate_depths)
+    result["actual_operation"] = _actual(actual_operation, known, board, ratings, view, checkmate_depths)
     preferred_opening = attack.pop("preferred_opening", None)
     if preferred_opening is not None and result["actual_operation"] is not None:
-        result["actual_operation"]["mate"] = preferred_opening
+        result["actual_operation"]["checkmate"] = preferred_opening
     result["win_rate"] = _win_rate(view, tree, attack=attack)
     stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
     return result
