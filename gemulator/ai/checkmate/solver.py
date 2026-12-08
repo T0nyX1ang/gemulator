@@ -1192,7 +1192,15 @@ def _check_preferred(search, position, recorded, depths, result, proofs, answers
 
 
 def checkmate_steps(
-    view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=True, check_cancelled=None, jobs=1,
+    view,
+    attacker=None,
+    *,
+    max_depth=4,
+    min_depth=1,
+    time_limit=0,
+    classify=True,
+    check_cancelled=None,
+    jobs=1,
     preferred_action=None,
 ):
     """Yield independent root branches and stop at the first proven depth."""
@@ -1216,7 +1224,9 @@ def checkmate_steps(
     }
     if view["phase"] == "finished":
         won = view["winners"] == [attacker]
-        return dict(result, status=CHECKMATE if won else NO_CHECKMATE, depth=0 if won else None, complete=True, nodes=0, elapsed_ms=0)
+        return dict(
+            result, status=CHECKMATE if won else NO_CHECKMATE, depth=0 if won else None, complete=True, nodes=0, elapsed_ms=0
+        )
     position, reason = _position(view, attacker)
     if position is None:
         return dict(result, reason=reason, complete=False, nodes=0, elapsed_ms=0)
@@ -1230,7 +1240,9 @@ def checkmate_steps(
     depths = range(min_depth, max_depth + 1)
     try:
         if attacking and preferred_action is not None:
-            yield from _check_preferred(search, position, preferred_action, depths, result, proofs, preferred_answers, reach_by_depth)
+            yield from _check_preferred(
+                search, position, preferred_action, depths, result, proofs, preferred_answers, reach_by_depth
+            )
         for depth in depths:
             previous_depth = result["checked_depth"]
             search.tick()
@@ -1317,7 +1329,15 @@ def run_search(steps, check_cancelled=None):
 
 
 def solve_checkmate(
-    view, attacker=None, *, max_depth=4, min_depth=1, time_limit=0, classify=True, check_cancelled=None, jobs=0,
+    view,
+    attacker=None,
+    *,
+    max_depth=4,
+    min_depth=1,
+    time_limit=0,
+    classify=True,
+    check_cancelled=None,
+    jobs=0,
     preferred_action=None,
 ):
     """Prove a sole win within a number of the attacker's complete turns."""

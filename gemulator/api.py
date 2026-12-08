@@ -437,7 +437,17 @@ class Application:
 
     def restore_session(self, value, *, revision=None, session_id=None):
         # Prepare and validate off the current table; commit only after success.
-        names = ("_game", "_controllers", "_ai_levels", "_ai_running", "_last_ai", "_session_id", "_history", "_entries", "_turn_ends")
+        names = (
+            "_game",
+            "_controllers",
+            "_ai_levels",
+            "_ai_running",
+            "_last_ai",
+            "_session_id",
+            "_history",
+            "_entries",
+            "_turn_ends",
+        )
         try:
             prepared = self._restore_incremental(value)
             prepared.read()

@@ -216,8 +216,11 @@ class GameStore:
         level = stats.pop("level")
         stats.update(method=stats.get("method", "mcts"), value=stats.pop("score"))
         explanation = explain_action(
-            action, self._history[first - 1], stats.get("defense"),
-            forced_win=stats.get("forced_win") is True, checkmate_depth=stats.get("checkmate_depth")
+            action,
+            self._history[first - 1],
+            stats.get("defense"),
+            forced_win=stats.get("forced_win") is True,
+            checkmate_depth=stats.get("checkmate_depth"),
         )
         return {
             "action": action,
