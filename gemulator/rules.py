@@ -1,7 +1,7 @@
 """Complete legal turns, player views, and hidden-position reconstruction."""
 
 from gemulator.catalog import CARDS, COLORS, TOKEN_COLORS
-from gemulator.compat import lru_cache
+from gemulator.compat import lru_cache, zip
 from gemulator.engine import (
     RuleError,
     _buyable_cards,
@@ -96,7 +96,7 @@ def _counts(tokens):
 
 
 def _tokens(counts):
-    return {c: n for c, n in zip(TOKEN_COLORS, counts) if n}
+    return {c: n for c, n in zip(TOKEN_COLORS, counts, strict=True) if n}
 
 
 @lru_cache(maxsize=2048)
@@ -139,7 +139,7 @@ def _takes(actor, selections, holdings, distinct):
     distinct = distinct and sum(holdings) >= 8
     for taken in selections:
         action = {"action": "take", "player_id": actor, "tokens": taken}
-        held = tuple(n + gained for n, gained in zip(holdings, _counts(taken)))
+        held = tuple(n + gained for n, gained in zip(holdings, _counts(taken), strict=True))
         if sum(held) <= 10:
             key = bytes(held)
             if not distinct or key not in seen:
@@ -149,7 +149,7 @@ def _takes(actor, selections, holdings, distinct):
             continue
         for returned in _returns(held):
             if distinct:
-                after = bytes(n - paid for n, paid in zip(held, returned))
+                after = bytes(n - paid for n, paid in zip(held, returned, strict=True))
                 if after in seen:
                     continue
                 seen.add(after)
@@ -187,7 +187,7 @@ def _move_plans(game, actor, player, holdings, order, distinct, buy_cards, resou
                     standard = _counts(_payment_for_cost(player, costs))
                     for paid in _payments(tuple(costs[c] for c in COLORS), holdings):
                         if paid != standard:
-                            yield dict(buy, payment=dict(zip(TOKEN_COLORS, paid)))
+                            yield dict(buy, payment=dict(zip(TOKEN_COLORS, paid, strict=True)))
         elif kind in ("reserve", "reserve_deck"):
             field = "card_id" if kind == "reserve" else "level"
             for target in _reservable_cards(game, player, kind):
@@ -228,7 +228,7 @@ def iter_legal_moves(game, *, distinct=True, order=_MOVE_ORDER, buy_cards=None, 
             continue
         bonus = CARDS[move["card_id"]]["bonus"] if move["action"] == "buy" else None
         if bonus not in by_bonus:
-            discounts = tuple(n + int(c == bonus) for c, n in zip(COLORS, owned)) if bonus else owned
+            discounts = tuple(n + int(c == bonus) for c, n in zip(COLORS, owned, strict=True)) if bonus else owned
             by_bonus[bonus] = _eligible_noble_ids(discounts, nobles)
         eligible = by_bonus[bonus]
         if len(eligible) > 1:

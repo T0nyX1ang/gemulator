@@ -1,7 +1,7 @@
 """Rules engine, independent of HTTP and storage. All state is JSON serializable."""
 
 from gemulator.catalog import CARDS, COLOR_NAMES, COLORS, NOBLES, TOKEN_COLORS, empty_tokens
-from gemulator.compat import combinations, deepcopy, lru_cache, random, uuid4
+from gemulator.compat import combinations, deepcopy, lru_cache, random, uuid4, zip
 
 TARGET_SCORE = 15
 NOBLE_POINTS = 3
@@ -66,7 +66,7 @@ def _card_totals(cards):
 
 
 def bonuses(player):
-    return dict(zip(COLORS, _card_totals(tuple(player["cards"]))[0]))
+    return dict(zip(COLORS, _card_totals(tuple(player["cards"]))[0], strict=True))
 
 
 def score(player):
@@ -93,7 +93,7 @@ def affordable(player, card_id):
     return (
         sum(
             max(0, cost - owned[i] - player["tokens"][color])
-            for i, (color, cost) in enumerate(zip(COLORS, _CARD_COSTS[card_id]))
+            for i, (color, cost) in enumerate(zip(COLORS, _CARD_COSTS[card_id], strict=True))
         )
         <= player["tokens"]["gold"]
     )
@@ -127,7 +127,7 @@ def legal_takes(bank):
     single tokens are still a complete action; no third color is required.
     """
     return [
-        {color: count for color, count in zip(COLORS, counts) if count}
+        {color: count for color, count in zip(COLORS, counts, strict=True) if count}
         for counts in _legal_take_counts(tuple(bank[color] for color in COLORS))
     ]
 

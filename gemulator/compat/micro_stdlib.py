@@ -6,6 +6,7 @@ CPython. Real, unseeded deals use Web Crypto rather than this deterministic RNG.
 
 import math
 import time
+from builtins import zip as _builtin_zip
 from collections import OrderedDict as OrderedDict
 from copy import deepcopy as deepcopy
 
@@ -14,6 +15,35 @@ from gemulator.compat.bounded_cache import lru_cache as lru_cache
 
 def perf_counter():
     return time.ticks_ms() / 1000.0
+
+
+def zip(*iterables, strict=False):
+    """Support strict zip on the browser runtime."""
+    if strict and len(iterables) > 1:
+        # Equal-length tuples can use the native iterator after a single check.
+        first = iterables[0]
+        size = len(first) if type(first) is tuple else -1
+        for values in iterables:
+            if type(values) is not tuple or len(values) != size:
+                return _strict_zip(*map(iter, iterables))
+    return _builtin_zip(*iterables)  # noqa: B905 - MicroPython's builtin accepts positional arguments only.
+
+
+def _strict_zip(first, *others):
+    missing = object()
+    while True:
+        item = next(first, missing)
+        if item is missing:
+            break
+        row = [item]
+        for iterator in others:
+            value = next(iterator, missing)
+            if value is missing:
+                raise ValueError("zip() arguments must have the same length")
+            row.append(value)
+        yield tuple(row)
+    if any(next(iterator, missing) is not missing for iterator in others):
+        raise ValueError("zip() arguments must have the same length")
 
 
 def combinations(iterable, r):

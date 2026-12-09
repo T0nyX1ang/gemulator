@@ -1,6 +1,6 @@
 """The record operations used by shared search code."""
 
-from gemulator.compat._runtime import IS_MICROPYTHON
+from gemulator.compat._runtime import IS_MICROPYTHON, zip
 
 if not IS_MICROPYTHON:
     from dataclasses import asdict, dataclass
@@ -11,7 +11,7 @@ else:
             fields = record._record_fields
 
             def initialize(self, *args, **kwargs):
-                values = dict(zip(fields, args))
+                values = dict(zip(fields, args, strict=False))
                 if len(args) > len(fields) or any(k not in fields or k in values for k in kwargs):
                     raise TypeError("Invalid record fields")
                 values.update(kwargs)

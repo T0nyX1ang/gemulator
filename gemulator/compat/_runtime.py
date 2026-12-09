@@ -17,6 +17,7 @@ __all__ = (
     "random",
     "read_bytes",
     "uuid4",
+    "zip",
 )
 
 if IS_MICROPYTHON:
@@ -30,9 +31,11 @@ if IS_MICROPYTHON:
         perf_counter,
         random,
         uuid4,
+        zip,
     )
 else:
     import random
+    from builtins import zip
     from collections import OrderedDict
     from copy import deepcopy
     from functools import lru_cache

@@ -5,7 +5,7 @@ from gemulator.ai.checkmate.solver import CHECKMATE, run_search, search_jobs
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.search import Decision, MCTSSearch, SearchSettings, check_cancelled
 from gemulator.catalog import COLORS
-from gemulator.compat import IS_MICROPYTHON, lru_cache, perf_counter
+from gemulator.compat import IS_MICROPYTHON, lru_cache, perf_counter, zip
 from gemulator.rules import describe, legal_moves, public_view, reservations, reserve_needs_return
 
 LEVELS = {"standard": 400, "strong": 800, "extreme": 1600}
@@ -125,7 +125,7 @@ def _ratings(tree, known=None, *, only=None):
     items = {}
     values = tree.root_action_values()
     for root in {id(root): root for _, root in tree.roots}.values():
-        for index, move in zip(root.actions, root.moves):
+        for index, move in zip(root.actions, root.moves, strict=True):
             if only is not None and index not in only:
                 continue
             if known is not None and move.get("card_id") is not None and move["card_id"] not in known:
@@ -293,7 +293,7 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
     slots = noble_slots(board)
     proofs = attack.get("proven_actions", ())
     proven_indices = action_indices(board, (proof["action"] for proof in proofs), slots)
-    checkmate_depths = {index: proof["depth"] for index, proof in zip(proven_indices, proofs) if index in ratings}
+    checkmate_depths = {index: proof["depth"] for index, proof in zip(proven_indices, proofs, strict=True) if index in ratings}
     ranked = sorted(
         ratings,
         key=lambda index: (
@@ -336,7 +336,7 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
     # same successor. Use its representative value and keep the chosen pickup.
     take_options = {}
     takes = [move for move in legal_moves(board, distinct=False) if move["action"] == "take"]
-    for index, move in zip(action_indices(board, takes, slots), takes):
+    for index, move in zip(action_indices(board, takes, slots), takes, strict=True):
         item = _entry(move, ratings[index], checkmate_depths.get(index))
         key = bytes(move["tokens"].get(c, 0) for c in COLORS)
         previous = take_options.get(key)

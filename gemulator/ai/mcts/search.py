@@ -5,7 +5,7 @@ from collections import namedtuple
 
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.board import position_key, prepare_draw
-from gemulator.compat import dataclass, perf_counter, random
+from gemulator.compat import dataclass, perf_counter, random, zip
 from gemulator.engine import RuleError, score
 from gemulator.rules import advance, describe, legal_moves, public_view, reservations, sample_position
 
@@ -196,7 +196,7 @@ class _Node:
         forced = settings.forced_playouts_k * iteration
         best, highest = 0, -math.inf
         if choices is None:
-            entries = enumerate(zip(self.visits, self.priors, self.edge_q))
+            entries = enumerate(zip(self.visits, self.priors, self.edge_q, strict=True))
         else:
             entries = ((i, (self.visits[i], prior, self.edge_q[i])) for i, prior in choices)
         if self.in_flight:
@@ -216,7 +216,7 @@ class _Node:
         count = self.visits[index]
         self.edge_q[index] += (values[0] - self.edge_q[index]) / (count + 1)
         self.visits[index] = count + 1
-        self.q = tuple(q + (v - q) / (self.n + 2) for q, v in zip(self.q, values))
+        self.q = tuple(q + (v - q) / (self.n + 2) for q, v in zip(self.q, values, strict=True))
         self.n += 1
 
     def counts(self, settings, prune):
@@ -286,7 +286,7 @@ class MCTSSearch:
             alpha = 10 / len(root.moves)
         noise = tuple(self.rng.gammavariate(alpha, 1) for _ in root.moves)
         priors = _distribution(root.priors, self.settings.prior_temperature)
-        root.priors = tuple(0.75 * prior + 0.25 * weight for prior, weight in zip(priors, _distribution(noise)))
+        root.priors = tuple(0.75 * prior + 0.25 * weight for prior, weight in zip(priors, _distribution(noise), strict=True))
 
     def _simulate(self, root, universe, forced, iteration, cancelled, root_choices, opening, pending):
         path, node, expanded = [], root, False
@@ -373,7 +373,7 @@ class MCTSSearch:
         """Return action ID to (visits, Q) for root moves with completed visits."""
         totals = {}
         for root in {id(root): root for _, root in self.roots}.values():
-            for action, count, value in zip(root.actions, root.visits, root.edge_q):
+            for action, count, value in zip(root.actions, root.visits, root.edge_q, strict=True):
                 if count:
                     visits, total = totals.get(action, (0, 0.0))
                     totals[action] = visits + count, total + count * value
@@ -454,21 +454,21 @@ class MCTSSearch:
             if pending:
                 self._release_pending(pending)
 
-        self.roots = tuple(zip(seeds, world_roots))
+        self.roots = tuple(zip(seeds, world_roots, strict=True))
         first = world_roots[0]
         if not first.moves:
             raise RuleError("没有合法行动。")
         # The actor's hidden hand can differ only in a spectator analysis.
         # Its public recommendations are assembled from the sampled roots separately.
         distinct = [first] if hidden_actor else list({id(root): root for root in world_roots}.values())
-        counts = tuple(map(sum, zip(*(root.counts(self.settings, forced) for root in distinct))))
+        counts = tuple(map(sum, zip(*(root.counts(self.settings, forced) for root in distinct), strict=True)))
         candidates = range(len(counts)) if root_choices is None else root_choices
         counts = tuple(counts[i] for i in candidates) if root_choices is not None else counts
         policy = _distribution(counts)
         if root_choices is not None:
             probabilities = {index: policy[i] for i, index in enumerate(candidates)}
             policy = tuple(probabilities.get(i, 0.0) for i in range(len(first.moves)))
-        q = tuple(sum(values) / len(world_roots) for values in zip(*(root.q for root in world_roots)))
+        q = tuple(sum(values) / len(world_roots) for values in zip(*(root.q for root in world_roots), strict=True))
         if temperature <= 0.02:
             top = max(counts)
             indices = [i for i, visits in enumerate(counts) if visits == top]
