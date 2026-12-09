@@ -16,7 +16,14 @@ from gemulator.ai.mcts.board import encode_entity_board, noble_entities
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, load_model, state_bytes
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, terminal_winners
 from gemulator.ai.training.arena import arena
-from gemulator.ai.training.files import _replace_with_retry, atomic_write_bytes, run_lock, write_json
+from gemulator.ai.training.files import (
+    _replace_with_retry,
+    atomic_write_bytes,
+    checkpoint_format,
+    run_checkpoint,
+    run_lock,
+    write_json,
+)
 from gemulator.ai.training.fit import fit
 from gemulator.ai.training.workers import default_threads, process_workers, work_results, worker_cancelled
 from gemulator.engine import new_game, snapshot
@@ -204,7 +211,6 @@ def evolve(args):
 
 def _evolve(args, run):
     state_path = run / "run.json"
-    exported = run / "checkpoint.json.gz"
     state = None
     if args.resume:
         state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -213,23 +219,27 @@ def _evolve(args, run):
         if args.initial is not None or (args.seed is not None and args.seed != state["seed"]):
             raise ValueError("Resume uses the saved initial checkpoint and run seed.")
         state["search"].setdefault("leaf_batch_size", 1)
-    elif state_path.exists() or exported.exists() or any(run.glob("round-*")):
+    elif state_path.exists() or run_checkpoint(run).exists() or any(run.glob("round-*")):
         raise ValueError("Choose a new evolution directory or pass --resume.")
 
+    file_format = checkpoint_format(args, state)
+    exported = run / f"checkpoint.{file_format}"
     training = _settings(args, EvolutionSettings, state["training"] if state else None)
     search = _settings(args, SearchSettings, state["search"] if state else None)
     if not search.full_probability or not search.max_turns:
         raise ValueError("Evolution requires a positive full-search probability and an even positive turn cap.")
     if state is None:
         initial = load_model(args.initial or DEFAULT_MODEL)
-        atomic_write_bytes(run / "initial.json.gz", state_bytes(initial.to_dict()))
+        initial_name = f"initial.{file_format}"
+        atomic_write_bytes(run / initial_name, state_bytes(initial.to_dict(), file_format=file_format))
         seed = SystemRandom().getrandbits(64) if args.seed is None else args.seed
         state = {
             "schema": SCHEMA,
             "seed": seed,
             "training": asdict(training),
             "search": asdict(search),
-            "champion": "initial.json.gz",
+            "champion": initial_name,
+            "checkpoint_format": file_format,
             "history": [],
             "consecutive_failures": 0,
         }
@@ -253,7 +263,7 @@ def _evolve(args, run):
         start = max(1, index - training.history_iterations + 1)
         paths = [_round_path(run, n) / "examples.jsonl.gz" for n in range(start, index + 1)]
         fitted = directory / "candidate"
-        candidate = fitted / "checkpoint.json.gz"
+        candidate = fitted / exported.name
         fit_report = fitted / "fit.json"
         if not (
             candidate.is_file()
@@ -265,6 +275,7 @@ def _evolve(args, run):
                     run=fitted,
                     resume=(fitted / "fit.resume.npz").exists(),
                     initial=champion,
+                    checkpoint_format=file_format,
                     examples=paths,
                     replay=None,
                     replay_count=0,

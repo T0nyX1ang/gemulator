@@ -8,7 +8,7 @@ from time import perf_counter
 from gemulator.ai.backend.numpy_inference import load_numpy
 from gemulator.ai.mcts.checkpoint import state_bytes
 from gemulator.ai.training.data import example_counts, iter_examples
-from gemulator.ai.training.files import atomic_write_bytes, file_hash, run_lock, run_seed, write_json
+from gemulator.ai.training.files import atomic_write_bytes, checkpoint_format, file_hash, run_lock, run_seed, write_json
 
 
 def _prepare(paths, replay, replay_count, rng, *, max_examples=None):
@@ -114,8 +114,9 @@ def _fit(args, select_initial, max_examples):
 
     progress = args.run / "fit.resume.npz"
     report_path = args.run / "fit.json"
-    output = args.run / "checkpoint.json.gz"
     saved, state = read_fit_state(progress) if getattr(args, "resume", False) else (None, None)
+    file_format = checkpoint_format(args, saved["settings"] if saved else None)
+    output = args.run / f"checkpoint.{file_format}"
     seed = run_seed(args.seed, saved["settings"]["seed"] if saved else None)
     paths = args.examples or [args.run / "examples.jsonl.gz"]
     inputs = [*paths, args.replay] if args.replay else paths
@@ -131,6 +132,7 @@ def _fit(args, select_initial, max_examples):
     }
     settings.update(
         seed=seed,
+        checkpoint_format=file_format,
         datasets=[str(path.resolve()) for path in paths],
         replay=str(args.replay.resolve()) if args.replay else None,
         initial=str(args.initial.resolve()) if args.initial else None,
@@ -213,7 +215,7 @@ def _fit_epochs(args, trainer, settings, paths, best, checkpoint, metrics, progr
         if improved:
             best = objective
             metrics["selected_epoch"] = epoch
-            checkpoint = state_bytes(export_model(trainer.weights, trainer.heads))
+            checkpoint = state_bytes(export_model(trainer.weights, trainer.heads), file_format=settings["checkpoint_format"])
         point = {"epoch": epoch, "training": training, "validation": result, "seconds": round(perf_counter() - started, 2)}
         metrics["history"].append(point)
         metadata = {"settings": settings, "report": metrics, "best": best}

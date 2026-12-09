@@ -92,6 +92,12 @@ def main(argv=None):
     arena.add_argument("--resume", action="store_true", help="Continue a matching arena from completed games")
     evolve = commands.add_parser("evolve", help="Generate self-play targets, fit a candidate, and challenge the champion")
     add_arguments(evolve, _positive)
+    for command in (fit, evolve):
+        command.add_argument(
+            "--checkpoint-format",
+            choices=("json.gz", "bin.gz"),
+            help="Model checkpoint format for a new run (default: json.gz)",
+        )
     for command in (collect, fit, arena, evolve):
         command.add_argument("--run", type=Path, required=True)
         command.add_argument(

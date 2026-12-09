@@ -13,6 +13,22 @@ _REPLACE_TIMEOUT = 5.0
 _RETRYABLE_WINERRORS = (5, 32, 33)
 
 
+def checkpoint_format(args, saved):
+    requested = getattr(args, "checkpoint_format", None)
+    if saved is None:
+        return requested or "json.gz"
+    existing = saved.setdefault("checkpoint_format", "json.gz")
+    if requested is not None and requested != existing:
+        raise ValueError(f"Resume uses the saved checkpoint format ({existing}). Use scripts/pack_model.py to convert weights.")
+    return existing
+
+
+def run_checkpoint(run):
+    json_path = run / "checkpoint.json.gz"
+    binary_path = run / "checkpoint.bin.gz"
+    return binary_path if not json_path.exists() and binary_path.exists() else json_path
+
+
 def _replace_with_retry(source, destination):
     """Readers/scanners can briefly deny Windows FILE_SHARE_DELETE."""
     deadline, delay = monotonic() + _REPLACE_TIMEOUT, 0.01
