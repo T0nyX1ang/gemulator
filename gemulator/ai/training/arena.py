@@ -146,8 +146,8 @@ def arena(args, *, search_settings=None):
     pending = [case for case in cases if case not in completed]
     if pending:
         write_json(progress, report)
-        with process_workers(args.jobs, initializer=_init_arena, initargs=initargs) as pool:
-            for case, game in work_results(pool, _play, pending, jobs=args.jobs, ordered=False):
+        with process_workers(args.threads, initializer=_init_arena, initargs=initargs) as pool:
+            for case, game in work_results(pool, _play, pending, jobs=args.threads, ordered=False):
                 completed[case] = game
                 report["games"].append(game)
                 write_json(progress, report)
@@ -161,5 +161,5 @@ def arena(args, *, search_settings=None):
     )
     write_json(result, report)
     progress.unlink(missing_ok=True)
-    print(json.dumps({"event": "arena_finished", "totals": report["totals"]}), flush=True)
+    print(json.dumps({"event": "arena_finished", "opponent": name, "student_results": report["totals"][name]}), flush=True)
     return report

@@ -833,6 +833,7 @@ function renderActualOperation() {
   const context = [];
   if (recorded) {
     const parts = [AI_LEVEL_NAMES[recorded.level] || "旧版思考"];
+    if (recorded.conditional_checkmate) parts.push("当时判断为乐观胜势（略过对手购买盲订牌的应手）");
     if (Number.isFinite(recorded.simulations))
       parts.push(`${recorded.simulations} 次模拟`);
     if (Number.isFinite(recorded.score))
@@ -1492,6 +1493,7 @@ async function playAIStep(automatic = false) {
         revision: state.revision,
         session_id: state.session_id,
         automatic,
+        ignore_defender_blind: true,
       }),
     });
     acceptState(updated);

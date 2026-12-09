@@ -30,6 +30,16 @@ def _adapter(parser, *, required=False):
     parser.add_argument("--adapter-arg", action="append", default=[], help="Positional argument passed to the adapter factory")
 
 
+def _threads(parser, help_text, *, processes=False):
+    from gemulator.ai.training.workers import default_threads
+
+    parser.add_argument(
+        "--threads", type=_positive, default=default_threads(processes=processes), help=f"{help_text} (default: %(default)s)"
+    )
+    if processes:
+        parser.add_argument("--jobs", dest="threads", type=_positive, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+
+
 def main(argv=None):
     from gemulator.ai.training.evolve import add_arguments
 
@@ -50,14 +60,14 @@ def main(argv=None):
         "--search-batch", type=_positive, default=12, help="Maximum simultaneous roots in a deep teacher batch"
     )
     collect.add_argument("--rollout-batch", type=_positive, default=4, help="Concurrent games per data collection process")
-    collect.add_argument("--jobs", type=_positive, default=4)
+    _threads(collect, "Maximum number of data collection processes", processes=True)
     collect_mode = collect.add_mutually_exclusive_group()
     collect_mode.add_argument("--overwrite", action="store_true")
     collect_mode.add_argument("--resume", action="store_true", help="Continue from the saved collection batches")
     fit = commands.add_parser("fit", help="Fit the entity checkpoint to labeled positions")
     fit.add_argument("--epochs", type=_nonnegative, default=8, help="Use zero with --initial to evaluate a checkpoint")
     fit.add_argument("--batch-size", type=_positive, default=64)
-    fit.add_argument("--threads", type=_positive, default=4, help="Maximum number of NumPy fitting threads")
+    _threads(fit, "Maximum number of NumPy fitting threads")
     fit.add_argument("--learning-rate", type=float, default=0.0005)
     fit.add_argument("--initial", type=Path, help="Continue from a trained entity checkpoint")
     fit.add_argument(
@@ -74,7 +84,7 @@ def main(argv=None):
         "--simulations", type=_positive, default=64, help="Opponent budget, also used by the student by default"
     )
     arena.add_argument("--student-simulations", type=_positive, help="Override the student's simulation budget")
-    arena.add_argument("--jobs", type=_positive, default=4)
+    _threads(arena, "Maximum number of simultaneous game processes", processes=True)
     arena.add_argument("--opponent", choices=("adapter", "reference"), help="Defaults to the supplied opponent type")
     arena.add_argument("--checkpoint", type=Path, help="Evaluate this checkpoint and save results in --run")
     arena.add_argument("--reference", type=Path, help="Native opponent with a Gemulator checkpoint")

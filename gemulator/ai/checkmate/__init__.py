@@ -37,8 +37,9 @@ def _position(view):
 
 
 class _SecondSeatReplies:
-    def __init__(self, game, unseen, *, blank=False):
+    def __init__(self, game, unseen, *, blank=False, ignore_defender_blind=False):
         opponent = game["players"][1]
+        self.ignore_defender_blind = ignore_defender_blind
         self.points = score(opponent)
         self.card_count = len(opponent["cards"])
         self.owned = _card_totals(tuple(opponent["cards"]))[0]
@@ -46,7 +47,10 @@ class _SecondSeatReplies:
         self.visible = set(market_tiers).union(opponent["public_reserved"])
         self.refills = {cid: tier for cid, tier in market_tiers.items() if game["decks"][tier]}
         self.unseen = unseen
-        self.hidden = {tier: len(cards) - len(game["decks"][tier]) for tier, cards in unseen.items()}
+        self.hidden = {
+            tier: 0 if ignore_defender_blind else len(cards) - len(game["decks"][tier])
+            for tier, cards in unseen.items()
+        }
         self.blank = blank
         candidates = self.visible.union(cid for cards in unseen.values() for cid in cards)
         self.buyable = {cid for cid in candidates if affordable(opponent, cid)}
@@ -95,12 +99,12 @@ class _SecondSeatReplies:
         return can_take or can_reserve or self.availability(self.buyable, removed) != FORCED_LOSS
 
 
-def winning_moves(view, *, check_cancelled=None):
+def winning_moves(view, *, check_cancelled=None, ignore_defender_blind=False):
     """Return the legal move indices that guarantee an immediate win."""
-    return _winning_moves(view, check_cancelled=check_cancelled)[0]
+    return _winning_moves(view, check_cancelled=check_cancelled, ignore_defender_blind=ignore_defender_blind)[0]
 
 
-def _winning_moves(view, *, check_cancelled=None):
+def _winning_moves(view, *, check_cancelled=None, ignore_defender_blind=False):
     """Map legal move indices to plans that guarantee the acting seat wins.
 
     Uses the same order as legal_moves. A first-seat plan must end the round
@@ -141,13 +145,15 @@ def _winning_moves(view, *, check_cancelled=None):
                 wins[index] = move
         elif after["final_round"]:
             if replies is None:
-                replies = _SecondSeatReplies(game, unseen)
+                replies = _SecondSeatReplies(game, unseen, ignore_defender_blind=ignore_defender_blind)
             if not replies.can_prevent_win(after, cid):
                 wins[index] = move
     if deferred:
         from gemulator.ai.checkmate.solver import move_key, solve_checkmate
 
-        result = solve_checkmate(view, max_depth=1, classify=True, check_cancelled=check_cancelled)
+        result = solve_checkmate(
+            view, max_depth=1, classify=True, check_cancelled=check_cancelled, ignore_defender_blind=ignore_defender_blind,
+        )
         nodes += result["nodes"]
         proven = {move_key(item["action"]) for item in result["proven_actions"]}
         wins.update((index, move) for index, move in deferred.items() if move_key(move) in proven)

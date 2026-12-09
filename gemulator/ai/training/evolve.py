@@ -18,7 +18,7 @@ from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, terminal_winner
 from gemulator.ai.training.arena import arena
 from gemulator.ai.training.files import _replace_with_retry, atomic_write_bytes, run_lock, write_json
 from gemulator.ai.training.fit import fit
-from gemulator.ai.training.workers import process_workers, work_results, worker_cancelled
+from gemulator.ai.training.workers import default_threads, process_workers, work_results, worker_cancelled
 from gemulator.engine import new_game, snapshot
 from gemulator.rules import advance
 
@@ -58,7 +58,9 @@ def add_arguments(parser, positive):
     parser.add_argument("--initial", type=Path, help="Entity checkpoint for a new run (default: built-in model)")
     parser.add_argument("--iterations", type=positive, default=1, help="Total round target, including finished rounds")
     parser.add_argument("--jobs", type=positive, default=4, help="Concurrent games in self-play and arenas")
-    parser.add_argument("--threads", type=positive, default=4, help="Maximum number of NumPy fitting threads")
+    parser.add_argument(
+        "--threads", type=positive, default=default_threads(), help="Maximum number of NumPy fitting threads (default: %(default)s)"
+    )
     parser.add_argument("--resume", action="store_true", help="Continue with the saved training and search settings")
     parser.add_argument("--backend", choices=("numpy",), help="Inference backend for self-play and arenas")
     helps = {
@@ -291,7 +293,7 @@ def _evolve(args, run):
                     simulations=search.simulations,
                     student_simulations=None,
                     seed=f"{state['seed']}:arena:{index}",
-                    jobs=args.jobs,
+                    threads=args.jobs,
                     resume=resume,
                 ),
                 search_settings=search,

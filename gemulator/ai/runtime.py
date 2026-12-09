@@ -48,34 +48,48 @@ def _evaluated_q(item):
     return item["q"] if item["q"] is not None else float("-inf")
 
 
-def explain_action(move, board, defense=None, *, forced_win=False, checkmate_depth=None):
+def explain_action(move, board, defense=None, *, forced_win=False, checkmate_depth=None, conditional_checkmate=False):
     detail = describe(move, board)
-    if forced_win:
+    if forced_win or conditional_checkmate:
         depth = "一步" if not checkmate_depth or checkmate_depth == 1 else f"{checkmate_depth} 手"
+        if conditional_checkmate:
+            return f"{detail} · {depth}乐观胜势（略过对手盲订购牌）"
         return f"{detail} · {depth}必胜"
     reason = _DEFENSE_REASONS.get(defense) if isinstance(defense, str) else None
     return f"{detail} · {reason}" if reason else detail
 
 
-def choose_action_steps(view, level="strong", *, model=None, cancelled=None, jobs=1):
+def choose_action_steps(view, level="strong", *, model=None, cancelled=None, jobs=1, ignore_defender_blind=False):
     started = perf_counter()
     check_cancelled(cancelled)
     check = None if cancelled is None else lambda: check_cancelled(cancelled)
-    wins, attack = yield from tactics_steps(view, level, check_cancelled=check, jobs=jobs)
+    wins, attack = yield from tactics_steps(
+        view, level, check_cancelled=check, jobs=jobs, ignore_defender_blind=ignore_defender_blind,
+    )
     win_depth = attack["depth"] if wins else None
+    conditional = bool(wins and ignore_defender_blind and (
+        win_depth != 1 or (
+            view["current_player"] == 0 and any(cid is None for _, cid in reservations(view["players"][1]))
+        )
+    ))
+    forced = bool(wins) and not conditional
     if len(wins) == 1:
         plan = next(iter(wins.values()))
         stats = {
             "method": "checkmate",
-            "forced_win": True,
-            "value": 100.0,
+            "forced_win": forced,
+            "value": 100.0 if forced else None,
             "simulations": 0,
             "samples": 0,
             "checkmate_depth": win_depth,
             "nodes": attack["nodes"],
             "elapsed_ms": round((perf_counter() - started) * 1000),
         }
-        return Decision(plan, explain_action(plan, view, forced_win=True, checkmate_depth=win_depth), stats)
+        if conditional:
+            stats["conditional_checkmate"] = True
+        return Decision(
+            plan, explain_action(plan, view, forced_win=forced, checkmate_depth=win_depth, conditional_checkmate=conditional), stats,
+        )
     tree = _search(load_model() if model is None else model, level)
     decision = tree.search(view, cancelled=cancelled, greedy=True, root_choices=tuple(wins) if wins else None).decision
     decision.stats["nodes"] = decision.stats["simulations"] + attack.get("nodes", 0)
@@ -85,17 +99,24 @@ def choose_action_steps(view, level="strong", *, model=None, cancelled=None, job
         ratings = _ratings(tree, only=win_ids)
         best = max(win_ids, key=lambda i: (_evaluated_q(ratings[i]), ratings[i]["visits"], -i))
         decision.action = win_ids[best]
-        decision.stats.update(value=1.0, forced_win=True, checkmate_depth=win_depth)
+        decision.stats.update(value=1.0 if forced else ratings[best]["q"], forced_win=forced, checkmate_depth=win_depth)
+        if conditional:
+            decision.stats["conditional_checkmate"] = True
         if ratings[best]["q"] is not None:
             decision.stats["mcts_score"] = round(100 * ratings[best]["q"], 2)
-    decision.explanation = explain_action(decision.action, view, forced_win=bool(wins), checkmate_depth=win_depth)
+    decision.explanation = explain_action(
+        decision.action, view, forced_win=forced, checkmate_depth=win_depth, conditional_checkmate=conditional,
+    )
     decision.stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
-    decision.stats["value"] = round(100 * decision.stats["value"], 2)
+    if decision.stats["value"] is not None:
+        decision.stats["value"] = round(100 * decision.stats["value"], 2)
     return decision
 
 
-def choose_action(view, level="strong", *, model=None, cancelled=None):
-    steps = choose_action_steps(view, level, model=model, cancelled=cancelled, jobs=search_jobs())
+def choose_action(view, level="strong", *, model=None, cancelled=None, ignore_defender_blind=False):
+    steps = choose_action_steps(
+        view, level, model=model, cancelled=cancelled, jobs=search_jobs(), ignore_defender_blind=ignore_defender_blind,
+    )
     return run_search(steps, None if cancelled is None else lambda: check_cancelled(cancelled))
 
 
@@ -187,6 +208,7 @@ def _actual(actual, known, board, ratings, view, checkmate_depths):
             decision.pop("mcts_score", None)
             decision.pop("forced_win", None)
             decision.pop("checkmate_depth", None)
+            decision.pop("conditional_checkmate", None)
     result = {
         "step": actual["step"],
         "through_step": actual["through_step"],

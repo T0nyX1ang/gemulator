@@ -182,13 +182,13 @@ def _collect(args, run):
             raise ValueError("The partial sample file is missing or shorter than the saved collection position.")
         with (
             partial.open("r+b" if partial.exists() else "w+b") as data,
-            process_workers(args.jobs, initializer=_start_source, initargs=initializer) as pool,
+            process_workers(args.threads, initializer=_start_source, initargs=initializer) as pool,
         ):
             data.seek(size)
             data.truncate()
             completed = min(groups * group_size, len(cases))
             for index, (item, result) in enumerate(
-                work_results(pool, _collect_games, islice(work, groups, None), jobs=args.jobs),
+                work_results(pool, _collect_games, islice(work, groups, None), jobs=args.threads),
                 groups + 1,
             ):
                 records, choices, mapped, labeled, steps, finished = result

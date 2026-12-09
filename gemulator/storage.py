@@ -221,6 +221,7 @@ class GameStore:
             stats.get("defense"),
             forced_win=stats.get("forced_win") is True,
             checkmate_depth=stats.get("checkmate_depth"),
+            conditional_checkmate=stats.get("conditional_checkmate") is True,
         )
         return {
             "action": action,
@@ -365,7 +366,7 @@ class GameStore:
             self._game["revision"] += 1
             return self._view()
 
-    def begin_ai_step(self, revision, session_id=None, automatic=False):
+    def begin_ai_step(self, revision, session_id=None, automatic=False, *, ignore_defender_blind=False):
         with self._lock:
             self._check_revision(revision, session_id)
             if self._game["phase"] == "finished":
@@ -384,6 +385,7 @@ class GameStore:
                 "session_id": session_id,
                 "view": snapshot(self._game, actor),
                 "level": level,
+                "ignore_defender_blind": ignore_defender_blind,
             }
             self._ai_job = job
             return job
@@ -408,6 +410,7 @@ class GameStore:
                 "defense",
                 "forced_win",
                 "checkmate_depth",
+                "conditional_checkmate",
                 "mcts_score",
             )
             metadata = {key: stats[key] for key in keys if key in stats}
@@ -423,18 +426,20 @@ class GameStore:
             self._ai_job = None
             return self._view()
 
-    def ai_step(self, revision, session_id=None, automatic=False):
-        job = self.begin_ai_step(revision, session_id, automatic)
+    def ai_step(self, revision, session_id=None, automatic=False, *, ignore_defender_blind=False):
+        job = self.begin_ai_step(revision, session_id, automatic, ignore_defender_blind=ignore_defender_blind)
 
         def cancelled():
             with self._lock:
                 return self._ai_job is not job
 
         try:
-            decision = choose_action(job["view"], job["level"], model=self._model, cancelled=cancelled)
+            decision = choose_action(
+                job["view"], job["level"], model=self._model, cancelled=cancelled, ignore_defender_blind=ignore_defender_blind,
+            )
             state = self.complete_ai_step(job, decision)
             if decision.action["action"] == "reserve" and state["phase"] == "return_tokens":
-                return self.ai_step(state["revision"], state["session_id"], automatic)
+                return self.ai_step(state["revision"], state["session_id"], automatic, ignore_defender_blind=ignore_defender_blind)
             return state
         except SearchStopped:
             raise StaleStateError("AI 思考已取消，当前对局已更新。") from None

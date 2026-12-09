@@ -359,6 +359,10 @@ class CheckmateSolverTests(unittest.TestCase):
         game["decks"]["1"] = [hidden]
         future = _Position(game, {"1": (hidden, placeholder), "2": (), "3": ()}, (placeholder,))
         self.assertFalse(search._last_reply_cut(future))
+        relaxed = _Search(1, 0, None, ignore_defender_blind=True)
+        self.assertTrue(relaxed._last_reply_cut(future))
+        self.assertTrue(any(move["action"] == "buy" for _, move in search.plans(future, 1) if move))
+        self.assertFalse(any(move["action"] == "buy" for _, move in relaxed.plans(future, 1) if move))
         assigned = future.swapped(0, placeholder, hidden)
         buy = {"action": "buy", "card_id": hidden, "player_id": 0}
         self.assertEqual(advance(assigned.board, buy)["players"][0]["nobles"], ["n08"])
@@ -429,7 +433,8 @@ class CheckmateSolverTests(unittest.TestCase):
         known = solve_checkmate(view, max_depth=2, jobs=1)
         action = known["proven_actions"][0]["action"]
         steps = checkmate_steps(view, min_depth=3, max_depth=3, classify=True, jobs=2, time_limit=10)
-        _, _, tasks, _, _, deadline, _ = next(steps)
+        _, _, tasks, _, _, deadline, _, ignore_defender_blind = next(steps)
+        self.assertFalse(ignore_defender_blind)
         index = next(i for i, _, move, _ in tasks if move_key(move) == move_key(action))
         with self.assertRaises(StopIteration) as stopped:
             steps.send((1, {index: (CHECKMATE, known["line"])}, 2, True))
@@ -604,6 +609,7 @@ class WinningMoveTests(unittest.TestCase):
         game["decks"]["1"].append(harmless)
         self.assertNotIn("c23", advance(game, buy)["market"]["1"])
         self.assertNotIn(buy, winning_moves(engine.snapshot(game)).values())
+        self.assertNotIn(buy, winning_moves(engine.snapshot(game), ignore_defender_blind=True).values())
 
         row = game["market"]["1"]
         row[row.index("c07")] = game["decks"]["1"].pop()
@@ -611,7 +617,19 @@ class WinningMoveTests(unittest.TestCase):
         self.assertIn(buy, winning_moves(engine.snapshot(game)).values())
         second["reserved"].append(next(cid for cid in game["decks"]["1"] if not CARDS[cid]["points"]))
         game["decks"]["1"].remove(second["reserved"][0])
-        self.assertNotIn(buy, winning_moves(engine.snapshot(game)).values())
+        view = engine.snapshot(game)
+        self.assertNotIn(buy, winning_moves(view).values())
+        self.assertIn(buy, winning_moves(view, ignore_defender_blind=True).values())
+        self.assertNotEqual(solve_checkmate(view, max_depth=1, jobs=1)["status"], CHECKMATE)
+        self.assertEqual(solve_checkmate(view, max_depth=1, jobs=1, ignore_defender_blind=True)["status"], CHECKMATE)
+        with patch.dict(LEVELS, standard=8), patch.dict(CHECKMATE_LIMITS, standard=(1, 0)):
+            decision = choose_action(view, "standard", model=_TakeFirstModel(), ignore_defender_blind=True)
+            replay = analyze_position(view, "standard", model=_TakeFirstModel())
+        self.assertEqual(decision.action, buy)
+        self.assertTrue(decision.stats["conditional_checkmate"])
+        self.assertFalse(decision.stats["forced_win"])
+        self.assertIsNone(decision.stats["value"])
+        self.assertNotEqual(replay["checkmate"]["attack"]["status"], CHECKMATE)
 
     def test_noble_from_a_quiet_reply_can_prevent_a_win(self):
         game = engine.new_game(seed=42)
