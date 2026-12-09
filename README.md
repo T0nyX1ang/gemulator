@@ -107,6 +107,10 @@ uv run --no-dev --extra speedup python -m scripts.train_network arena `
 
 拟合按验证集的策略 KL 散度与价值均方误差之和选择 `checkpoint.json.gz`。`--threads` 控制批内的并行度，同一批梯度合并后执行一次 AdamW。擂台用相同开局交换先后手，可用 `--resume` 接续。
 
+中断后可在原命令末尾加 `--resume`，并保留原目录、输入和训练设置。采集从最近一次写入进度的批次边界继续，通常每约 25 局保存一次。拟合从最近完成的轮次恢复模型、AdamW、学习率和样本顺序，正在进行的轮次会重跑。擂台跳过已写入结果的对局。
+
+`collect`、`fit`、`arena` 和 `evolve` 都接受 `--seed null`。创建任务时从系统随机源取种子，续跑时复用保存的种子。继续拟合时应沿用原来的 `--epochs`，因为总轮数会影响学习率计划。
+
 ### 外部模型示教
 
 `collect` 和 `arena` 可通过 `--adapter` 使用外部策略。适配器是包含 `create_adapter(*args)` 的 Python 文件，参数通过可重复的 `--adapter-arg` 传入。适配器实现 `analyze_batch(positions, *, simulations, prior_weight)`，接收一批 `(行动方视角, 合法动作, 搜索种子)`，按顺序返回 `(动作概率, 行动方估值, 已映射动作数)`，也可用 `--deps` 指定已有依赖目录。它沿用等价换币的概率合并，以及购牌与选贵族的条件概率组合。

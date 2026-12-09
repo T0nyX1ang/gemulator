@@ -4,8 +4,10 @@ import gzip
 import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from importlib.util import find_spec
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -25,7 +27,7 @@ from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, binary_model_bytes, depl
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings
 from gemulator.ai.runtime import LEVELS
 from gemulator.ai.training.arena import arena
-from gemulator.ai.training.data import _collect_games, example_counts, iter_examples
+from gemulator.ai.training.data import _collect_games, collect, example_counts, iter_examples
 from gemulator.ai.training.evolve import _play, _promoted
 from gemulator.catalog import CARDS, COLORS
 from gemulator.engine import new_game, snapshot
@@ -265,11 +267,124 @@ class EntityTests(unittest.TestCase):
                 progress = result.with_suffix(".partial.json")
                 progress.write_text(json.dumps(dict(original, games=original["games"][:2])), encoding="utf-8")
                 args.resume = True
+                args.seed = None
                 worker.reset_mock()
                 arena(args)
                 self.assertEqual(worker.call_count, 2)
                 self.assertEqual(json.loads(result.read_text(encoding="utf-8")), original)
                 self.assertFalse(progress.exists())
+
+    def test_collect_resume_keeps_completed_groups_and_random_seed(self):
+        calls = []
+
+        def results(pool, job, work, **options):
+            for item in work:
+                calls.append(item)
+                examples = [[split, [0] * 324, [-1] * 3, [1], [1], 0] for _, split in item]
+                yield item, (examples, len(item), len(item), len(item), len(item), len(item))
+                if not args.resume:
+                    raise KeyboardInterrupt
+
+        with TemporaryDirectory() as directory:
+            run = Path(directory)
+            adapter = run / "adapter.py"
+            adapter.write_text("", encoding="utf-8")
+            args = SimpleNamespace(
+                run=run,
+                adapter=adapter,
+                adapter_arg=[],
+                games=25,
+                validation_games=2,
+                seed=None,
+                simulations=0,
+                deep_simulations=0,
+                deep_positions=4,
+                search_batch=12,
+                rollout_batch=25,
+                jobs=1,
+                resume=False,
+                overwrite=False,
+            )
+            with (
+                patch("gemulator.ai.training.data.process_workers", return_value=nullcontext()),
+                patch("gemulator.ai.training.data.work_results", side_effect=results),
+                patch("builtins.print"),
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    collect(args)
+                saved = json.loads((run / "collection.resume.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["groups"], 1)
+                with (run / "examples.partial.jsonl.gz").open("ab") as stream:
+                    stream.write(b"uncommitted tail")
+                args.resume = True
+                collect(args)
+                collect(args)
+            rows = list(iter_examples(run / "examples.jsonl.gz"))
+            self.assertEqual([row[0] for row in rows], ["train"] * 25 + ["validation"] * 2)
+            self.assertEqual([len(item) for item in calls], [25, 2])
+            seeds = Random(saved["settings"]["seed"]).sample(range(2**31), 27)
+            self.assertEqual([seed for item in calls for seed, _ in item], seeds)
+
+    @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
+    def test_fit_resume_restores_optimizer_and_shuffle(self):
+        from gemulator.ai.backend.numpy_training import read_fit_state
+        from gemulator.ai.training import fit as training
+
+        board = new_game(seed=16)
+        slots = noble_slots(board)
+        actions = action_indices(board, legal_moves(board), slots)
+        state = encode_entity_board(board)
+        routing = noble_entities(board, slots)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            samples = root / "samples.jsonl.gz"
+            with gzip.open(samples, "wt", encoding="utf-8") as stream:
+                for index in range(5):
+                    policy = [int(column == index) for column in range(len(actions))]
+                    row = ["train" if index < 4 else "validation", state, routing, actions, policy, index / 10]
+                    stream.write(json.dumps(row) + "\n")
+            args = SimpleNamespace(
+                run=root / "interrupted",
+                seed=None,
+                examples=[samples],
+                initial=DEFAULT_MODEL,
+                epochs=2,
+                batch_size=2,
+                threads=1,
+                learning_rate=0.0001,
+                replay=None,
+                replay_count=10,
+                primary_repeat=1,
+                resume=False,
+            )
+            batches = training._batches
+
+            def interrupt(*positional, epoch=None):
+                if epoch == 2:
+                    raise KeyboardInterrupt
+                return batches(*positional, epoch=epoch)
+
+            with patch("builtins.print"):
+                with patch.object(training, "_batches", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+                    training.fit(args)
+                args.resume = True
+                training.fit(args)
+                resumed = json.loads((args.run / "fit.json").read_text(encoding="utf-8"))
+                clean_run = root / "clean"
+                args.run, args.seed, args.resume = clean_run, resumed["seed"], False
+                training.fit(args)
+            clean = json.loads((clean_run / "fit.json").read_text(encoding="utf-8"))
+            for report in (resumed, clean):
+                for step in report["history"]:
+                    del step["seconds"]
+            self.assertEqual(resumed["history"], clean["history"])
+            saved, resumed_state = read_fit_state(root / "interrupted" / "fit.resume.npz")
+            _, clean_state = read_fit_state(clean_run / "fit.resume.npz")
+            self.assertEqual(saved["settings"]["seed"], clean["seed"])
+            self.assertEqual(resumed_state.keys(), clean_state.keys())
+            for key, value in resumed_state.items():
+                if key != "metadata":
+                    self.assertEqual(value.tobytes(), clean_state[key].tobytes(), key)
 
     def test_sampled_replay_uses_only_training_positions(self):
         with TemporaryDirectory() as directory:

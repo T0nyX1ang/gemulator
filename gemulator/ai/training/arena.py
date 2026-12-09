@@ -1,6 +1,5 @@
 """Run paired matches against an entity checkpoint or an external adapter."""
 
-import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -10,7 +9,7 @@ from time import perf_counter
 from gemulator.ai.mcts.checkpoint import load_model
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, terminal_winners
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
-from gemulator.ai.training.files import write_json
+from gemulator.ai.training.files import file_hash, run_seed, write_json
 from gemulator.ai.training.workers import check_worker_cancelled, process_workers, work_results, worker_cancelled
 from gemulator.compat import asdict
 from gemulator.engine import new_game, score, snapshot
@@ -97,14 +96,6 @@ def _record(games):
     return {"wins": wins, "losses": len(games) - wins - draws, "draws": draws}
 
 
-def _file_hash(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def arena(args, *, search_settings=None):
     name = "adapter" if args.adapter is not None else "reference"
     if (args.adapter is None) == (args.reference is None) or args.opponent not in (None, name):
@@ -112,36 +103,39 @@ def arena(args, *, search_settings=None):
     if args.adapter_arg and args.adapter is None:
         raise ValueError("--adapter-arg requires --adapter.")
     checkpoint = args.checkpoint or args.run / "checkpoint.json.gz"
-    seeds = Random(args.seed).sample(range(2**31), args.pairs)
-    cases = [(name, seed, seat) for seed in seeds for seat in (0, 1)]
     student_budget = args.student_simulations or args.simulations
+    budget = str(student_budget) if student_budget == args.simulations else f"{student_budget}-vs-{args.simulations}"
+    result = args.run / f"arena-{name}-{budget}.json"
+    progress = result.with_suffix(".partial.json")
+    saved = None
+    if args.resume:
+        source = progress if progress.exists() else result
+        saved = json.loads(source.read_text(encoding="utf-8"))
+    seed = run_seed(args.seed, saved["seed"] if saved else None)
+    seeds = Random(seed).sample(range(2**31), args.pairs)
+    cases = [(name, game_seed, seat) for game_seed in seeds for seat in (0, 1)]
     initargs = (checkpoint, args.reference, args.adapter, args.adapter_arg, student_budget, args.simulations, search_settings)
     setup = {
         "opponents": [name],
         "simulations": args.simulations,
         "student_simulations": student_budget,
-        "seed": args.seed,
+        "seed": seed,
         "seeds": seeds,
-        "student_sha256": _file_hash(checkpoint),
+        "student_sha256": file_hash(checkpoint),
     }
     if args.adapter is not None:
         setup.update(
-            adapter_sha256=_file_hash(args.adapter),
+            adapter_sha256=file_hash(args.adapter),
             adapter_args=list(args.adapter_arg),
-            adapter_files={arg: _file_hash(Path(arg)) for arg in args.adapter_arg if Path(arg).is_file()},
+            adapter_files={arg: file_hash(Path(arg)) for arg in args.adapter_arg if Path(arg).is_file()},
         )
     if args.reference is not None:
-        setup["reference_sha256"] = _file_hash(args.reference)
+        setup["reference_sha256"] = file_hash(args.reference)
     if search_settings is not None:
         setup["search"] = asdict(search_settings)
-    budget = str(student_budget) if student_budget == args.simulations else f"{student_budget}-vs-{args.simulations}"
-    result = args.run / f"arena-{name}-{budget}.json"
-    progress = result.with_suffix(".partial.json")
     completed = {}
     report = dict(setup, games=[], totals={})
-    if args.resume:
-        source = progress if progress.exists() else result
-        saved = json.loads(source.read_text(encoding="utf-8"))
+    if saved is not None:
         if any(saved.get(key) != value for key, value in setup.items()):
             raise ValueError("Arena seeds, models, and simulation settings must match to resume.")
         games = saved["games"]

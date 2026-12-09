@@ -1,8 +1,11 @@
 """Small standard-library helpers shared by the offline trainer and workers."""
 
+import hashlib
 import json
 import os
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from random import SystemRandom
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -42,13 +45,47 @@ def atomic_write_bytes(path, data):
         # A failed replace leaves both the valid old checkpoint and the fully
         # written new temp for recovery. Never mask the original I/O exception.
         if not complete:
-            try:
+            with suppress(OSError):
                 temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
 
 
 def write_json(path, value):
     """Serialize before touching disk, then atomically save with bounded retry."""
     data = (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
     atomic_write_bytes(path, data)
+
+
+def file_hash(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def run_seed(seed, saved=None):
+    if seed is not None:
+        return seed
+    return SystemRandom().getrandbits(64) if saved is None else saved
+
+
+@contextmanager
+def run_lock(path):
+    """Prevent concurrent writers. The OS releases the lock on process exit."""
+    with path.open("a+b") as stream:
+        if os.name == "nt":
+            import msvcrt
+
+            stream.seek(0)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as error:
+                raise ValueError(f"Another process is using {path}.") from error
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise ValueError(f"Another process is using {path}.") from error
+        yield

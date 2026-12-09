@@ -3,10 +3,8 @@
 import gzip
 import json
 from argparse import BooleanOptionalAction
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
 from math import isfinite
-from os import name as os_name
 from pathlib import Path
 from random import Random, SystemRandom
 from tempfile import NamedTemporaryFile
@@ -18,7 +16,7 @@ from gemulator.ai.mcts.board import encode_entity_board, noble_entities
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, load_model, state_bytes
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, terminal_winners
 from gemulator.ai.training.arena import arena
-from gemulator.ai.training.files import _replace_with_retry, atomic_write_bytes, write_json
+from gemulator.ai.training.files import _replace_with_retry, atomic_write_bytes, run_lock, write_json
 from gemulator.ai.training.fit import fit
 from gemulator.ai.training.workers import process_workers, work_results, worker_cancelled
 from gemulator.engine import new_game, snapshot
@@ -167,29 +165,6 @@ def _collect(directory, champion, training, search, seed, jobs):
     return result
 
 
-@contextmanager
-def _run_lock(directory):
-    # A file lock is released even if the training process is terminated.
-    path = directory / ".evolve.lock"
-    with path.open("a+b") as stream:
-        if os_name == "nt":
-            import msvcrt
-
-            stream.seek(0)
-            try:
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError as error:
-                raise ValueError(f"Evolution is already running in {directory}.") from error
-        else:
-            import fcntl
-
-            try:
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise ValueError(f"Evolution is already running in {directory}.") from error
-        yield
-
-
 def _event(event, **fields):
     print(json.dumps(dict(event=event, **fields), allow_nan=False), flush=True)
 
@@ -221,7 +196,7 @@ def evolve(args):
     load_numpy(threads=1)
     run = args.run.resolve()
     run.mkdir(parents=True, exist_ok=True)
-    with _run_lock(run):
+    with run_lock(run / ".evolve.lock"):
         _evolve(args, run)
 
 
@@ -285,6 +260,7 @@ def _evolve(args, run):
             fit(
                 SimpleNamespace(
                     run=fitted,
+                    resume=(fitted / "fit.resume.npz").exists(),
                     initial=champion,
                     examples=paths,
                     replay=None,

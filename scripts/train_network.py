@@ -21,6 +21,10 @@ def _nonnegative(value):
     return value
 
 
+def _seed(value):
+    return None if value.lower() == "null" else _nonnegative(value)
+
+
 def _adapter(parser, *, required=False):
     parser.add_argument("--adapter", type=Path, required=required, help="Python file that provides create_adapter(*args)")
     parser.add_argument("--adapter-arg", action="append", default=[], help="Positional argument passed to the adapter factory")
@@ -47,7 +51,9 @@ def main(argv=None):
     )
     collect.add_argument("--rollout-batch", type=_positive, default=4, help="Concurrent games per data collection process")
     collect.add_argument("--jobs", type=_positive, default=4)
-    collect.add_argument("--overwrite", action="store_true")
+    collect_mode = collect.add_mutually_exclusive_group()
+    collect_mode.add_argument("--overwrite", action="store_true")
+    collect_mode.add_argument("--resume", action="store_true", help="Continue from the saved collection batches")
     fit = commands.add_parser("fit", help="Fit the entity checkpoint to labeled positions")
     fit.add_argument("--epochs", type=_nonnegative, default=8, help="Use zero with --initial to evaluate a checkpoint")
     fit.add_argument("--batch-size", type=_positive, default=64)
@@ -60,6 +66,7 @@ def main(argv=None):
     fit.add_argument("--replay", type=Path, help="Mix in training positions from a separate collection")
     fit.add_argument("--replay-count", type=_positive, default=8192, help="Maximum training positions sampled from replay")
     fit.add_argument("--primary-repeat", type=_positive, default=1, help="Weight primary positions more heavily than replay")
+    fit.add_argument("--resume", action="store_true", help="Restore the latest saved epoch and AdamW state")
     arena = commands.add_parser("arena", help="Compare the fitted model over paired openings")
     _adapter(arena)
     arena.add_argument("--pairs", type=_positive, default=4)
@@ -76,7 +83,12 @@ def main(argv=None):
     add_arguments(evolve, _positive)
     for command in (collect, fit, arena, evolve):
         command.add_argument("--run", type=Path, required=True)
-        command.add_argument("--seed", type=_nonnegative, default=None if command is evolve else 872030)
+        command.add_argument(
+            "--seed",
+            type=_seed,
+            default=None if command is evolve else 872030,
+            help="Opening or training seed; null uses system randomness and reuses the saved seed on resume",
+        )
         command.add_argument(
             "--deps", type=Path, action="append", default=[], help="Add an existing offline dependency directory"
         )

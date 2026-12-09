@@ -1,6 +1,8 @@
 """Batched CPU training for the entity model with NumPy and BLAS."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from math import isfinite, sqrt
 
 import numpy as np
@@ -236,6 +238,34 @@ class Trainer:
     def __exit__(self, *_error):
         self.pool.shutdown(cancel_futures=True)
 
+    def resume_bytes(self, metadata, best):
+        state = {f"weight/{name}": value for name, value in self.parameters.items()}
+        for name, (first, second, steps) in self.optimizer.moments.items():
+            state[f"first/{name}"] = first
+            state[f"second/{name}"] = second
+            state[f"step/{name}"] = np.asarray(steps)
+        buffer = BytesIO()
+        np.savez(
+            buffer,
+            **state,
+            metadata=np.asarray(json.dumps(dict(metadata, rate=self.optimizer.learning_rate), allow_nan=False)),
+            best=np.frombuffer(best or b"", dtype=np.uint8),
+        )
+        return buffer.getvalue()
+
+    def restore(self, state):
+        for name, value in self.parameters.items():
+            np.copyto(value, state[f"weight/{name}"], casting="no")
+            if f"step/{name}" in state:
+                self.optimizer.moments[name] = (
+                    state[f"first/{name}"],
+                    state[f"second/{name}"],
+                    state[f"step/{name}"].item(),
+                )
+        metadata = json.loads(state["metadata"].item())
+        self.optimizer.learning_rate = metadata["rate"]
+        return metadata, state["best"].tobytes()
+
     def batch(self, data, rows, *, training):
         count = len(rows)
         # Small shards spend more time building policy routes than running matrix operations.
@@ -264,6 +294,11 @@ class Trainer:
         if training:
             self.optimizer.step(self.parameters, gradients)
         return metrics
+
+
+def read_fit_state(path):
+    with np.load(path, allow_pickle=False) as archive:
+        return json.loads(archive["metadata"].item()), dict(archive)
 
 
 def array(value):

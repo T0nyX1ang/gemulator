@@ -8,7 +8,7 @@ from time import perf_counter
 from gemulator.ai.backend.numpy_inference import load_numpy
 from gemulator.ai.mcts.checkpoint import state_bytes
 from gemulator.ai.training.data import example_counts, iter_examples
-from gemulator.ai.training.files import atomic_write_bytes, write_json
+from gemulator.ai.training.files import atomic_write_bytes, file_hash, run_lock, run_seed, write_json
 
 
 def _prepare(paths, replay, replay_count, rng, *, max_examples=None):
@@ -103,22 +103,82 @@ def fit(args, *, select_initial=True, max_examples=None):
         raise ValueError("Provide a positive learning rate.")
     if args.epochs == 0 and not args.initial:
         raise ValueError("Evaluation without fitted epochs requires --initial.")
-    load_numpy(threads=1)
-    from gemulator.ai.backend.numpy_training import Trainer, export_model, initialize
+    args.run.mkdir(parents=True, exist_ok=True)
+    with run_lock(args.run / ".fit.lock"):
+        _fit(args, select_initial, max_examples)
 
-    weights, heads = initialize(args.seed, args.initial)
+
+def _fit(args, select_initial, max_examples):
+    load_numpy(threads=1)
+    from gemulator.ai.backend.numpy_training import Trainer, initialize, read_fit_state
+
+    progress = args.run / "fit.resume.npz"
+    report_path = args.run / "fit.json"
+    output = args.run / "checkpoint.json.gz"
+    saved, state = read_fit_state(progress) if getattr(args, "resume", False) else (None, None)
+    seed = run_seed(args.seed, saved["settings"]["seed"] if saved else None)
     paths = args.examples or [args.run / "examples.jsonl.gz"]
+    inputs = [*paths, args.replay] if args.replay else paths
+    file_paths = {path.resolve() for path in inputs}
+    file_paths.update(
+        path.with_name("collection.json")
+        for path in tuple(file_paths)
+        if path.name == "examples.jsonl.gz" and path.with_name("collection.json").is_file()
+    )
+    settings = {
+        key: getattr(args, key)
+        for key in ("epochs", "batch_size", "threads", "learning_rate", "replay_count", "primary_repeat")
+    }
+    settings.update(
+        seed=seed,
+        datasets=[str(path.resolve()) for path in paths],
+        replay=str(args.replay.resolve()) if args.replay else None,
+        initial=str(args.initial.resolve()) if args.initial else None,
+        inputs={str(path): file_hash(path) for path in file_paths},
+        select_initial=select_initial,
+        max_examples=max_examples,
+    )
+    if saved and saved["settings"] != settings:
+        raise ValueError("Fitting settings or sample files changed since the saved run.")
+    weights, heads = initialize(seed, None if saved else args.initial)
+    with Trainer(weights, heads, args.learning_rate, args.threads) as trainer:
+        best = None
+        checkpoint = b""
+        metrics = None
+        if saved:
+            metadata, checkpoint = trainer.restore(state)
+            metrics, best = metadata["report"], metadata["best"]
+            del state
+            if checkpoint and (not output.exists() or output.read_bytes() != checkpoint):
+                atomic_write_bytes(output, checkpoint)
+            if metrics is not None:
+                write_json(report_path, metrics)
+                print(
+                    json.dumps({"event": "fit_resumed", "completed_epochs": len(metrics["history"]) - 1, "seed": seed}),
+                    flush=True,
+                )
+                if len(metrics["history"]) == args.epochs + 1:
+                    return
+        else:
+            atomic_write_bytes(progress, trainer.resume_bytes({"settings": settings, "report": None, "best": None}, b""))
+        _fit_epochs(args, trainer, settings, paths, best, checkpoint, metrics, progress, report_path, output)
+
+
+def _fit_epochs(args, trainer, settings, paths, best, checkpoint, metrics, progress, report_path, output):
+    from gemulator.ai.backend.numpy_training import export_model
+
+    seed = settings["seed"]
     prepared_at = perf_counter()
     train, validation, primary_count = _prepare(
         paths,
         args.replay,
         args.replay_count,
-        Random(f"replay:{args.seed}"),
-        max_examples=max_examples,
+        Random(f"replay:{seed}"),
+        max_examples=settings["max_examples"],
     )
     train_indices = list(range(len(train.examples))) + list(range(primary_count)) * (args.primary_repeat - 1)
     validation_indices = list(range(len(validation.examples)))
-    metrics = {
+    metrics = metrics or {
         "history": [],
         "initialization": "checkpoint" if args.initial else "random",
         "training_examples": len(train.examples),
@@ -128,29 +188,37 @@ def fit(args, *, select_initial=True, max_examples=None):
         "primary_repeat": args.primary_repeat,
         "datasets": [str(path) for path in paths],
         "replay_dataset": str(args.replay) if args.replay else None,
-        "seed": args.seed,
+        "seed": seed,
         "batch_size": args.batch_size,
         "initial_learning_rate": args.learning_rate,
         "preparation_seconds": round(perf_counter() - prepared_at, 2),
     }
-    rng = Random(args.seed)
-    best = float("inf")
-    started = perf_counter()
-    output = args.run / "checkpoint.json.gz"
-    with Trainer(weights, heads, args.learning_rate, args.threads) as trainer:
-        for epoch in range(args.epochs + 1):
-            training = None
-            if epoch:
-                rng.shuffle(train_indices)
-                training = _batches(train, train_indices, args.batch_size, trainer, epoch=epoch)
-                trainer.optimizer.learning_rate = args.learning_rate * (0.2 + 0.8 * (1 - epoch / args.epochs))
-            result = _batches(validation, validation_indices, args.batch_size, trainer)
-            objective = result["policy_kl"] + result["value_mse"]
-            if args.epochs and (epoch or (args.initial and select_initial)) and objective < best:
-                best = objective
-                metrics["selected_epoch"] = epoch
-                atomic_write_bytes(output, state_bytes(export_model(weights, heads)))
-            point = {"epoch": epoch, "training": training, "validation": result, "seconds": round(perf_counter() - started, 2)}
-            metrics["history"].append(point)
-            write_json(args.run / "fit.json", metrics)
-            print(json.dumps(dict(event="fit", **point)), flush=True)
+    rng = Random(seed)
+    first_epoch = len(metrics["history"])
+    for _ in range(1, first_epoch):
+        rng.shuffle(train_indices)
+    elapsed = metrics["history"][-1]["seconds"] if first_epoch else 0
+    started = perf_counter() - elapsed
+    for epoch in range(first_epoch, args.epochs + 1):
+        training = None
+        if epoch:
+            rng.shuffle(train_indices)
+            training = _batches(train, train_indices, args.batch_size, trainer, epoch=epoch)
+            trainer.optimizer.learning_rate = args.learning_rate * (0.2 + 0.8 * (1 - epoch / args.epochs))
+        result = _batches(validation, validation_indices, args.batch_size, trainer)
+        objective = result["policy_kl"] + result["value_mse"]
+        improved = (
+            args.epochs and (epoch or (args.initial and settings["select_initial"])) and (best is None or objective < best)
+        )
+        if improved:
+            best = objective
+            metrics["selected_epoch"] = epoch
+            checkpoint = state_bytes(export_model(trainer.weights, trainer.heads))
+        point = {"epoch": epoch, "training": training, "validation": result, "seconds": round(perf_counter() - started, 2)}
+        metrics["history"].append(point)
+        metadata = {"settings": settings, "report": metrics, "best": best}
+        atomic_write_bytes(progress, trainer.resume_bytes(metadata, checkpoint))
+        if improved:
+            atomic_write_bytes(output, checkpoint)
+        write_json(report_path, metrics)
+        print(json.dumps(dict(event="fit", **point)), flush=True)
