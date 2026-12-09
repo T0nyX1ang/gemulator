@@ -1,0 +1,421 @@
+"""MCTS, entity model inference, and training data."""
+
+import gzip
+import json
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from gemulator import engine
+from gemulator.ai import analyze_position
+from gemulator.ai.mcts.action_ids import INDEXED_ACTIONS, action_indices, noble_slots
+from gemulator.ai.mcts.board import (
+    MARKET_ENTITY,
+    encode_entity_board,
+    entity_inputs,
+    noble_entities,
+    position_key,
+    prepare_draw,
+)
+from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, binary_model_bytes, deployment_bytes, load_model
+from gemulator.ai.mcts.search import MCTSSearch, SearchSettings
+from gemulator.ai.runtime import LEVELS
+from gemulator.ai.training.arena import arena
+from gemulator.ai.training.data import _collect_games, example_counts, iter_examples
+from gemulator.ai.training.evolve import _play, _promoted
+from gemulator.catalog import CARDS, COLORS
+from gemulator.engine import new_game, snapshot
+from gemulator.rules import advance, legal_moves
+from tests.scenarios import act, give_tokens, grant, mixed_reservation_position
+
+
+class _FixedModel:
+    def predict_position(self, board, actions, slots):
+        return tuple([1 / len(actions)] * len(actions)), (0.25, -0.2)
+
+
+class MCTSTests(unittest.TestCase):
+    def test_replay_public_win_rate_agrees_across_seats_without_revealing_blind_reserves(self):
+        game = act(mixed_reservation_position(), "take", tokens={"red": 2})
+        public_card, hidden = game["players"][1]["reserved"]
+        public = engine.snapshot(game, 0)
+        self.assertEqual(public["players"][1]["reserved"][0]["id"], public_card)
+        self.assertTrue(public["players"][1]["reserved"][1]["hidden"])
+        shared = analyze_position(public, "standard")
+        private = analyze_position(engine.snapshot(game, 1), "standard")
+        self.assertEqual(shared["win_rate"], private["win_rate"])
+        self.assertAlmostEqual(sum(shared["win_rate"]["probabilities"]), 1)
+        self.assertNotIn(hidden, shared["cards"])
+        self.assertTrue(all(item["action"].get("card_id") != hidden for item in shared["actions"]))
+
+    def test_replay_converts_root_value_and_actual_q_from_the_acting_seat(self):
+        game = act(engine.new_game(seed=53), "take", tokens={"red": 2})
+        move = next(move for move in legal_moves(game) if move["action"] == "take")
+        actual = {"step": 2, "through_step": 2, "action": move, "followups": [], "complete": True}
+        with patch.dict(LEVELS, standard=2):
+            report = analyze_position(engine.snapshot(game), "standard", model=_FixedModel(), actual_operation=actual)
+        self.assertEqual(report["actor"], 1)
+        self.assertEqual(report["win_rate"], {"method": "mcts", "probabilities": [0.5, 0.5, 0.0]})
+        self.assertAlmostEqual(report["root_value"], 0.0)
+        played = report["actual_operation"]
+        self.assertEqual((played["status"], played["visits"], played["score"]), ("scored", 1, -22.5))
+        self.assertAlmostEqual(played["q"], -0.225)
+        self.assertAlmostEqual(played["win_probability"], 0.3875)
+        unvisited = [item for item in report["actions"] if item["visits"] == 0]
+        self.assertTrue(unvisited)
+        self.assertTrue(all(item["q"] is None and item["win_probability"] is None for item in unvisited))
+
+    def test_replay_spends_floor_on_blind_reservation_before_its_return(self):
+        game = engine.new_game(seed=53)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        game["players"][1]["reserved"] = [game["decks"]["1"].pop()]
+        move = {"action": "reserve", "level": 2, "player_id": 0}
+        returned = {"action": "return_tokens", "tokens": {"gold": 1}, "player_id": 0}
+        actual = {"step": 1, "through_step": 1, "action": move, "followups": [returned], "complete": True}
+        with patch.dict(LEVELS, standard=17):
+            report = analyze_position(engine.snapshot(game), "standard", model=_FixedModel(), actual_operation=actual)
+        played = report["actual_operation"]
+        self.assertEqual(report["stats"]["simulations"], 17)
+        self.assertEqual(report["stats"]["played_visit_floor"], 3)
+        self.assertGreaterEqual(played["visits"], 3)
+        self.assertEqual((played["status"], played["expected"], played["followups"]), ("scored", True, [returned]))
+        self.assertEqual(played["q"], report["decks"]["2"]["q"])
+        self.assertAlmostEqual(played["win_probability"], (1 + played["q"]) / 2)
+        self.assertEqual(sum(item["visits"] for item in report["actions"]), 14)
+
+    def test_full_hand_actions_and_hidden_reservations(self):
+        game = engine.new_game(seed=53)
+        for color in COLORS:
+            game["players"][0]["tokens"][color] = 2
+            game["bank"][color] -= 2
+        other = engine.new_game(seed=53)
+        other["bank"] = game["bank"].copy()
+        other["players"][0]["tokens"] = game["players"][0]["tokens"].copy()
+        game["players"][1]["reserved"] = [game["decks"]["1"].pop()]
+        other["players"][1]["reserved"] = [other["decks"]["1"].pop(0)]
+        self.assertNotEqual(game["players"][1]["reserved"], other["players"][1]["reserved"])
+        settings = SearchSettings(simulations=24, worlds=12)
+        results = [
+            MCTSSearch(_FixedModel(), settings=settings, seed=3).search(engine.snapshot(position))
+            for position in (game, other)
+        ]
+        first, second = results
+        self.assertEqual(first.decision.action, second.decision.action)
+        self.assertEqual(first.policy_target, second.policy_target)
+        self.assertEqual(first.q, second.q)
+        self.assertEqual(first.decision.stats["samples"], 12)
+        exported = engine.snapshot(other)
+        exported["players"][1]["reserved"] = engine.snapshot(other, 1)["players"][1]["reserved"]
+        sanitized = MCTSSearch(_FixedModel(), settings=settings, seed=3).search(exported)
+        self.assertEqual(sanitized.policy_target, first.policy_target)
+        plans = legal_moves(game)
+        for plan in plans:
+            self.assertIn(plan["action"], ("take", "reserve", "buy"))
+            child = advance(game, plan)
+            if plan["action"] == "take":
+                self.assertEqual(sum(plan["return_tokens"].values()), 3)
+            elif plan["action"] == "reserve":
+                self.assertNotIn("return_tokens", plan)
+                self.assertEqual(child["phase"], "return_tokens")
+                self.assertEqual(child["current_player"], 0)
+                child = advance(child, legal_moves(child)[0])
+            self.assertEqual(child["current_player"], 1)
+            self.assertLessEqual(sum(child["players"][0]["tokens"].values()), 10)
+        self.assertAlmostEqual(sum(first.policy_target), 1)
+        self.assertGreater(len(first.action_specs), 81)
+
+    def test_full_hand_merges_equivalent_exchanges_before_scoring(self):
+        game = engine.new_game(seed=15)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        raw = tuple(legal_moves(game, distinct=False))
+        moves = tuple(legal_moves(game))
+        self.assertEqual((len(raw), len(moves)), (348, 119))
+        self.assertEqual(
+            [move for move in raw if move["action"] != "take"], [move for move in moves if move["action"] != "take"]
+        )
+        self.assertEqual(
+            {position_key(advance(game, move)) for move in raw}, {position_key(advance(game, move)) for move in moves}
+        )
+        indices = action_indices(game, moves, noble_slots(game))
+        self.assertEqual(len(set(indices)), len(moves))
+        self.assertTrue(all(0 <= index < INDEXED_ACTIONS for index in indices))
+
+    def test_indexed_noble_and_payment_choices_follow_the_card_slot(self):
+        game = engine.new_game(seed=8)
+        game["nobles"] = ["n07", "n10", "n00"]
+        card = "c29"
+        row, deck = game["market"]["1"], game["decks"]["1"]
+        if card not in row:
+            deck[deck.index(card)], row[0] = row[0], card
+        for color, count in (("white", 2), ("blue", 3), ("green", 3), ("black", 3)):
+            available = [
+                cid for cid, details in CARDS.items() if cid != card and details["bonus"] == color and not details["points"]
+            ]
+            for cid in available[:count]:
+                grant(game, 0, cid)
+        give_tokens(game, 0, {"red": 1, "gold": 1})
+        moves = [move for move in legal_moves(game) if move.get("card_id") == card and move["action"] == "buy"]
+        slots = noble_slots(game)
+        indices = action_indices(game, moves, slots)
+        self.assertEqual(len(set(indices)), 4)
+        for move in moves:
+            after = advance(game, move)
+            self.assertEqual(after["players"][0]["nobles"], [move["followups"][0]["noble_id"]])
+
+    def test_seeded_draw_is_invariant_to_deck_order(self):
+        game = engine.new_game(seed=53)
+        alternate = {**game, "decks": {**game["decks"], "2": game["decks"]["2"][::-1]}}
+        plan = {"action": "reserve", "level": 2, "player_id": 0}
+        prepared = prepare_draw(game, plan, 31416)
+        shuffled = prepare_draw(alternate, plan, 31416)
+        self.assertEqual(prepared["decks"]["2"][-1], shuffled["decks"]["2"][-1])
+        self.assertEqual(position_key(game), position_key(alternate))
+        self.assertEqual(len(game["decks"]["2"]), 26)
+
+
+class EntityTests(unittest.TestCase):
+    def test_fp32_checkpoint_round_trip(self):
+        original = load_model(DEFAULT_MODEL)
+        packed = binary_model_bytes(original)
+        self.assertEqual(gzip.decompress(DEFAULT_MODEL.read_bytes()), packed)
+        self.assertEqual(deployment_bytes(DEFAULT_MODEL), DEFAULT_MODEL.read_bytes())
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "model.bin"
+            path.write_bytes(packed)
+            self.assertEqual(load_model(path).to_dict(), original.to_dict())
+            path.write_bytes(packed[:-4])
+            with self.assertRaises(ValueError):
+                load_model(path)
+
+    def test_batched_rollouts_keep_whole_game_samples_and_seeds(self):
+        checked = []
+
+        class Adapter:
+            def analyze_batch(self, positions, *, simulations, prior_weight):
+                checked.extend(view for view, _, _ in positions)
+                return [(tuple(1 / len(moves) for _ in moves), 0.0, len(moves)) for _, moves, _ in positions]
+
+        cases = [(31, "train"), (32, "validation"), (33, "train")]
+        with patch("gemulator.ai.training.data._worker", (Adapter(), 2, 0, 4, 12)):
+            individual = [_collect_games([case]) for case in cases]
+            batch = _collect_games(cases)
+        self.assertEqual(batch[0], [row for game, *_ in individual for row in game])
+        self.assertEqual(batch[1:], tuple(map(sum, zip(*(game[1:] for game in individual), strict=True))))
+        self.assertTrue(checked)
+        self.assertTrue(all(view["viewer"] == view["current_player"] and "decks" not in view for view in checked))
+
+    def test_selfplay_labels_actor_visible_positions_and_draws(self):
+        class UniformModel:
+            def predict_position(self, board, actions, slots):
+                return (1 / len(actions),) * len(actions), (0.6, -0.6)
+
+        search = SearchSettings(simulations=1, worlds=1, max_turns=2, full_probability=1)
+        examples, capped = _play((31, "validation"), UniformModel(), search, 1)
+        self.assertTrue(capped)
+        self.assertEqual(len(examples), 2)
+        self.assertEqual(examples[0][1], encode_entity_board(new_game(seed=31)))
+        for seat, (split, state, _, actions, policy, value) in enumerate(examples):
+            self.assertEqual(split, "validation")
+            self.assertEqual(state[321], seat)
+            self.assertEqual(len(actions), len(policy))
+            self.assertAlmostEqual(sum(policy), 1)
+            self.assertAlmostEqual(value, 0.3)
+
+    def test_evolution_uses_decisive_arena_results(self):
+        self.assertTrue(_promoted({"wins": 6, "losses": 4, "draws": 20}, 0.60))
+        self.assertFalse(_promoted({"wins": 6, "losses": 5, "draws": 0}, 0.60))
+        self.assertFalse(_promoted({"wins": 0, "losses": 0, "draws": 30}, 0.60))
+
+    def test_arena_resume_only_replays_missing_cases(self):
+        def play(case):
+            opponent, seed, seat = case
+            return {"opponent": opponent, "seed": seed, "student_seat": seat, "winners": [seat]}
+
+        with TemporaryDirectory() as directory:
+            run = Path(directory)
+            checkpoint = run / "model.json.gz"
+            checkpoint.write_bytes(b"reference checkpoint")
+            args = SimpleNamespace(
+                run=run,
+                checkpoint=checkpoint,
+                reference=checkpoint,
+                opponent="reference",
+                adapter=None,
+                adapter_arg=[],
+                pairs=2,
+                seed=543,
+                simulations=20,
+                student_simulations=None,
+                jobs=2,
+                resume=False,
+            )
+            with (
+                patch("gemulator.ai.training.arena.process_workers", ThreadPoolExecutor),
+                patch("gemulator.ai.training.arena._init_arena"),
+                patch("gemulator.ai.training.arena._play", side_effect=play) as worker,
+                patch("builtins.print"),
+            ):
+                arena(args)
+                result = run / "arena-reference-20.json"
+                original = json.loads(result.read_text(encoding="utf-8"))
+                progress = result.with_suffix(".partial.json")
+                progress.write_text(json.dumps(dict(original, games=original["games"][:2])), encoding="utf-8")
+                args.resume = True
+                worker.reset_mock()
+                arena(args)
+                self.assertEqual(worker.call_count, 2)
+                self.assertEqual(json.loads(result.read_text(encoding="utf-8")), original)
+                self.assertFalse(progress.exists())
+
+    def test_sampled_replay_uses_only_training_positions(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "examples.jsonl.gz"
+            with gzip.open(path, "wt", encoding="utf-8") as stream:
+                for split, estimate in (("train", 0.1), ("validation", 0.2), ("train", 0.3), ("train", 0.4)):
+                    stream.write(
+                        json.dumps([split, [0.0] * 324, [-1] * 3, [1], [1.0], estimate], separators=(",", ":")) + "\n"
+                    )
+            self.assertEqual(example_counts(path), {"train": 3, "validation": 1})
+            self.assertEqual(
+                [(split, data[-1]) for split, _, data in iter_examples(path, {0, 2})], [("train", 0.1), ("train", 0.4)]
+            )
+            self.assertEqual(
+                [(split, data[-1]) for split, _, data in iter_examples(path, range(2, 3), include_validation=True)],
+                [("validation", 0.2), ("train", 0.4)],
+            )
+
+    def test_actor_view_does_not_depend_on_which_card_the_opponent_blind_reserved(self):
+        left, right = new_game(seed=23), new_game(seed=23)
+        left["players"][1]["reserved"] = [left["decks"]["1"].pop()]
+        right["players"][1]["reserved"] = [right["decks"]["1"].pop(0)]
+        self.assertNotEqual(left["players"][1]["reserved"], right["players"][1]["reserved"])
+        visible = encode_entity_board(left)
+        self.assertEqual(visible, encode_entity_board(right))
+        self.assertNotEqual(position_key(left), position_key(right))
+        self.assertEqual(len(visible), 324)
+        self.assertEqual(visible[54:62], (0.0,) * 7 + (1 / 3,))
+        self.assertEqual(visible[195], 1 / 3)
+        left["current_player"] = right["current_player"] = 1
+        self.assertNotEqual(encode_entity_board(left), encode_entity_board(right))
+
+    def test_search_key_preserves_visibility_and_ignores_unused_deck_order(self):
+        game = new_game(seed=24)
+        game["players"][1]["reserved"] = [game["decks"]["1"].pop()]
+        key = position_key(game)
+        game["decks"]["1"].reverse()
+        self.assertEqual(position_key(game), key)
+        game["players"][1]["public_reserved"] = list(game["players"][1]["reserved"])
+        self.assertNotEqual(position_key(game), key)
+
+    def test_deficits_and_entity_routes(self):
+        board = new_game(seed=15)
+        board["decks"]["1"] = ["c00"]  # Three black printed gems, zero prestige.
+        give_tokens(board, 0, {"black": 1, "gold": 1})
+        state = encode_entity_board(board)
+        self.assertEqual(state[195 + 12 : 195 + 20], (0.0, 1.0, 1.0, 1.0) * 2)
+        self.assertEqual(state[195 + 20 : 195 + 25], tuple(2 / 15 if c == "black" else 0.0 for c in COLORS))
+        self.assertEqual(state[195 + 25], 1 / 15)
+        self.assertEqual(state[195 + 40], 3 / 15)
+        self.assertEqual(state[321:324], (0.0, 0.0, 0.0))
+        board["current_player"] = 1
+        board["phase"] = "return_tokens"
+        self.assertEqual(encode_entity_board(board)[321:], (1.0, 1.0, 0.0))
+        self.assertEqual(
+            [(len(x), len(x[0])) for x in entity_inputs(state)],
+            [(5, 50), (18, 8), (18, 5), (18, 5), (3, 6), (3, 5), (3, 29), (1, 11)],
+        )
+
+    @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
+    def test_numpy_full_network_gradients_match_finite_differences(self):
+        import numpy as np
+
+        from gemulator.ai.backend.numpy_training import Dataset, _batch, initialize
+
+        data = Dataset(1)
+        board = new_game(seed=21)
+        moves = legal_moves(board)
+        slots = noble_slots(board)
+        actions = action_indices(board, moves, slots)
+        labels = tuple(float(index == 0) for index in range(len(actions)))
+        data.append(encode_entity_board(board), (noble_entities(board, slots), actions, labels, 0.35))
+        inputs, examples = data.batch([0])
+        weights, heads = initialize(174)
+        _, gradients = _batch(inputs, examples, weights, heads, 1)
+
+        def loss():
+            result, _ = _batch(inputs, examples, weights, heads, 0)
+            return result["policy_cross_entropy"] + result["value_mse"]
+
+        for key in ("attention.0.qkv.weight", "color.in.weight", "output_layers_PI.4.weight", "value_out.weight"):
+            with self.subTest(tensor=key):
+                values = (weights | heads)[key]
+                gradient = gradients[key]
+                index = np.unravel_index(np.argmax(np.abs(gradient)), gradient.shape)
+                before = values[index]
+                step = 0.001
+                values[index] = before + step
+                upper = loss()
+                values[index] = before - step
+                lower = loss()
+                values[index] = before
+                self.assertGreater(abs(gradient[index]), 0.001)
+                self.assertAlmostEqual(gradient[index], (upper - lower) / (2 * step), delta=0.0008)
+
+    @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
+    def test_default_model_runs_search_with_numpy(self):
+        from gemulator.ai.mcts.search import MCTSSearch, SearchSettings
+        from gemulator.ai.runtime import load_model
+
+        model = load_model(backend="numpy")
+        self.assertEqual(
+            (len(model.state["output_layers_PI.4.weight"]), len(model.state["output_layers_PI.4.weight"][0])), (3, 96)
+        )
+        self.assertEqual(
+            [len(model.entity[name + ".bias"]) for name in ("value_in", "value_hidden", "value_out")], [96, 48, 2]
+        )
+        tree = MCTSSearch(model, settings=SearchSettings(simulations=3), zero_sum_values=True)
+        result = tree.search(snapshot(new_game(seed=21)), greedy=True)
+        self.assertIn(result.decision.action["action"], ("take", "reserve"))
+        self.assertEqual(result.decision.stats["backend"], "numpy")
+        self.assertAlmostEqual(sum(tree.roots[0][1].priors), 1.0, delta=1e-6)
+        self.assertEqual(len(result.q), 2)
+
+    @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
+    def test_attended_entities_change_target_and_noble_probabilities(self):
+        import numpy as np
+
+        from gemulator.ai.mcts.entity import POLICY_AFFINES, POLICY_WIDTH, EntityModel
+        from gemulator.ai.mcts.features import _HIDDEN, ACTION_WIDTH, ENTITY_TARGET_FEATURES
+
+        game = new_game(seed=10)
+        moves = tuple({"action": "reserve", "player_id": 0, "card_id": cid} for cid in game["market"]["1"][:2])
+        slots = noble_slots(game)
+        actions = action_indices(game, moves, slots)
+        model = EntityModel({}, {})
+        model._policy_arrays = {
+            key: np.zeros(shape)
+            for name, (inputs, outputs) in POLICY_AFFINES.items()
+            for key, shape in ((name + ".weight", (outputs, inputs)), (name + ".bias", (outputs,)))
+        }
+        target = np.zeros((3, ENTITY_TARGET_FEATURES))
+        target[1, 0] = 1
+        model._entity_arrays = {"policy_entity_targets.weight": target, "policy_entity_targets.bias": np.zeros(3)}
+        context = np.zeros((1, POLICY_WIDTH))
+        attended = np.zeros((1, 30, ACTION_WIDTH))
+        self.assertEqual(model._entity_priors(context, attended, noble_entities(game, slots), actions, np), (0.5, 0.5))
+        attended[0, MARKET_ENTITY + 1, 0] = 2
+        priors = model._entity_priors(context, attended, noble_entities(game, slots), actions, np)
+        self.assertGreater(priors[1], 0.8)
+
+        moves = tuple({"action": "choose_noble", "player_id": 0, "noble_id": nid} for nid in game["nobles"][:2])
+        actions = action_indices(game, moves, slots)
+        model._policy_arrays["policy_variants.take.hidden.weight"][0, _HIDDEN] = 1
+        model._policy_arrays["policy_variants.take.output.weight"][0, 0] = 1
+        noble_rows = noble_entities(game, slots)
+        attended[0, noble_rows[slots[moves[1]["noble_id"]]], 0] = 2
+        priors = model._entity_priors(context, attended, noble_rows, actions, np)
+        self.assertGreater(priors[1], 0.8)

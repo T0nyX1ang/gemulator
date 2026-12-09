@@ -4,14 +4,13 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
-from tempfile import TemporaryDirectory
 import zipfile
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL
-from gemulator.ai.mcts.policy import Model
-from scripts.pack_model import write_browser_model
+from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, deployment_bytes
+from gemulator.ai.mcts.entity import EntityModel
 
 ROOT = Path(__file__).resolve().parent
 BOOTSTRAP = """<script>
@@ -91,7 +90,7 @@ def checked_output(output):
 def render(output, model_path):
     if not output.is_dir():
         output.mkdir(parents=True)
-    write_browser_model(Model.load(model_path), output / "model.bin")
+    (output / "model.bin.gz").write_bytes(deployment_bytes(model_path))
     files = {}
     # Only the browser runtime is needed; model packing happens on the host.
     names = (
@@ -108,8 +107,8 @@ def render(output, model_path):
         "ai/checkmate/solver",
         "ai/mcts/__init__",
         "ai/mcts/action_ids",
-        "ai/mcts/board",
         "ai/mcts/browser",
+        "ai/mcts/board",
         "ai/mcts/features",
         "ai/mcts/search",
         "compat/__init__",
@@ -167,6 +166,7 @@ def render(output, model_path):
         "engine": "micropython",
         "runtime": {folder: item["version"] for folder, item in vendor_manifest.items()},
         "model_source": model_path.name,
+        "model_schema": EntityModel.schema,
         "search": "mcts",
         "training_included": False,
         "files": {},

@@ -1,13 +1,18 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 
+import sys
 from importlib.util import find_spec
 from pathlib import Path
+
 from PyInstaller.config import CONF
 
 ROOT = Path(SPECPATH).resolve()
+sys.path.insert(0, str(ROOT))
+from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, MODEL_FILENAME, deployment_bytes  # noqa: E402
+
 # Select the checkpoint embedded in the EXE.
-AI_MODEL = ROOT / 'config/expert-30u.json.gz'
+AI_MODEL = DEFAULT_MODEL
 if find_spec('numpy') is None:
     raise RuntimeError('Install the speedup extra before packaging the EXE.')
 # A checkout named gemulator can itself look like the gemulator package.
@@ -15,9 +20,9 @@ if find_spec('numpy') is None:
 ENTRY = Path(CONF['workpath']) / 'entrypoint' / 'main.py'
 ENTRY.parent.mkdir(parents=True, exist_ok=True)
 ENTRY.write_bytes((ROOT / 'main.py').read_bytes())
-BUNDLED_MODEL = ENTRY.parent / 'config' / 'expert-30u.json.gz'
+BUNDLED_MODEL = ENTRY.parent / 'config' / MODEL_FILENAME
 BUNDLED_MODEL.parent.mkdir(parents=True, exist_ok=True)
-BUNDLED_MODEL.write_bytes(AI_MODEL.read_bytes())
+BUNDLED_MODEL.write_bytes(deployment_bytes(AI_MODEL))
 OFFLINE_MODULES = ('gemulator.ai.training', 'gemulator.ai.backend.numpy_training')
 
 a = Analysis(
@@ -42,7 +47,7 @@ a = Analysis(
 modules = {name for name, _, _ in a.pure}
 required = {'gemulator.api', 'gemulator.rules', 'gemulator.ai.checkmate.solver', 'gemulator.ai.checkmate.analysis',
             'gemulator.ai.checkmate.parallel',
-            'gemulator.ai.mcts.search', 'gemulator.ai.mcts.policy',
+            'gemulator.ai.mcts.search', 'gemulator.ai.mcts.entity', 'gemulator.ai.mcts.board',
             'gemulator.ai.backend.numpy_inference', 'numpy'}
 missing = required - modules
 if missing:

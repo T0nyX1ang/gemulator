@@ -1,11 +1,14 @@
-"""HTTP integration checks using only Python's standard library."""
+"""HTTP API and desktop server startup."""
 
+import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Event, Thread
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
+import main
 from gemulator.ai import Decision
 from gemulator.api import API_ERRORS, error_response
 from main import create_server
@@ -275,6 +278,56 @@ class APITests(unittest.TestCase):
         )
         self.assertEqual(stale.status_code, 409)
         self.assertIs(self.server.store._ai_job, job)
+
+
+class DesktopTests(unittest.TestCase):
+    def test_port_conflict_preserves_the_existing_table_and_opens_the_new_address(self):
+        created = []
+
+        def serve(*args, **kwargs):
+            server = create_server(*args, **kwargs)
+            server.serve_forever = Mock(side_effect=KeyboardInterrupt)
+            created.append(server)
+            return server
+
+        class ImmediateTimer:
+            def __init__(self, delay, callback, args):
+                self.callback, self.args = callback, args
+
+            def start(self):
+                self.callback(*self.args)
+
+            def cancel(self):
+                pass
+
+        with create_server(port=0, quiet=True) as existing:
+            original = existing.store.read()
+            with (
+                patch.dict(os.environ, {"HOST": "0.0.0.0", "PORT": str(existing.server_port)}),
+                patch.object(main, "create_server", side_effect=serve),
+                patch.object(main, "Timer", ImmediateTimer),
+                patch.object(main.webbrowser, "open") as browser,
+                patch("builtins.print"),
+            ):
+                main.main([])
+            self.assertEqual(len(created), 1)
+            self.assertNotEqual(existing.server_port, created[0].server_port)
+            browser.assert_called_once_with(f"http://127.0.0.1:{created[0].server_port}")
+            self.assertEqual(existing.store.read(), original)
+
+    def test_cli_opens_browser_by_default_and_passes_backend(self):
+        for options, opened in (([], True), (["--no-browser"], False)):
+            with patch.object(main, "launch") as launch:
+                main.main(["--ai-backend", "numpy", *options])
+                self.assertEqual(launch.call_args.kwargs["open_browser"], opened)
+                self.assertEqual(launch.call_args.kwargs["backend"], "numpy")
+                self.assertEqual(launch.call_args.kwargs["model_path"].name, "entity-v3.bin.gz")
+
+    def test_missing_model_fails_before_server_start(self):
+        with patch.object(main, "create_server") as create:
+            with self.assertRaises(OSError):
+                main.launch(model_path=Path("missing-model.json.gz"), backend="numpy")
+            create.assert_not_called()
 
 
 if __name__ == "__main__":

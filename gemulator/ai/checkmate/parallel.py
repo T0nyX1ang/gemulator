@@ -5,6 +5,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import get_context
 from multiprocessing.shared_memory import SharedMemory
+from signal import SIG_IGN, SIGINT, signal
 from threading import Lock
 from time import perf_counter
 
@@ -28,7 +29,12 @@ def default_jobs(requested=0):
 def _pool(jobs):
     with _LOCK:
         if jobs not in _POOLS:
-            _POOLS[jobs] = ProcessPoolExecutor(max_workers=jobs, mp_context=get_context("spawn"))
+            _POOLS[jobs] = ProcessPoolExecutor(
+                max_workers=jobs,
+                mp_context=get_context("spawn"),
+                initializer=signal,
+                initargs=(SIGINT, SIG_IGN),
+            )
         return _POOLS[jobs]
 
 

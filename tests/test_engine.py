@@ -1,12 +1,20 @@
+"""Engine rules and project entry points."""
+
 import random
+import subprocess
+import sys
 import unittest
 from collections import Counter
 from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from gemulator.catalog import CARDS, COLORS, NOBLES, empty_tokens
 from gemulator.engine import RuleError, apply_action, bonuses, legal_actions, new_game, score, snapshot
 from tests.scenarios import act, assert_components, give_tokens, grant_card, put_on_market
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class EngineTests(unittest.TestCase):
@@ -310,6 +318,22 @@ class EngineTests(unittest.TestCase):
                             game = act(game, "pass")
                 else:
                     self.fail("A purchase-prioritizing playout should finish within 600 steps")
+
+
+class RootLayoutTests(unittest.TestCase):
+    def test_entrypoints_are_relative_to_their_source(self):
+        with TemporaryDirectory() as directory:
+            for path in ("main.py", "build_static.py", "scripts/train_network.py"):
+                with self.subTest(path=path):
+                    process = subprocess.run(
+                        [sys.executable, "-S", str(ROOT / path), "--help"],
+                        cwd=directory,
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                    )
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    self.assertIn("usage:", process.stdout)
 
 
 if __name__ == "__main__":
