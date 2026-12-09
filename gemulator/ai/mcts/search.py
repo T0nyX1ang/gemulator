@@ -4,7 +4,7 @@ import math
 from collections import namedtuple
 
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
-from gemulator.ai.mcts.board import encode_board, prepare_draw
+from gemulator.ai.mcts.board import position_key, prepare_draw
 from gemulator.compat import dataclass, perf_counter, random
 from gemulator.engine import RuleError, score
 from gemulator.rules import advance, describe, legal_moves, public_view, reservations, sample_position
@@ -119,7 +119,7 @@ class Decision:
     _record_fields = ("action", "explanation", "stats")
 
 
-SearchResult = namedtuple("SearchResult", ("decision", "policy_target", "q", "full_search", "board", "action_specs"))
+SearchResult = namedtuple("SearchResult", ("decision", "policy_target", "q", "full_search", "action_specs"))
 
 
 def terminal_winners(game, limit=0):
@@ -149,12 +149,12 @@ def _distribution(weights, temperature=1.0):
 
 
 class _Node:
-    __slots__ = ("board", "actor", "moves", "encoded", "actions", "priors", "q", "visits", "edge_q", "children", "n")
+    __slots__ = ("board", "actor", "moves", "actions", "priors", "q", "visits", "edge_q", "children", "n")
 
-    def __init__(self, board, moves, encoded, actions, priors, values):
+    def __init__(self, board, moves, actions, priors, values):
         self.board = board
         self.actor = board["current_player"]
-        self.moves, self.encoded, self.actions, self.priors, self.q = moves, encoded, actions, priors, values
+        self.moves, self.actions, self.priors, self.q = moves, actions, priors, values
         self.visits = [0] * len(moves)
         self.edge_q = [0.0] * len(moves)
         self.children = {}
@@ -220,11 +220,8 @@ class MCTSSearch:
         self.roots = ()
 
     def _node(self, board):
-        actor, turn = board["current_player"], board["turn"]
-        encoded = encode_board(board, self.noble_order)
-        # Packed bytes also distribute similar token allocations across MicroPython buckets.
-        phase = ("action", "return_tokens", "choose_noble", "finished").index(board["phase"])
-        key = encoded + bytes((actor, phase, board["final_round"])) + turn.to_bytes(4, "little")
+        actor = board["current_player"]
+        key = position_key(board)
         node = self.nodes.get(key)
         if node is not None:
             return node, False
@@ -233,12 +230,13 @@ class MCTSSearch:
             moves, actions, priors, values = (), (), (), outcome(winners, actor)
         else:
             moves = legal_moves(board)
-            actions = action_indices(board, moves, noble_slots(board, self.noble_order))
-            priors, values = self.model.predict_actions(encoded, actions)
+            slots = noble_slots(board, self.noble_order)
+            actions = action_indices(board, moves, slots)
+            priors, values = self.model.predict_position(board, actions, slots)
         if self.zero_sum_values:
             value = (values[0] - values[1]) / 2
             values = (value, -value)
-        node = _Node(board, moves, encoded, actions, priors, values)
+        node = _Node(board, moves, actions, priors, values)
         self.nodes[key] = node
         return node, True
 
@@ -406,6 +404,5 @@ class MCTSSearch:
             policy,
             q,
             full,
-            first.encoded,
             first.actions,
         )

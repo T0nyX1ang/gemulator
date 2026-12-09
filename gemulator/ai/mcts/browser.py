@@ -4,20 +4,21 @@ import json
 
 from js import gemulatorPredict
 
-from gemulator.ai.mcts.features import _layout, _target_features, _variant_features
+from gemulator.ai.mcts.board import encode_entity_board, entity_inputs, noble_entities
+from gemulator.ai.mcts.features import _layout, target_entity, variant_entity
 
 
 class BrowserModel:
     backend = "browser"
 
-    def predict_actions(self, board, actions):
+    def predict_position(self, game, actions, slots):
+        entities = json.dumps(entity_inputs(encode_entity_board(game)))
         groups, variants = _layout(actions)
+        nobles = noble_entities(game, slots)
+        targets = [(kind, target, target_entity(target)) for kind, group in groups for target, _ in group]
         features = [
-            (kind, _target_features(board, target), [(leaf, _variant_features(board, actions[leaf])) for leaf in leaves])
+            (kind, target, [(leaf, variant_entity(actions[leaf], nobles)) for leaf in leaves])
             for kind, target, leaves in variants
         ]
-        priors, values = json.loads(gemulatorPredict(board.hex(), json.dumps((len(actions), groups, features))))
+        priors, values = json.loads(gemulatorPredict(json.dumps((len(actions), groups, features, targets)), entities))
         return priors, tuple(values)
-
-    def predict_values(self, boards):
-        return [json.loads(gemulatorPredict(board.hex(), "")) for board in boards]

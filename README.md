@@ -5,7 +5,7 @@
 ## 使用方法
 
 ```powershell
-uv run --no-dev python main.py
+uv run --no-dev --extra speedup python main.py
 ```
 
 程序会自动打开浏览器。服务默认监听 `127.0.0.1:8000`，端口被占用时会选择空闲端口。局域网访问可指定 `--host 0.0.0.0`。加上 `--no-browser` 可单独启动服务。
@@ -28,13 +28,7 @@ uv run --no-dev python main.py
 uv run --extra speedup python -m PyInstaller --noconfirm gemulator.spec
 ```
 
-双击 `dist/Gemulator.exe` 启动。EXE 内含 NumPy 和 `gemulator.spec` 中 `AI_MODEL` 指定的权重。可用 `--ai-model` 指定其他 Gemulator 检查点。`--ai-backend auto` 默认在可用时选用 NumPy，也可显式选择 `numpy` 或 `python`。
-
-从源码启用 NumPy 的命令如下。
-
-```powershell
-uv run --no-dev --extra speedup python main.py --ai-backend numpy
-```
+双击 `dist/Gemulator.exe` 启动。EXE 内含 NumPy 和 `gemulator.spec` 中 `AI_MODEL` 指定的权重。可用 `--ai-model` 指定其他 Gemulator 检查点。原生版使用 NumPy，可显式指定 `--ai-backend numpy`。
 
 ### 静态网页
 
@@ -50,7 +44,13 @@ uv run --no-dev python serve_static.py
 
 ### MCTS
 
-两种版本默认加载 `config/expert-30u.json.gz`。先手和后手共享权重，模型以当前行动方编码局面。MCTS 综合策略先验、访问次数与局面估值，搜索支付组合、选贵族、换币和预留翻牌后的归还选择。
+两种版本默认打包 `config/entity-v3.bin.gz`，使用 gzip 压缩的小端 FP32 二进制权重。先手和后手共享权重，模型以当前行动方编码局面。MCTS 综合策略先验、访问次数与局面估值，搜索支付组合、选贵族、换币和预留翻牌后的归还选择。
+
+训练生成的 JSON 检查点可用以下命令转换成发布权重。输出路径以 `.bin` 结尾时生成未压缩的 FP32 文件。
+
+```powershell
+uv run --no-dev python scripts/pack_model.py ".artifacts/entity-v3-training/checkpoint.json.gz" "config/entity-v3.bin.gz"
+```
 
 | 思考强度 | 参数值 | 每次搜索的模拟预算 |
 | --- | --- | ---: |
@@ -60,14 +60,84 @@ uv run --no-dev python serve_static.py
 
 需要 MCTS 时，落子与复盘共用这三档预算。复盘为当时可见且可识别的实战动作预留至少八分之一的模拟次数，三档分别为 50、100、200 次。这些访问计入原有预算并分散到隐藏局面样本中。牌桌回合包含抽牌后归还时，首着评分来自抽牌前的搜索，归还选择由搜索在各个抽牌结果下继续考虑。
 
-### 自对弈训练
+### 324 维实体模型
+
+实体模型按行动方视角编码，两个玩家块依次存放行动方和对手。所有颜色字段按白、蓝、绿、红、黑排列，有黄金的字段将黄金放在最后。
+
+| 局面下标 | 内容与归一化 |
+| --- | --- |
+| `0–5` | 银行六色库存，各除以 7 |
+| `6–77` | 双方各 36 维。六色持币和五色加成各除以 10，总声望除以 15，随后是三个预留槽 |
+| `78–173` | 12 个市场槽。市场和预留槽统一为 `[声望/5, 五色卡面费用/7, 加成颜色编号/5, 等级/3]`。对手盲预留只写等级，空槽全零 |
+| `174–176` | 三级实体牌堆剩余张数，各除以 40 |
+| `177–194` | 三个贵族槽，每槽为 `[声望/3, 五色永久加成需求/4]` |
+| `195–320` | 一级、二级、三级未知牌池各 42 维。候选池包括实体牌堆和对手同级盲预留 |
+| `321–323` | 实际席位（先手 0、后手 1）、待退币、待选贵族 |
+
+每级未知池使用同一份行动方可见的候选集合。双方各自的可购概率、缺口和效率用各自资源计算。
+
+| 组内下标 | 内容 |
+| --- | --- |
+| `0` | 对手该级盲预留张数除以 3 |
+| `1–5`、`6–11` | 五色加成比例与 0 到 5 点的声望分布 |
+| `12–15`、`27–30` | 行动方与对手，未知池中缺 0、至多 1、2、3 枚币的累计比例 |
+| `16–19`、`31–34` | 双方按相同阈值计算，最多无放回翻三张时至少命中一张的概率。翻牌数受实际牌堆剩余数限制 |
+| `20–25`、`35–40` | 双方各自的五色平均缺口和总缺口，均除以 15。五色缺口先扣永久加成和持币，总缺口再扣黄金 |
+| `26`、`41` | 双方各自的平均声望效率。逐牌用声望除以至少为 1 的折扣后费用，单牌上限 5，取平均后除以 5 |
+
+网络由 **5 个颜色实体（50 → 96）、18 个发展卡实体（8 → 96）、3 个贵族实体（6 → 96）、3 个牌堆实体（29 → 96）和 1 个全局实体（11 → 96）**组成。颜色输入用各级双方的平均分色缺口之差取代 Gem Deity 的平均卡面费用。牌堆实体用可推导的池大小、盲预留数、实体牌堆数、声望分布和双方各 10 项可购统计构成。全局实体保留双方声望与黄金、三级剩余张数、银行黄金、实际席位和决策阶段。卡牌按费用和加成颜色聚合颜色向量，贵族按需求聚合颜色向量。
+
+30 个实体经过 3 层自注意力，每层 4 头，头宽 24，前馈网络宽度 288。全局实体直接经 `96 → 3` 给出动作类型分，经 `96 → 516` 给出目标基础分。注意力输出再经共享的 `96 → 32` 投影生成动作特征。购牌和明订读取对应卡牌，盲订读取对应牌堆，拿币按净变化聚合颜色实体。变体评分还读取支付或归还的资源变化，以及所选贵族的实体。每层只在当前合法选项中归一化。价值头为 `96 → 96 → 48 → 2`，依次给出行动方和对手的价值，MCTS 使用两值相减除以 2 的零和估值。
+
+MCTS 通过 `gemulator/ai/mcts/board.py` 将模拟局面的牌堆集合、预留牌身份与公开标记、资源和回合状态编码为节点键。网络使用独立的行动方可见特征。检查点使用 `gemulator-entity-3` 格式。示教样本保存贵族动作到实体槽位的映射。
+
+### 网络拟合与对战
+
+本地全网训练和推理使用 `--extra speedup` 的 NumPy。训练样本是 gzip 压缩的 JSONL，每行为 `[split, state, noble_slots, actions, policy, value]`。其中 `split` 为 `train` 或 `validation`，`state` 为行动方视角的 324 维编码，`noble_slots` 为三个贵族实体索引（空槽为 `-1`）。`actions` 使用 Gemulator 的完整行动编号，`policy` 与其逐项对齐并归一化，`value` 是行动方视角的 `[-1, 1]` 估值。两个数据集按整局拆分，可用多个 `--examples` 合并不同来源的样本。
 
 ```powershell
-uv run --extra speedup python -m scripts.train_mcts train --run .artifacts/mcts-training --iterations 10 --backend numpy --jobs 16
-uv run --extra speedup python -m scripts.train_mcts train --run .artifacts/mcts-training --resume --iterations 20 --backend numpy --jobs 16
+uv run --no-dev --extra speedup python -m scripts.train_network fit `
+    --run ".artifacts/entity-v3-training" `
+    --examples ".artifacts/entity-deity-million/bulk-2-v2/examples.jsonl.gz" `
+    --initial config/entity-v3.bin.gz --epochs 6 --batch-size 64 --threads 8
+uv run --no-dev --extra speedup python -m scripts.train_network arena `
+    --run ".artifacts/entity-v3-training" --reference config/entity-v3.bin.gz `
+    --pairs 10 --simulations 128 --seed 983471 --jobs 7
 ```
 
-新训练默认从内置模型开始。`--initial` 可指定一个兼容的 `.json` 或 `.json.gz` 模型。可通过 `train --help` 查看模拟次数、每轮自对弈局数、批量推理与训练参数。`--iterations` 指本次训练的目标总轮数。训练生成的 `checkpoint.json.gz` 可用于两种打包。
+拟合按验证集的策略 KL 散度与价值均方误差之和选择 `checkpoint.json.gz`。`--threads` 控制批内的并行度，同一批梯度合并后执行一次 AdamW。擂台用相同开局交换先后手，可用 `--resume` 接续。
+
+### 外部模型示教
+
+`collect` 和 `arena` 可通过 `--adapter` 使用外部策略。适配器是包含 `create_adapter(*args)` 的 Python 文件，参数通过可重复的 `--adapter-arg` 传入。适配器实现 `analyze_batch(positions, *, simulations, prior_weight)`，接收一批 `(行动方视角, 合法动作, 搜索种子)`，按顺序返回 `(动作概率, 行动方估值, 已映射动作数)`，也可用 `--deps` 指定已有依赖目录。它沿用等价换币的概率合并，以及购牌与选贵族的条件概率组合。
+
+```powershell
+uv run --no-dev --extra speedup python -m scripts.train_network collect `
+    --run "TRAINING_PATH" --adapter "ADAPTER_PATH" --adapter-arg "ADAPTER_MODEL_DATA" `
+    --deps "INNER_DEPENDENCIES" --games 512 --validation-games 48 --simulations 8 --jobs 7
+uv run --no-dev --extra speedup python -m scripts.train_network fit `
+    --run "TRAINING_PATH" --initial "INITIAL_DATA" --epochs 6 --batch-size 64 --threads 8
+uv run --no-dev --extra speedup python -m scripts.train_network arena `
+    --run "TRAINING_PATH" --adapter "ADAPTER_PATH" --adapter-arg "ADAPTER_MODEL_DATA" `
+    --deps "INNER_DEPENDENCIES" --pairs 10 --simulations 128 --seed "SEED" --jobs 7
+```
+
+### MCTS 自进化训练
+
+每轮由当前冠军自对弈，保存完整预算搜索的访问分布和价值。拟合时用 `--q-weight` 混合搜索估值与终局结果，更新注意力主干、策略头和价值头。候选和冠军在相同开局交换先后手。默认打 30 局，候选在有胜负的对局中胜率达到 60% 才晋级。
+
+```powershell
+uv run --no-dev --extra speedup python -m scripts.train_network evolve `
+    --run "TRAINING_PATH" --iterations 10 --jobs 8
+uv run --no-dev --extra speedup python -m scripts.train_network evolve `
+    --run "TRAINING_PATH" --resume --iterations 20 --jobs 8
+```
+
+新训练默认从内置权重开始，`--initial` 可以指定其他 `gemulator-entity-3` 检查点。省略 `--seed` 时用系统随机源生成种子。每轮的 `examples.jsonl.gz` 可供 `fit --examples` 直接读取。
+
+默认每轮采集 300 局训练和 8 局验证，保留最近三轮样本用于拟合，可用 `--games`、`--validation-games` 和 `--history-iterations` 调节。自对弈按完整对局分配进程，`--threads` 控制拟合线程。到达 `--max-turns` 的棋局按当前声望及购牌数判定，统计中的 `turn_caps` 记录这类棋局。默认连续三轮未晋级时停止，可在续训时指定 `--stop-after-failures 0` 关闭这项限制。
+
+`--iterations` 是累计轮数。续训沿用保存的训练与搜索配置，复用已完成的采样和拟合结果，并从已记录的擂台对局接续。每轮先后手结果记录在 `run.json`，`checkpoint.json.gz` 是可直接加载的当前冠军。
 
 ### 必胜检查
 
@@ -94,10 +164,10 @@ AI 从当前行动方视角先做一步必胜检查。先手触发终局后，�
 | `gemulator/rules.py` | 完整回合的枚举与执行、局面视角 |
 | `gemulator/api.py`、`gemulator/storage.py` | 接口、内存对局与复盘 |
 | `gemulator/ai/checkmate/` | 一步终局检查、多回合必胜证明与盘面分析 |
-| `gemulator/ai/mcts/`、`config/expert-30u.json.gz` | MCTS、策略与价值网络、默认权重 |
-| `gemulator/ai/backend/` | NumPy 推理与训练运算；EXE 只包含推理部分 |
+| `gemulator/ai/mcts/`、`config/entity-v3.bin.gz` | MCTS、策略与价值网络、默认权重 |
+| `gemulator/ai/backend/` | NumPy 推理与离线训练后端 |
 | `static/`、`build_static.py`、`serve_static.py` | 共享 UI、静态打包与预览 |
-| `gemulator/ai/training/`、`scripts/train_mcts.py` | 离线自对弈、训练与权重对战，不随两个版本打包 |
+| `gemulator/ai/training/`、`scripts/train_network.py` | 教师示教、自进化训练和权重对战 |
 
 ## API 参数
 

@@ -108,20 +108,3 @@ def action_indices(game, moves, nobles):
             raise ValueError(f"Cannot index MCTS action {kind}.")
         result.append(base * _NOBLE_CHOICES + noble)
     return tuple(result)
-
-
-def permute_action_indices(actions, slots):
-    if not slots:
-        return actions
-    result = []
-    for action in actions:
-        base, noble = divmod(action, _NOBLE_CHOICES)
-        if base < _RESERVE:
-            slot, variant = divmod(base, _PAYMENT_COUNT)
-            original = _BUY_SLOTS[slot]
-            base = _BUY_SLOT[slots.get(original, original)] * _PAYMENT_COUNT + variant
-        elif base < _TAKE:
-            slot, variant = divmod(base - _RESERVE, _RESERVE_VARIANTS)
-            base = _RESERVE + (slots.get(12 + slot, 12 + slot) - 12) * _RESERVE_VARIANTS + variant
-        result.append(base * _NOBLE_CHOICES + noble)
-    return tuple(result)

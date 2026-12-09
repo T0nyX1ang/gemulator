@@ -26,17 +26,12 @@ def load_model(path=None, backend="auto"):
 
         return BrowserModel()
     from gemulator.ai.backend.numpy_inference import load_numpy
-    from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL
-    from gemulator.ai.mcts.policy import Model
+    from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, load_model as load_checkpoint
 
-    if backend == "auto":
-        try:
-            load_numpy()
-        except ValueError:
-            backend = "python"
-        else:
-            backend = "numpy"
-    return Model.load(DEFAULT_MODEL if path is None else path, backend=backend)
+    if backend not in ("auto", "numpy"):
+        raise ValueError("The native entity model requires the NumPy backend.")
+    load_numpy()
+    return load_checkpoint(DEFAULT_MODEL if path is None else path)
 
 
 def _search(model, level):

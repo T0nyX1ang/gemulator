@@ -1,7 +1,13 @@
 """Input features for the shared, hierarchical action policy."""
 
 from gemulator.ai.mcts import action_ids as ids
-from gemulator.ai.mcts.board import COLUMNS
+from gemulator.ai.mcts.board import (
+    COLOR_ENTITY,
+    DECK_ENTITY,
+    GLOBAL_ENTITY,
+    MARKET_ENTITY,
+    RESERVED_ENTITY,
+)
 from gemulator.compat import IS_MICROPYTHON, lru_cache
 
 _BUY, _RESERVE, _TAKE, _OTHER = range(4)
@@ -9,13 +15,13 @@ _RESERVE_TARGET = len(ids._BUY_SLOTS)
 _TAKE_TARGET = _RESERVE_TARGET + 15
 _MAIN_TARGETS = _TAKE_TARGET + len(ids._EXCHANGES)
 _RETURN_TARGET, _PASS_TARGET, _NOBLE_TARGET = range(_MAIN_TARGETS, _MAIN_TARGETS + 3)
-_NO_TOKENS = (0,) * COLUMNS
-_NO_DELTA = _NO_TOKENS[:6]
-_EMPTY_CARD = (0,) * (2 * COLUMNS)
-_TARGET_FEATURES = len(_EMPTY_CARD) + 3 + 3 + 1 + 12
-_VARIANT_FEATURES = 6 + COLUMNS
+_NO_DELTA = (0,) * ids._TOKENS
 _HIDDEN = 32
-_POLICY_STRUCTURE = "type-target-variant-v1"
+ACTION_WIDTH = 32
+ENTITY_TARGET_FEATURES = ACTION_WIDTH + len(_NO_DELTA)
+ENTITY_VARIANT_FEATURES = 2 * ACTION_WIDTH + len(_NO_DELTA)
+ENTITY_POLICY_STRUCTURE = "entity-type-target-variant-v2"
+_RESOURCE_ENTITIES = (COLOR_ENTITY, COLOR_ENTITY + 1, COLOR_ENTITY + 2, COLOR_ENTITY + 3, COLOR_ENTITY + 4, GLOBAL_ENTITY)
 
 
 def _action_parts(index):
@@ -71,48 +77,41 @@ def _layout(actions):
     return groups, variants
 
 
-def _target_features(board, target):
-    """Describe the target and holdings after its default resource exchange."""
-    held = board[34 * COLUMNS : 34 * COLUMNS + 6]
-    bank = board[:6]
-    buying = target < _RESERVE_TARGET
-    reserving = _RESERVE_TARGET <= target < _TAKE_TARGET
-    card, tier, remaining = _EMPTY_CARD, 0, 0
-    source = (0, 0, 0)
-    delta = _NO_DELTA
-    if buying or reserving:
-        slot = target if buying else target - _RESERVE_TARGET
-        if slot < 12:
-            offset = (1 + 2 * slot) * COLUMNS
-            card = board[offset : offset + 2 * COLUMNS]
-            tier = 1 + slot // 4
-            source = (1, 0, 0)
-        elif buying:
-            offset = (44 + 2 * (slot - 12)) * COLUMNS
-            card = board[offset : offset + 2 * COLUMNS]
-            source = (0, 1, 0)
-        else:
-            tier = slot - 11
-            offset = (25 + 2 * (tier - 1)) * COLUMNS
-            remaining = sum(board[offset : offset + 5])
-            source = (0, 0, 1)
-        if buying:
-            discounts = board[42 * COLUMNS : 42 * COLUMNS + 5]
-            cost = tuple(max(0, price - bonus) for price, bonus in zip(card[:5], discounts))
-            paid = tuple(min(price, count) for price, count in zip(cost, held[:5]))
-            delta = tuple(-n for n in paid) + (sum(paid) - sum(cost),)
-        else:
-            delta = (0, 0, 0, 0, 0, int(bank[-1] > 0))
-    elif _TAKE_TARGET <= target < _MAIN_TARGETS:
-        delta = ids._EXCHANGES[target - _TAKE_TARGET]
-    actor_after = tuple(n + change for n, change in zip(held, delta))
-    bank_after = tuple(n - change for n, change in zip(bank, delta))
-    return tuple(card) + source + tuple(int(tier == level) for level in (1, 2, 3)) + (remaining,) + actor_after + bank_after
+def target_entity(target):
+    """Route a legal target to its card, deck, or net resource exchange."""
+    if target < _RESERVE_TARGET:
+        entity = MARKET_ENTITY + target if target < 12 else RESERVED_ENTITY + target - 12
+        return entity, _NO_DELTA
+    if target < _TAKE_TARGET:
+        slot = target - _RESERVE_TARGET
+        entity = MARKET_ENTITY + slot if slot < 12 else DECK_ENTITY + slot - 12
+        return entity, _NO_DELTA
+    if target < _MAIN_TARGETS:
+        return -1, ids._EXCHANGES[target - _TAKE_TARGET]
+    return -1, _NO_DELTA
 
 
-def _variant_features(board, action):
-    _, _, delta, noble = _parts(action)
-    if noble < 0:
-        return delta + _NO_TOKENS
-    offset = (31 + noble) * COLUMNS
-    return delta + tuple(board[offset : offset + 5]) + (board[offset + 6], 1)
+def variant_entity(action, noble_rows):
+    """Route a legal variant to its resource effects and optional noble."""
+    _, _, delta, slot = _parts(action)
+    noble = -1 if slot < 0 else noble_rows[slot]
+    if slot >= 0 and noble < 0:
+        raise ValueError("The selected noble has no available entity.")
+    return noble, delta
+
+
+def _entity_components(vectors, rows, refs, deltas):
+    selected = vectors[rows, refs] * (refs >= 0)[:, None]
+    colors = vectors[:, _RESOURCE_ENTITIES][rows]
+    exchange = (deltas[:, None, :] @ colors)[:, 0, :]
+    return selected, exchange
+
+
+def entity_target_features(vectors, rows, refs, deltas, xp):
+    selected, exchange = _entity_components(vectors, rows, refs, deltas)
+    return xp.concatenate((selected + exchange, deltas), axis=-1)
+
+
+def entity_variant_features(vectors, rows, refs, deltas, xp):
+    selected, exchange = _entity_components(vectors, rows, refs, deltas)
+    return xp.concatenate((selected, exchange, deltas), axis=-1)

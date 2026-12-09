@@ -17,8 +17,9 @@ function stopped() {
   return error;
 }
 
-async function spawn() {
-  return MPWorker(workerURL, { version: runtimeURL, config: configURL });
+async function spawn(inference = false) {
+  const version = inference ? runtimeURL + "?inference" : runtimeURL;
+  return MPWorker(workerURL, { version, config: configURL });
 }
 
 async function rpc(worker, message) {
@@ -48,7 +49,7 @@ function cancel(kind, job = active[kind]) {
 
 async function compute(kind, message, signal) {
   cancel(kind);
-  const slot = workers[kind] || (workers[kind] = spawn());
+  const slot = workers[kind] || (workers[kind] = spawn(true));
   const job = { worker: null, cancelled: false, controller: new AbortController() };
   const interruption = new Promise((_, reject) => {
     job.reject = reject;

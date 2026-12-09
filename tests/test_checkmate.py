@@ -30,7 +30,6 @@ from gemulator.ai.checkmate.solver import (
     solve_checkmate,
 )
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
-from gemulator.ai.mcts.board import COLUMNS
 from gemulator.ai.mcts.search import Decision
 from gemulator.ai.runtime import LEVELS
 from gemulator.catalog import CARDS, COLORS
@@ -40,11 +39,8 @@ from tests.scenarios import crowded_game, give_tokens, grant
 
 
 class _TakeFirstModel:
-    def predict_actions(self, board, actions):
+    def predict_position(self, board, actions, slots):
         return (1.0,) + (0.0,) * (len(actions) - 1), (0.1, -0.1)
-
-    def predict_values(self, boards):
-        return [(0.1, -0.1)] * len(boards)
 
 
 def _avoid_scoring_market(game, player):
@@ -655,12 +651,11 @@ class WinningMoveTests(unittest.TestCase):
         self.assertEqual({move["card_id"] for move in winning_moves(view).values()}, {"c23", "c07"})
 
         class Model(_TakeFirstModel):
-            def predict_actions(self, board, actions):
-                if board[6] == 0:
+            def predict_position(self, board, actions, slots):
+                if not any(player["turns"] for player in board["players"]):
                     values = (0.5, -0.5)
                 else:
-                    # At the reply, row 43 contains the first seat's discounts.
-                    blue = board[43 * COLUMNS + COLORS.index("blue")]
+                    blue = engine.bonuses(board["players"][0])["blue"]
                     values = (-0.8, 0.8) if blue == 2 else (0.8, -0.8)
                 return (1 / len(actions),) * len(actions), values
 
