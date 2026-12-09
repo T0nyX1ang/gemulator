@@ -2,15 +2,16 @@
 
 import gzip
 import json
+from itertools import islice
 from math import isfinite
+from os import fsync
 from pathlib import Path
 from random import Random
-from tempfile import NamedTemporaryFile
 
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.board import STATE_WIDTH, encode_entity_board, noble_entities
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
-from gemulator.ai.training.files import _replace_with_retry, write_json
+from gemulator.ai.training.files import _replace_with_retry, file_hash, run_lock, run_seed, write_json
 from gemulator.ai.training.workers import check_worker_cancelled, process_workers, work_results
 from gemulator.engine import new_game
 from gemulator.rules import advance, legal_moves
@@ -114,10 +115,39 @@ def _collect_games(cases):
 def collect(args):
     run = args.run
     run.mkdir(parents=True, exist_ok=True)
+    with run_lock(run / ".collect.lock"):
+        _collect(args, run)
+
+
+def _collect(args, run):
     path = run / "examples.jsonl.gz"
-    if path.exists() and not args.overwrite:
-        raise ValueError(f"Examples already exist at {path}. Choose another run or use --overwrite.")
-    rng = Random(args.seed)
+    progress = run / "collection.resume.json"
+    partial = run / "examples.partial.jsonl.gz"
+    saved = json.loads(progress.read_text(encoding="utf-8")) if args.resume else None
+    seed = run_seed(args.seed, saved["settings"]["seed"] if saved else None)
+    if not args.resume and not args.overwrite and (path.exists() or progress.exists()):
+        raise ValueError(f"Collection already exists at {run}. Use --resume or --overwrite.")
+    settings = {
+        key: getattr(args, key)
+        for key in (
+            "games",
+            "validation_games",
+            "simulations",
+            "deep_simulations",
+            "deep_positions",
+            "search_batch",
+            "rollout_batch",
+        )
+    }
+    settings.update(
+        seed=seed,
+        adapter=file_hash(args.adapter),
+        adapter_args=list(args.adapter_arg),
+        adapter_files={arg: file_hash(Path(arg)) for arg in args.adapter_arg if Path(arg).is_file()},
+    )
+    if saved and saved["settings"] != settings:
+        raise ValueError("Collection settings or adapter files changed since the saved run.")
+    rng = Random(seed)
     seeds = rng.sample(range(2**31), args.games + args.validation_games)
     cases = [(seed, "train" if i < args.games else "validation") for i, seed in enumerate(seeds)]
     deep = args.deep_simulations
@@ -136,25 +166,38 @@ def collect(args):
         "finished_games": 0,
         "games": args.games,
         "validation_games": args.validation_games,
-        "seed": args.seed,
+        "seed": seed,
         "rollout_batch": group_size,
     }
     if deep:
         metrics.update(rollout_simulations=args.simulations, deep_positions_per_game=args.deep_positions)
-    with NamedTemporaryFile(prefix=".examples-", suffix=".tmp", dir=run, delete=False) as temp:
-        temporary = Path(temp.name)
-    try:
+    if saved is None:
+        saved = {"settings": settings, "groups": 0, "size": 0, "metrics": metrics}
+        write_json(progress, saved)
+    groups, size, metrics = saved["groups"], saved["size"], saved["metrics"]
+    if not 0 <= groups <= len(work) or size < 0:
+        raise ValueError("Invalid saved collection position.")
+    if groups < len(work):
+        if size and (not partial.is_file() or partial.stat().st_size < size):
+            raise ValueError("The partial sample file is missing or shorter than the saved collection position.")
         with (
+            partial.open("r+b" if partial.exists() else "w+b") as data,
             process_workers(args.jobs, initializer=_start_source, initargs=initializer) as pool,
-            gzip.open(temporary, "wt", encoding="utf-8", compresslevel=3) as data,
         ):
-            completed = 0
-            for item, result in work_results(pool, _collect_games, work, jobs=args.jobs):
+            data.seek(size)
+            data.truncate()
+            completed = min(groups * group_size, len(cases))
+            for index, (item, result) in enumerate(
+                work_results(pool, _collect_games, islice(work, groups, None), jobs=args.jobs),
+                groups + 1,
+            ):
                 records, choices, mapped, labeled, steps, finished = result
+                lines = []
                 for sample in records:
-                    data.write(json.dumps(sample, separators=(",", ":"), allow_nan=False) + "\n")
+                    lines.append(json.dumps(sample, separators=(",", ":"), allow_nan=False) + "\n")
                     key = "training_examples" if sample[0] == "train" else "validation_examples"
                     metrics[key] += 1
+                data.write(gzip.compress("".join(lines).encode("utf-8"), compresslevel=3, mtime=0))
                 metrics["moves"] += choices
                 metrics["mapped_moves"] += mapped
                 metrics["steps"] += steps
@@ -164,12 +207,18 @@ def collect(args):
                 previous = completed
                 completed += len(item)
                 if completed // 25 != previous // 25 or completed == len(cases):
+                    data.flush()
+                    fsync(data.fileno())
+                    size = data.tell()
+                    write_json(progress, dict(saved, groups=index, size=size, metrics=metrics))
                     print(json.dumps(dict(event="collection", completed=completed, **metrics)), flush=True)
-        if not metrics["training_examples"] or not metrics["validation_examples"]:
-            raise RuntimeError("The adapter did not produce examples for both data splits.")
-        _replace_with_retry(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    if not metrics["training_examples"] or not metrics["validation_examples"]:
+        raise RuntimeError("The adapter did not produce examples for both data splits.")
+    source = partial if partial.exists() else path
+    if source.stat().st_size != size:
+        raise ValueError("Collection data size differs from the completed progress record.")
+    if source == partial:
+        _replace_with_retry(partial, path)
     write_json(run / "collection.json", metrics)
 
 
