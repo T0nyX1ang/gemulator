@@ -251,15 +251,28 @@ class EntityModel:
         return self.predict_encoded(encode_entity_board(board), noble_entities(board, slots), actions)
 
     def predict_encoded(self, state, action_context, actions):
+        return self._predict_encoded_batch(((state, action_context, actions),))[0]
+
+    def predict_batch(self, positions):
+        return self._predict_encoded_batch(
+            tuple((encode_entity_board(board), noble_entities(board, slots), actions) for board, actions, slots in positions)
+        )
+
+    def _predict_encoded_batch(self, positions):
+        if not positions:
+            return ()
         np = load_numpy()
         if self._entity_arrays is None:
             self._entity_arrays = {key: np.asarray(value, dtype=np.float32) for key, value in self.entity.items()}
-        inputs = tuple(np.asarray((matrix,), dtype=np.float32) for matrix in entity_inputs(state))
+        matrices = zip(*(entity_inputs(state) for state, _, _ in positions), strict=True)
+        inputs = tuple(np.asarray(matrix, dtype=np.float32) for matrix in matrices)
         hidden, values, vectors = forward_entities(inputs, self._entity_arrays, np)
-        if len(actions) == 1:
-            return (1.0,), tuple(values[0].tolist())
-        priors = self._entity_priors(hidden, vectors, action_context, actions, np)
-        return priors, tuple(values[0].tolist())
+        results = []
+        for i, (_, action_context, actions) in enumerate(positions):
+            row = slice(i, i + 1)
+            priors = (1.0,) if len(actions) == 1 else self._entity_priors(hidden[row], vectors[row], action_context, actions, np)
+            results.append((priors, tuple(values[i].tolist())))
+        return tuple(results)
 
     def _entity_priors(self, hidden, vectors, noble_rows, actions, np):
         if self._policy_arrays is None:

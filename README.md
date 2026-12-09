@@ -85,25 +85,17 @@ uv run --no-dev python scripts/pack_model.py ".artifacts/entity-v3-training/chec
 | `20–25`、`35–40` | 双方各自的五色平均缺口和总缺口，均除以 15。五色缺口先扣永久加成和持币，总缺口再扣黄金 |
 | `26`、`41` | 双方各自的平均声望效率。逐牌用声望除以至少为 1 的折扣后费用，单牌上限 5，取平均后除以 5 |
 
-网络由 **5 个颜色实体（50 → 96）、18 个发展卡实体（8 → 96）、3 个贵族实体（6 → 96）、3 个牌堆实体（29 → 96）和 1 个全局实体（11 → 96）**组成。颜色输入用各级双方的平均分色缺口之差取代 Gem Deity 的平均卡面费用。牌堆实体用可推导的池大小、盲预留数、实体牌堆数、声望分布和双方各 10 项可购统计构成。全局实体保留双方声望与黄金、三级剩余张数、银行黄金、实际席位和决策阶段。卡牌按费用和加成颜色聚合颜色向量，贵族按需求聚合颜色向量。
+网络由 **5 个颜色实体（50 → 96）、18 个发展卡实体（8 → 96）、3 个贵族实体（6 → 96）、3 个牌堆实体（29 → 96）和 1 个全局实体（11 → 96）**组成。牌堆实体用可推导的池大小、盲预留数、实体牌堆数、声望分布和双方各 10 项可购统计构成。全局实体保留双方声望与黄金、三级剩余张数、银行黄金、实际席位和决策阶段。卡牌按费用和加成颜色聚合颜色向量，贵族按需求聚合颜色向量。
 
 30 个实体经过 3 层自注意力，每层 4 头，头宽 24，前馈网络宽度 288。全局实体直接经 `96 → 3` 给出动作类型分，经 `96 → 516` 给出目标基础分。注意力输出再经共享的 `96 → 32` 投影生成动作特征。购牌和明订读取对应卡牌，盲订读取对应牌堆，拿币按净变化聚合颜色实体。变体评分还读取支付或归还的资源变化，以及所选贵族的实体。每层只在当前合法选项中归一化。价值头为 `96 → 96 → 48 → 2`，依次给出行动方和对手的价值，MCTS 使用两值相减除以 2 的零和估值。
 
 MCTS 通过 `gemulator/ai/mcts/board.py` 将模拟局面的牌堆集合、预留牌身份与公开标记、资源和回合状态编码为节点键。网络使用独立的行动方可见特征。检查点使用 `gemulator-entity-3` 格式。示教样本保存贵族动作到实体槽位的映射。
 
+原生 NumPy MCTS 默认收集最多 8 个叶节点，批量执行实体投影、注意力和价值计算，再按各局面的合法动作算出策略并回传。等待推理的路径使用虚拟访问分散后续搜索。用 `arena --leaf-batch-size 1` 可以对照逐个推理。继续旧训练或擂台任务时沿用日志里的批大小，旧日志默认为逐个推理。
+
 ### 网络拟合与对战
 
 本地全网训练和推理使用 `--extra speedup` 的 NumPy。训练样本是 gzip 压缩的 JSONL，每行为 `[split, state, noble_slots, actions, policy, value]`。其中 `split` 为 `train` 或 `validation`，`state` 为行动方视角的 324 维编码，`noble_slots` 为三个贵族实体索引（空槽为 `-1`）。`actions` 使用 Gemulator 的完整行动编号，`policy` 与其逐项对齐并归一化，`value` 是行动方视角的 `[-1, 1]` 估值。两个数据集按整局拆分，可用多个 `--examples` 合并不同来源的样本。
-
-```powershell
-uv run --no-dev --extra speedup python -m scripts.train_network fit `
-    --run ".artifacts/entity-v3-training" `
-    --examples ".artifacts/entity-deity-million/bulk-2-v2/examples.jsonl.gz" `
-    --initial config/entity-v3.bin.gz --epochs 6 --batch-size 64 --threads 8
-uv run --no-dev --extra speedup python -m scripts.train_network arena `
-    --run ".artifacts/entity-v3-training" --reference config/entity-v3.bin.gz `
-    --pairs 10 --simulations 128 --seed 983471 --threads 7
-```
 
 拟合按验证集的策略 KL 散度与价值均方误差之和选择 `checkpoint.json.gz`。`--threads` 默认为检测到的可用逻辑核心数的 75%，向下取整且至少为 1。`fit` 用它控制批内 NumPy 线程数，同一批梯度合并后执行一次 AdamW。`collect` 和 `arena` 用它控制进程数，Windows 上的默认值最多为 61。擂台用相同开局交换先后手，可用 `--resume` 接续。
 
