@@ -18,15 +18,14 @@ from gemulator.rules import advance, legal_moves
 _arena = None
 
 
-def _init_arena(checkpoint, reference, adapter, adapter_arg, student_simulations, opponent_simulations, search_settings):
+def _init_arena(checkpoint, reference, adapter, adapter_arg, student_simulations, opponent_simulations, settings, training_arena):
     global _arena
     student = load_model(checkpoint)
     local = load_model(reference) if reference is not None else None
     external = load_adapter(adapter, adapter_arg) if adapter is not None else None
-    shared = search_settings or SearchSettings()
-    student_settings = replace(shared, simulations=student_simulations, forced_playouts=False)
-    opponent_settings = replace(shared, simulations=opponent_simulations, forced_playouts=False)
-    _arena = student, local, external, student_settings, opponent_settings, search_settings is not None
+    student_settings = replace(settings, simulations=student_simulations, forced_playouts=False)
+    opponent_settings = replace(settings, simulations=opponent_simulations, forced_playouts=False)
+    _arena = student, local, external, student_settings, opponent_settings, training_arena
 
 
 def _play(case):
@@ -114,7 +113,6 @@ def arena(args, *, search_settings=None):
     seed = run_seed(args.seed, saved["seed"] if saved else None)
     seeds = Random(seed).sample(range(2**31), args.pairs)
     cases = [(name, game_seed, seat) for game_seed in seeds for seat in (0, 1)]
-    initargs = (checkpoint, args.reference, args.adapter, args.adapter_arg, student_budget, args.simulations, search_settings)
     setup = {
         "opponents": [name],
         "simulations": args.simulations,
@@ -131,8 +129,26 @@ def arena(args, *, search_settings=None):
         )
     if args.reference is not None:
         setup["reference_sha256"] = file_hash(args.reference)
-    if search_settings is not None:
+    if search_settings is None:
+        saved_batch_size = saved.setdefault("leaf_batch_size", 1) if saved is not None else None
+        batch_size = getattr(args, "leaf_batch_size", None) or saved_batch_size
+        settings = SearchSettings() if batch_size is None else SearchSettings(leaf_batch_size=batch_size)
+        setup["leaf_batch_size"] = settings.leaf_batch_size
+    else:
+        settings = search_settings
         setup["search"] = asdict(search_settings)
+        if saved is not None and "search" in saved:
+            saved["search"].setdefault("leaf_batch_size", 1)
+    initargs = (
+        checkpoint,
+        args.reference,
+        args.adapter,
+        args.adapter_arg,
+        student_budget,
+        args.simulations,
+        settings,
+        search_settings is not None,
+    )
     completed = {}
     report = dict(setup, games=[], totals={})
     if saved is not None:

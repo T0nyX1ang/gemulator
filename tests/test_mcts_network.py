@@ -24,7 +24,7 @@ from gemulator.ai.mcts.board import (
     prepare_draw,
 )
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, binary_model_bytes, deployment_bytes, load_model
-from gemulator.ai.mcts.search import MCTSSearch, SearchSettings
+from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, SearchStopped
 from gemulator.ai.runtime import LEVELS
 from gemulator.ai.training.arena import arena
 from gemulator.ai.training.data import _collect_games, collect, example_counts, iter_examples
@@ -38,6 +38,15 @@ from tests.scenarios import act, give_tokens, grant, mixed_reservation_position
 class _FixedModel:
     def predict_position(self, board, actions, slots):
         return tuple([1 / len(actions)] * len(actions)), (0.25, -0.2)
+
+
+class _BatchModel(_FixedModel):
+    def __init__(self):
+        self.batch_sizes = []
+
+    def predict_batch(self, positions):
+        self.batch_sizes.append(len(positions))
+        return tuple(self.predict_position(*position) for position in positions)
 
 
 class MCTSTests(unittest.TestCase):
@@ -78,8 +87,10 @@ class MCTSTests(unittest.TestCase):
         move = {"action": "reserve", "level": 2, "player_id": 0}
         returned = {"action": "return_tokens", "tokens": {"gold": 1}, "player_id": 0}
         actual = {"step": 1, "through_step": 1, "action": move, "followups": [returned], "complete": True}
+        model = _BatchModel()
         with patch.dict(LEVELS, standard=17):
-            report = analyze_position(engine.snapshot(game), "standard", model=_FixedModel(), actual_operation=actual)
+            report = analyze_position(engine.snapshot(game), "standard", model=model, actual_operation=actual)
+        self.assertGreater(max(model.batch_sizes), 1)
         played = report["actual_operation"]
         self.assertEqual(report["stats"]["simulations"], 17)
         self.assertEqual(report["stats"]["played_visit_floor"], 3)
@@ -88,6 +99,20 @@ class MCTSTests(unittest.TestCase):
         self.assertEqual(played["q"], report["decks"]["2"]["q"])
         self.assertAlmostEqual(played["win_probability"], (1 + played["q"]) / 2)
         self.assertEqual(sum(item["visits"] for item in report["actions"]), 14)
+
+    def test_cancelled_batch_releases_virtual_visits_before_tree_reuse(self):
+        model = _BatchModel()
+        settings = SearchSettings(simulations=17, worlds=1, leaf_batch_size=4, forced_playouts=False)
+        tree = MCTSSearch(model, settings=settings)
+        game = snapshot(new_game(seed=53))
+        with self.assertRaises(SearchStopped):
+            tree.search(game, cancelled=lambda: bool(model.batch_sizes))
+        self.assertEqual(model.batch_sizes, [4])
+        self.assertEqual(len(tree.nodes), 1)
+        self.assertTrue(all(node.in_flight == 0 and node.virtual is None for node in tree.nodes.values()))
+        tree.search(game, greedy=True)
+        self.assertEqual(sum(count for count, _ in tree.root_action_values().values()), 17)
+        self.assertTrue(all(node.in_flight == 0 and node.virtual is None for node in tree.nodes.values()))
 
     def test_full_hand_actions_and_hidden_reservations(self):
         game = engine.new_game(seed=53)
@@ -102,7 +127,7 @@ class MCTSTests(unittest.TestCase):
         self.assertNotEqual(game["players"][1]["reserved"], other["players"][1]["reserved"])
         settings = SearchSettings(simulations=24, worlds=12)
         results = [
-            MCTSSearch(_FixedModel(), settings=settings, seed=3).search(engine.snapshot(position))
+            MCTSSearch(_BatchModel(), settings=settings, seed=3).search(engine.snapshot(position))
             for position in (game, other)
         ]
         first, second = results
@@ -112,7 +137,7 @@ class MCTSTests(unittest.TestCase):
         self.assertEqual(first.decision.stats["samples"], 12)
         exported = engine.snapshot(other)
         exported["players"][1]["reserved"] = engine.snapshot(other, 1)["players"][1]["reserved"]
-        sanitized = MCTSSearch(_FixedModel(), settings=settings, seed=3).search(exported)
+        sanitized = MCTSSearch(_BatchModel(), settings=settings, seed=3).search(exported)
         self.assertEqual(sanitized.policy_target, first.policy_target)
         plans = legal_moves(game)
         for plan in plans:
@@ -252,6 +277,7 @@ class EntityTests(unittest.TestCase):
                 seed=543,
                 simulations=20,
                 student_simulations=None,
+                leaf_batch_size=1,
                 threads=2,
                 resume=False,
             )
@@ -269,9 +295,12 @@ class EntityTests(unittest.TestCase):
                     {"event": "arena_finished", "opponent": "reference", "student_results": original["totals"]["reference"]},
                 )
                 progress = result.with_suffix(".partial.json")
-                progress.write_text(json.dumps(dict(original, games=original["games"][:2])), encoding="utf-8")
+                legacy = dict(original, games=original["games"][:2])
+                legacy.pop("leaf_batch_size")
+                progress.write_text(json.dumps(legacy), encoding="utf-8")
                 args.resume = True
                 args.seed = None
+                args.leaf_batch_size = None
                 worker.reset_mock()
                 arena(args)
                 self.assertEqual(worker.call_count, 2)
@@ -486,7 +515,6 @@ class EntityTests(unittest.TestCase):
 
     @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
     def test_default_model_runs_search_with_numpy(self):
-        from gemulator.ai.mcts.search import MCTSSearch, SearchSettings
         from gemulator.ai.runtime import load_model
 
         model = load_model(backend="numpy")
@@ -502,6 +530,22 @@ class EntityTests(unittest.TestCase):
         self.assertEqual(result.decision.stats["backend"], "numpy")
         self.assertAlmostEqual(sum(tree.roots[0][1].priors), 1.0, delta=1e-6)
         self.assertEqual(len(result.q), 2)
+
+    @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
+    def test_batched_numpy_inference_matches_individual_positions(self):
+        model = load_model(DEFAULT_MODEL)
+        first = new_game(seed=53)
+        second = advance(first, legal_moves(first)[0])
+        third = advance(second, legal_moves(second)[0])
+        positions = []
+        for board, limit in ((first, None), (second, None), (third, 1)):
+            slots = noble_slots(board)
+            positions.append((board, action_indices(board, legal_moves(board)[:limit], slots), slots))
+        for (priors, values), position in zip(model.predict_batch(positions), positions, strict=True):
+            expected_priors, expected_values = model.predict_position(*position)
+            self.assertAlmostEqual(sum(priors), 1)
+            for actual, expected in zip(priors + values, expected_priors + expected_values, strict=True):
+                self.assertAlmostEqual(actual, expected, delta=1e-6)
 
     @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
     def test_attended_entities_change_target_and_noble_probabilities(self):
