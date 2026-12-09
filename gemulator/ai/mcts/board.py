@@ -1,7 +1,7 @@
 """Entity inputs, exact search positions, and reproducible draws."""
 
 from gemulator.catalog import CARDS, COLORS, NOBLES, TOKEN_COLORS
-from gemulator.compat import lru_cache
+from gemulator.compat import lru_cache, zip
 from gemulator.engine import _card_totals, score
 
 STATE_WIDTH = 324
@@ -184,7 +184,7 @@ def entity_inputs(state):
     nobles = tuple(state[i : i + 6] for i in range(177, 195, 6))
     costs = tuple(card[1:6] for card in cards)
     known = tuple(any(card[:6]) for card in cards)
-    bonus_colors = tuple(int(round(card[6] * 5)) if visible else -1 for card, visible in zip(cards, known))
+    bonus_colors = tuple(int(round(card[6] * 5)) if visible else -1 for card, visible in zip(cards, known, strict=True))
     card_bonuses = tuple(tuple(float(i == hue) for i in range(5)) for hue in bonus_colors)
     requirements = tuple(noble[1:] for noble in nobles)
     color_features = tuple(
@@ -207,7 +207,7 @@ def entity_inputs(state):
             max(cost),
             sum(value > 0 for value in cost) / 5,
         )
-        for card, visible, cost in zip(cards, known, costs)
+        for card, visible, cost in zip(cards, known, costs, strict=True)
     )
     decks = []
     for level, start in enumerate(LEVEL_STARTS):

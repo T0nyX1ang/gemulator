@@ -14,6 +14,7 @@ from gemulator.compat._runtime import (
     random,
     read_bytes,
     uuid4,
+    zip,
 )
 from gemulator.compat.records import asdict, dataclass
 
@@ -31,6 +32,7 @@ __all__ = (
     "random",
     "read_bytes",
     "uuid4",
+    "zip",
     "asdict",
     "dataclass",
 )

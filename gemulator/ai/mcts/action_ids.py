@@ -1,7 +1,7 @@
 """Stable policy indices for complete Gemulator turns."""
 
 from gemulator.catalog import COLORS, TOKEN_COLORS
-from gemulator.compat import combinations
+from gemulator.compat import combinations, zip
 from gemulator.engine import default_payment
 
 
@@ -34,7 +34,7 @@ _RETURNS_BY_COUNT = tuple(_distributions(_TOKENS, count) for count in range(4))
 _EXCHANGES = tuple(
     sorted(
         {
-            tuple(a - b for a, b in zip(pickup, returned))
+            tuple(a - b for a, b in zip(pickup, returned, strict=True))
             for pickup in _PICKUPS
             for count in range(sum(pickup) + 1)
             for returned in _RETURNS_BY_COUNT[count]

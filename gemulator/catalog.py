@@ -2,9 +2,11 @@
 
 from collections import OrderedDict
 
+from gemulator.compat import zip
+
 COLORS = ("white", "blue", "green", "red", "black")
 TOKEN_COLORS = tuple(COLORS) + ("gold",)
-COLOR_NAMES = dict(zip(TOKEN_COLORS, ("钻石", "蓝宝石", "祖母绿", "红宝石", "缟玛瑙", "黄金")))
+COLOR_NAMES = dict(zip(TOKEN_COLORS, ("钻石", "蓝宝石", "祖母绿", "红宝石", "缟玛瑙", "黄金"), strict=True))
 
 
 def empty_tokens():
@@ -108,7 +110,7 @@ _CARD_ROWS = (
 CARDS = OrderedDict(
     (
         f"c{number:02d}",
-        {"id": f"c{number:02d}", "level": level, "bonus": bonus, "points": points, "cost": dict(zip(COLORS, costs))},
+        {"id": f"c{number:02d}", "level": level, "bonus": bonus, "points": points, "cost": dict(zip(COLORS, costs, strict=True))},
     )
     for number, level, bonus, points, *costs in _CARD_ROWS
 )
@@ -129,7 +131,12 @@ _NOBLE_ROWS = (
 NOBLES = OrderedDict(
     (
         f"n{number:02d}",
-        {"id": f"n{number:02d}", "name": f"贵族 {number:02d}", "points": 3, "requirements": dict(zip(COLORS, requirements))},
+        {
+            "id": f"n{number:02d}",
+            "name": f"贵族 {number:02d}",
+            "points": 3,
+            "requirements": dict(zip(COLORS, requirements, strict=True)),
+        },
     )
     for number, *requirements in _NOBLE_ROWS
 )

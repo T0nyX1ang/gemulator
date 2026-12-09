@@ -321,6 +321,18 @@ class EngineTests(unittest.TestCase):
 
 
 class RootLayoutTests(unittest.TestCase):
+    def test_micropython_zip_detects_unequal_lengths_lazily(self):
+        from gemulator.compat.micro_stdlib import zip as micro_zip
+
+        self.assertEqual(list(micro_zip((1, 2), (3, 4), strict=True)), [(1, 3), (2, 4)])
+        self.assertEqual(list(micro_zip((1, 2), (3,), strict=False)), [(1, 3)])
+        for a, b in (((1, 2), (3,)), ((1,), (3, 4))):
+            with self.subTest(a=a, b=b):
+                pairs = micro_zip(iter(a), iter(b), strict=True)
+                self.assertEqual(next(pairs), (1, 3))
+                with self.assertRaises(ValueError):
+                    next(pairs)
+
     def test_entrypoints_are_relative_to_their_source(self):
         with TemporaryDirectory() as directory:
             for path in ("main.py", "build_static.py", "scripts/train_network.py"):
