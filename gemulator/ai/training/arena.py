@@ -9,7 +9,7 @@ from time import perf_counter
 from gemulator.ai.mcts.checkpoint import load_model
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, terminal_winners
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
-from gemulator.ai.training.files import file_hash, run_seed, write_json
+from gemulator.ai.training.files import file_hash, run_checkpoint, run_seed, write_json
 from gemulator.ai.training.workers import check_worker_cancelled, process_workers, work_results, worker_cancelled
 from gemulator.compat import asdict
 from gemulator.engine import new_game, score, snapshot
@@ -101,7 +101,7 @@ def arena(args, *, search_settings=None):
         raise ValueError("Choose either --reference or --adapter and a matching --opponent.")
     if args.adapter_arg and args.adapter is None:
         raise ValueError("--adapter-arg requires --adapter.")
-    checkpoint = args.checkpoint or args.run / "checkpoint.json.gz"
+    checkpoint = args.checkpoint or run_checkpoint(args.run)
     student_budget = args.student_simulations or args.simulations
     budget = str(student_budget) if student_budget == args.simulations else f"{student_budget}-vs-{args.simulations}"
     result = args.run / f"arena-{name}-{budget}.json"

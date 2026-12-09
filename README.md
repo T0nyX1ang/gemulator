@@ -46,7 +46,7 @@ uv run --no-dev python serve_static.py
 
 两种版本默认打包 `config/entity-v3.bin.gz`，使用 gzip 压缩的小端 FP32 二进制权重。先手和后手共享权重，模型以当前行动方编码局面。MCTS 综合策略先验、访问次数与局面估值，搜索支付组合、选贵族、换币和预留翻牌后的归还选择。
 
-训练生成的 JSON 检查点可用以下命令转换成发布权重。输出路径以 `.bin` 结尾时生成未压缩的 FP32 文件。
+已有的 `checkpoint.json.gz` 可用以下命令转换成发布权重。输出路径以 `.bin` 结尾时生成未压缩的 FP32 文件。新训练可以用 `--checkpoint-format bin.gz` 直接输出 gzip 压缩的 FP32 权重。
 
 ```powershell
 uv run --no-dev python scripts/pack_model.py ".artifacts/entity-v3-training/checkpoint.json.gz" "config/entity-v3.bin.gz"
@@ -97,7 +97,7 @@ MCTS 通过 `gemulator/ai/mcts/board.py` 将模拟局面的牌堆集合、预留
 
 本地全网训练和推理使用 `--extra speedup` 的 NumPy。训练样本是 gzip 压缩的 JSONL，每行为 `[split, state, noble_slots, actions, policy, value]`。其中 `split` 为 `train` 或 `validation`，`state` 为行动方视角的 324 维编码，`noble_slots` 为三个贵族实体索引（空槽为 `-1`）。`actions` 使用 Gemulator 的完整行动编号，`policy` 与其逐项对齐并归一化，`value` 是行动方视角的 `[-1, 1]` 估值。两个数据集按整局拆分，可用多个 `--examples` 合并不同来源的样本。
 
-拟合按验证集的策略 KL 散度与价值均方误差之和选择 `checkpoint.json.gz`。`--threads` 默认为检测到的可用逻辑核心数的 75%，向下取整且至少为 1。`fit` 用它控制批内 NumPy 线程数，同一批梯度合并后执行一次 AdamW。`collect` 和 `arena` 用它控制进程数，Windows 上的默认值最多为 61。擂台用相同开局交换先后手，可用 `--resume` 接续。
+拟合按验证集的策略 KL 散度与价值均方误差之和选择最佳权重。默认输出 `checkpoint.json.gz`，指定 `--checkpoint-format bin.gz` 时输出 `checkpoint.bin.gz`。续跑沿用原训练的格式。擂台可以通过 `--checkpoint` 显式指定任一格式，也可以从训练目录自动查找权重。`--threads` 默认为检测到的可用逻辑核心数的 75%，向下取整且至少为 1。`fit` 用它控制批内 NumPy 线程数，同一批梯度合并后执行一次 AdamW。`collect` 和 `arena` 用它控制进程数，Windows 上的默认值最多为 61。擂台用相同开局交换先后手，可用 `--resume` 接续。
 
 中断后可在原命令末尾加 `--resume`，并保留原目录、输入和训练设置。采集从最近一次写入进度的批次边界继续，通常每约 25 局保存一次。拟合从最近完成的轮次恢复模型、AdamW、学习率和样本顺序，正在进行的轮次会重跑。擂台跳过已写入结果的对局。
 
@@ -114,7 +114,7 @@ uv run --no-dev --extra speedup python -m scripts.train_network collect `
     --run "TRAINING_PATH" --adapter "ADAPTER_PATH" --adapter-arg "ADAPTER_MODEL_DATA" `
     --deps "INNER_DEPENDENCIES" --games 512 --validation-games 48 --simulations 8 --threads 7
 uv run --no-dev --extra speedup python -m scripts.train_network fit `
-    --run "TRAINING_PATH" --initial "INITIAL_DATA" --epochs 6 --batch-size 64 --threads 8
+    --run "TRAINING_PATH" --initial "INITIAL_DATA" --epochs 6 --batch-size 64 --threads 8 --checkpoint-format bin.gz
 uv run --no-dev --extra speedup python -m scripts.train_network arena `
     --run "TRAINING_PATH" --adapter "ADAPTER_PATH" --adapter-arg "ADAPTER_MODEL_DATA" `
     --deps "INNER_DEPENDENCIES" --pairs 10 --simulations 128 --seed "SEED" --threads 7
@@ -126,7 +126,7 @@ uv run --no-dev --extra speedup python -m scripts.train_network arena `
 
 ```powershell
 uv run --no-dev --extra speedup python -m scripts.train_network evolve `
-    --run "TRAINING_PATH" --iterations 10 --jobs 8
+    --run "TRAINING_PATH" --iterations 10 --jobs 8 --checkpoint-format bin.gz
 uv run --no-dev --extra speedup python -m scripts.train_network evolve `
     --run "TRAINING_PATH" --resume --iterations 20 --jobs 8
 ```
@@ -135,7 +135,7 @@ uv run --no-dev --extra speedup python -m scripts.train_network evolve `
 
 默认每轮采集 300 局训练和 8 局验证，保留最近三轮样本用于拟合，可用 `--games`、`--validation-games` 和 `--history-iterations` 调节。自对弈按完整对局分配进程，`--threads` 控制拟合线程，默认值与 `fit` 一致。到达 `--max-turns` 的棋局按当前声望及购牌数判定，统计中的 `turn_caps` 记录这类棋局。默认连续三轮未晋级时停止，可在续训时指定 `--stop-after-failures 0` 关闭这项限制。
 
-`--iterations` 是累计轮数。续训沿用保存的训练与搜索配置，复用已完成的采样和拟合结果，并从已记录的擂台对局接续。每轮先后手结果记录在 `run.json`，`checkpoint.json.gz` 是可直接加载的当前冠军。
+`--iterations` 是累计轮数。续训沿用保存的训练与搜索配置，复用已完成的采样和拟合结果，并从已记录的擂台对局接续。每轮先后手结果记录在 `run.json`。初始模型、候选和当前冠军均使用 `--checkpoint-format` 指定的格式，默认使用 `json.gz`。
 
 ### 必胜检查
 

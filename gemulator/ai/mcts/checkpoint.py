@@ -28,7 +28,10 @@ def _binary_layout():
 
 
 def binary_model_bytes(model):
-    state = model.to_dict()
+    return _binary_bytes(model.to_dict())
+
+
+def _binary_bytes(state):
     packed = array("f", [_BINARY_VERSION])
     for section, name, shape, dimensions in _binary_layout():
         packed.extend(dimensions)
@@ -97,9 +100,13 @@ def deployment_bytes(path):
         data = path.read_bytes()
         EntityModel.from_dict(_binary_state(gzip.decompress(data)))
         return data
-    return gzip.compress(binary_model_bytes(load_model(path)), compresslevel=9, mtime=0)
+    return state_bytes(load_model(path).to_dict(), file_format="bin.gz")
 
 
-def state_bytes(state):
+def state_bytes(state, *, file_format="json.gz"):
+    if file_format == "bin.gz":
+        return gzip.compress(_binary_bytes(state), compresslevel=9, mtime=0)
+    if file_format != "json.gz":
+        raise ValueError("Checkpoint format must be json.gz or bin.gz.")
     data = json.dumps(state, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     return gzip.compress(data.encode("utf-8"), compresslevel=1, mtime=0)

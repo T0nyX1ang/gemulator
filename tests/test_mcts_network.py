@@ -388,6 +388,7 @@ class EntityTests(unittest.TestCase):
                 replay=None,
                 replay_count=10,
                 primary_repeat=1,
+                checkpoint_format="bin.gz",
                 resume=False,
             )
             batches = training._batches
@@ -401,11 +402,18 @@ class EntityTests(unittest.TestCase):
                 with patch.object(training, "_batches", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
                     training.fit(args)
                 args.resume = True
+                args.checkpoint_format = None
                 training.fit(args)
                 resumed = json.loads((args.run / "fit.json").read_text(encoding="utf-8"))
+                checkpoint = args.run / "checkpoint.bin.gz"
+                self.assertTrue(checkpoint.is_file())
+                self.assertFalse((args.run / "checkpoint.json.gz").exists())
                 clean_run = root / "clean"
                 args.run, args.seed, args.resume = clean_run, resumed["seed"], False
+                args.checkpoint_format = "bin.gz"
                 training.fit(args)
+            self.assertEqual(checkpoint.read_bytes(), (clean_run / checkpoint.name).read_bytes())
+            self.assertEqual(load_model(checkpoint).schema, "gemulator-entity-3")
             clean = json.loads((clean_run / "fit.json").read_text(encoding="utf-8"))
             for report in (resumed, clean):
                 for step in report["history"]:
