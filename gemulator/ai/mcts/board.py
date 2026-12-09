@@ -17,6 +17,7 @@ NOBLE_ENTITY = 24
 DECK_ENTITY = 27
 _PHASES = ("action", "return_tokens", "choose_noble", "finished")
 _EMPTY_CARD = (0.0,) * 8
+_HIDDEN_CARDS = tuple((0.0,) * 7 + (level / 3,) for level in (1, 2, 3))
 _EMPTY_NOBLE = (0.0,) * 6
 _PRINTED = {cid: tuple(card["cost"][c] for c in COLORS) for cid, card in CARDS.items()}
 _BONUS = {cid: COLORS.index(card["bonus"]) for cid, card in CARDS.items()}
@@ -108,32 +109,46 @@ def _pool_distribution(level, mask):
     return tuple(n / size for n in bonuses + points)
 
 
+@lru_cache(maxsize=128)
+def _discounted_rows(level, bonuses):
+    """Discount and prestige efficiency are shared across hands and deck samples."""
+    rows = {}
+    for cid in _LEVEL_CARDS[level]:
+        costs = tuple(max(0, cost - bonus) for cost, bonus in zip(_PRINTED[cid], bonuses, strict=True))
+        rows[cid] = costs, min(5.0, _POINTS[cid] / max(1, sum(costs)))
+    return rows
+
+
 @lru_cache(maxsize=1024)
 def _reach(level, mask, draws, bonuses, held):
     cards = _pool_cards(level, mask)
+    if not cards:
+        return (0.0,) * 15
+    rows = _discounted_rows(level, bonuses)
     reachable, by_color = [0] * 4, [0] * 5
     missing, efficiency = 0, 0.0
     for cid in cards:
-        effective, colored = 0, 0
-        for i, printed in enumerate(_PRINTED[cid]):
-            discounted = max(0, printed - bonuses[i])
-            gap = max(0, discounted - held[i])
-            effective += discounted
-            colored += gap
-            by_color[i] += gap
+        costs, card_efficiency = rows[cid]
+        colored = 0
+        for i, cost in enumerate(costs):
+            gap = cost - held[i]
+            if gap > 0:
+                colored += gap
+                by_color[i] += gap
         distance = max(0, colored - held[5])
         missing += distance
-        efficiency += min(5.0, _POINTS[cid] / max(1, effective))
-        for target in range(distance, 4):
-            reachable[target] += 1
+        efficiency += card_efficiency
+        if distance < 4:
+            reachable[distance] += 1
+    for i in range(1, 4):
+        reachable[i] += reachable[i - 1]
     count = len(cards)
-    size = count or 1
-    distance_scale = 15 * size
+    distance_scale = 15 * count
     return (
-        tuple(n / size for n in reachable)
+        tuple(n / count for n in reachable)
         + tuple(_chance(count, n, draws) for n in reachable)
         + tuple(n / distance_scale for n in by_color)
-        + (missing / distance_scale, efficiency / (5 * size))
+        + (missing / distance_scale, efficiency / (5 * count))
     )
 
 
@@ -152,7 +167,7 @@ def encode_entity_board(game):
             if seat == 1 and cid not in player["public_reserved"]:
                 level = CARDS[cid]["level"]
                 hidden[level - 1].append(cid)
-                state.extend((0.0,) * 7 + (level / 3,))
+                state.extend(_HIDDEN_CARDS[level - 1])
             else:
                 state.extend(_CARD[cid])
         state.extend(_EMPTY_CARD * (3 - len(player["reserved"])))
@@ -176,38 +191,48 @@ def encode_entity_board(game):
     return tuple(state)
 
 
+def _card_inputs(card):
+    cost = card[1:6]
+    visible = any(card[:6])
+    hue = int(round(card[6] * 5)) if visible else -1
+    bonus = tuple(float(i == hue) for i in range(5))
+    features = (
+        float(bool(card[7])),
+        float(visible),
+        float(bool(card[7]) and not visible),
+        card[0],
+        card[7],
+        sum(cost) / 2,
+        max(cost),
+        sum(value > 0 for value in cost) / 5,
+    )
+    return cost, bonus, features
+
+
+_CARD_INPUTS = {card: _card_inputs(card) for card in tuple(_CARD.values()) + _HIDDEN_CARDS + (_EMPTY_CARD,)}
+
+
 def entity_inputs(state):
     """Route the 324 values into shared encoders and their color links."""
     if len(state) != STATE_WIDTH:
         raise ValueError("The entity model expects 324 position features.")
-    cards = tuple(state[i : i + 8] for i in CARD_STARTS)
+    card_rows = []
+    for i in CARD_STARTS:
+        card = tuple(state[i : i + 8])
+        inputs = _CARD_INPUTS.get(card)
+        card_rows.append(_card_inputs(card) if inputs is None else inputs)
+    costs, card_bonuses, card_features = zip(*card_rows, strict=True)
     nobles = tuple(state[i : i + 6] for i in range(177, 195, 6))
-    costs = tuple(card[1:6] for card in cards)
-    known = tuple(any(card[:6]) for card in cards)
-    bonus_colors = tuple(int(round(card[6] * 5)) if visible else -1 for card, visible in zip(cards, known, strict=True))
-    card_bonuses = tuple(tuple(float(i == hue) for i in range(5)) for hue in bonus_colors)
     requirements = tuple(noble[1:] for noble in nobles)
+    color_rows = zip(zip(*costs, strict=True), zip(*card_bonuses, strict=True), zip(*requirements, strict=True), strict=True)
     color_features = tuple(
         (state[i], state[6 + i], state[12 + i], state[42 + i], state[48 + i])
-        + tuple(row[i] for row in costs)
-        + tuple(row[i] for row in card_bonuses)
-        + tuple(row[i] for row in requirements)
+        + costs_for_color
+        + bonuses_for_color
+        + requirements_for_color
         + tuple(state[start + 1 + i] for start in LEVEL_STARTS)
         + tuple(state[start + 20 + i] - state[start + 35 + i] for start in LEVEL_STARTS)
-        for i in range(5)
-    )
-    card_features = tuple(
-        (
-            float(bool(card[7])),
-            float(visible),
-            float(bool(card[7]) and not visible),
-            card[0],
-            card[7],
-            sum(cost) / 2,
-            max(cost),
-            sum(value > 0 for value in cost) / 5,
-        )
-        for card, visible, cost in zip(cards, known, costs, strict=True)
+        for i, (costs_for_color, bonuses_for_color, requirements_for_color) in enumerate(color_rows)
     )
     decks = []
     for level, start in enumerate(LEVEL_STARTS):
