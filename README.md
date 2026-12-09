@@ -102,12 +102,14 @@ uv run --no-dev --extra speedup python -m scripts.train_network fit `
     --initial config/entity-v3.bin.gz --epochs 6 --batch-size 64 --threads 8
 uv run --no-dev --extra speedup python -m scripts.train_network arena `
     --run ".artifacts/entity-v3-training" --reference config/entity-v3.bin.gz `
-    --pairs 10 --simulations 128 --seed 983471 --jobs 7
+    --pairs 10 --simulations 128 --seed 983471 --threads 7
 ```
 
-拟合按验证集的策略 KL 散度与价值均方误差之和选择 `checkpoint.json.gz`。`--threads` 控制批内的并行度，同一批梯度合并后执行一次 AdamW。擂台用相同开局交换先后手，可用 `--resume` 接续。
+拟合按验证集的策略 KL 散度与价值均方误差之和选择 `checkpoint.json.gz`。`--threads` 默认为检测到的可用逻辑核心数的 75%，向下取整且至少为 1。`fit` 用它控制批内 NumPy 线程数，同一批梯度合并后执行一次 AdamW。`collect` 和 `arena` 用它控制进程数，Windows 上的默认值最多为 61。擂台用相同开局交换先后手，可用 `--resume` 接续。
 
 中断后可在原命令末尾加 `--resume`，并保留原目录、输入和训练设置。采集从最近一次写入进度的批次边界继续，通常每约 25 局保存一次。拟合从最近完成的轮次恢复模型、AdamW、学习率和样本顺序，正在进行的轮次会重跑。擂台跳过已写入结果的对局。
+
+擂台结束时，终端事件 `arena_finished` 的 `opponent` 表示对手类型，`student_results` 统计本地受测模型的胜负平。
 
 `collect`、`fit`、`arena` 和 `evolve` 都接受 `--seed null`。创建任务时从系统随机源取种子，续跑时复用保存的种子。继续拟合时应沿用原来的 `--epochs`，因为总轮数会影响学习率计划。
 
@@ -118,12 +120,12 @@ uv run --no-dev --extra speedup python -m scripts.train_network arena `
 ```powershell
 uv run --no-dev --extra speedup python -m scripts.train_network collect `
     --run "TRAINING_PATH" --adapter "ADAPTER_PATH" --adapter-arg "ADAPTER_MODEL_DATA" `
-    --deps "INNER_DEPENDENCIES" --games 512 --validation-games 48 --simulations 8 --jobs 7
+    --deps "INNER_DEPENDENCIES" --games 512 --validation-games 48 --simulations 8 --threads 7
 uv run --no-dev --extra speedup python -m scripts.train_network fit `
     --run "TRAINING_PATH" --initial "INITIAL_DATA" --epochs 6 --batch-size 64 --threads 8
 uv run --no-dev --extra speedup python -m scripts.train_network arena `
     --run "TRAINING_PATH" --adapter "ADAPTER_PATH" --adapter-arg "ADAPTER_MODEL_DATA" `
-    --deps "INNER_DEPENDENCIES" --pairs 10 --simulations 128 --seed "SEED" --jobs 7
+    --deps "INNER_DEPENDENCIES" --pairs 10 --simulations 128 --seed "SEED" --threads 7
 ```
 
 ### MCTS 自进化训练
@@ -139,7 +141,7 @@ uv run --no-dev --extra speedup python -m scripts.train_network evolve `
 
 新训练默认从内置权重开始，`--initial` 可以指定其他 `gemulator-entity-3` 检查点。省略 `--seed` 时用系统随机源生成种子。每轮的 `examples.jsonl.gz` 可供 `fit --examples` 直接读取。
 
-默认每轮采集 300 局训练和 8 局验证，保留最近三轮样本用于拟合，可用 `--games`、`--validation-games` 和 `--history-iterations` 调节。自对弈按完整对局分配进程，`--threads` 控制拟合线程。到达 `--max-turns` 的棋局按当前声望及购牌数判定，统计中的 `turn_caps` 记录这类棋局。默认连续三轮未晋级时停止，可在续训时指定 `--stop-after-failures 0` 关闭这项限制。
+默认每轮采集 300 局训练和 8 局验证，保留最近三轮样本用于拟合，可用 `--games`、`--validation-games` 和 `--history-iterations` 调节。自对弈按完整对局分配进程，`--threads` 控制拟合线程，默认值与 `fit` 一致。到达 `--max-turns` 的棋局按当前声望及购牌数判定，统计中的 `turn_caps` 记录这类棋局。默认连续三轮未晋级时停止，可在续训时指定 `--stop-after-failures 0` 关闭这项限制。
 
 `--iterations` 是累计轮数。续训沿用保存的训练与搜索配置，复用已完成的采样和拟合结果，并从已记录的擂台对局接续。每轮先后手结果记录在 `run.json`，`checkpoint.json.gz` 是可直接加载的当前冠军。
 
@@ -148,6 +150,8 @@ uv run --no-dev --extra speedup python -m scripts.train_network evolve `
 AI 从当前行动方视角先做一步必胜检查。先手触发终局后，求解器仍会检查后手最后一回合能否追平或反超。同分时按已购发展卡数量判定。声望达到 7 或进入最后一轮时，按所选档位验证接下来的完整回合。`gemulator/ai/checkmate/analysis.py` 中的 `LIMITS` 依次设置搜索手数和限时秒数。归还宝石和选择贵族计入同一个回合。
 
 必胜求解器逐一验证各个首着。某张合法补牌能反证当前首着时，可以结束这一个首着的检查，继续验证其余首着。抽牌结果可见后，可以对每种结果选择不同的归还方式。行动方直接使用自己知道的预留牌，对手的盲预留保留在同级未见牌池中。搜索按一手、两手、三手递进，在最短必胜手数完成首着检查后结束。找到唯一必胜首着时直接执行，有多个时按 MCTS 评分选择。未找到必胜首着时，由 MCTS 选择行动。
+
+网页对战的 AI 始终开启激进验证。直接调用 `POST /api/ai-step` 时默认开启，可传入 `ignore_defender_blind: false` 关闭。开启后，验证略过防守方购买盲预留牌的应手，仍保留预留占槽和未知补牌分支。依赖此假设的结果显示为「乐观胜势」。复盘始终按完整信息约束重新验证。
 
 三档思考强度的三手验证均为每次最多 10 秒，超时的验证显示「未判定」。已证实的走法仍可用于实战选招。从两手开始，原生 Python 和 EXE 使用多进程，静态版使用 Web Workers 并行验证首着。静态版分段运行同一次搜索，让解释器在段与段之间回收临时内存。搜索工作器上限为环境报告的逻辑核心数的 75%，向下取整。例如 16 核最多使用 12 个工作器。可用工作器少于 2 个时串行验证。原生版可通过 `GEMULATOR_CHECKMATE_JOBS` 调低工作进程数，Windows 还受 Python 进程池的 61 进程限制。
 
@@ -184,7 +188,7 @@ AI 从当前行动方视角先做一步必胜检查。先手触发终局后，�
 | `GET /api/replay-analysis` | 同复盘接口，另可传 `level`、`request_id`，`mode` 默认为 `actions`。返回 `root_value`、`win_rate`、`recommendation`、`actual_operation` 和 `checkmate.attack`。动作结果包含 `q`、`win_probability` 和 `visits` |
 | `POST /api/actions` | `revision`、`player_id`、`action`，以及行动所需的 `tokens`、`card_id`、`level`、`payment`、`noble_id` 或 `return_tokens` |
 | `POST /api/new-game` | `revision`，可选 `names`、`controllers`、`seed`、`ai_levels`。`null` 或省略种子时使用系统随机源 |
-| `POST /api/ai-step` | `revision`，可选 `automatic`。设为 `true` 时仅在自动对局启用后落子 |
+| `POST /api/ai-step` | `revision`，可选 `automatic`（仅在自动对局启用后落子）和 `ignore_defender_blind`（默认 `true`，传入 `false` 使用严格验证） |
 | `POST /api/ai-control` | `revision`，以及 `running` 或按席位排列的 `ai_levels` |
 | `POST /api/replay-analysis-cancel` | `step`、`viewer`、`level`、`game_id`、`session_id`，可选 `request_id` |
 | `GET /api/record/export` | 返回可导入的增量 JSON |

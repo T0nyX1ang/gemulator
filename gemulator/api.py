@@ -124,17 +124,19 @@ def validate_new_game(body):
 
 
 def validate_ai_command(body, control=False):
-    allowed = {"revision", "session_id"} | ({"running", "ai_levels"} if control else {"automatic"})
+    allowed = {"revision", "session_id"} | ({"running", "ai_levels"} if control else {"automatic", "ignore_defender_blind"})
     _fields(body, allowed, {"revision"})
     if control and not {"running", "ai_levels"}.intersection(body):
         raise RequestError("请提供 running 或 ai_levels。")
     _integer(body["revision"], "revision", 1)
     _session(body)
-    key = "running" if control else "automatic"
-    if key in body and type(body[key]) is not bool:
-        raise RequestError(f"{key} 必须是布尔值。")
+    for key in ("running",) if control else ("automatic", "ignore_defender_blind"):
+        if key in body and type(body[key]) is not bool:
+            raise RequestError(f"{key} 必须是布尔值。")
     if control and "ai_levels" in body:
         _ai_levels(body["ai_levels"])
+    if not control and "ignore_defender_blind" not in body:
+        return dict(body, ignore_defender_blind=True)
     return body
 
 
@@ -308,13 +310,19 @@ class Application:
                 return store.ai_control(
                     value["revision"], value.get("running"), value.get("session_id"), ai_levels=value.get("ai_levels")
                 )
-            return store.ai_step(value["revision"], value.get("session_id"), value.get("automatic", False))
+            return store.ai_step(
+                value["revision"], value.get("session_id"), value.get("automatic", False),
+                ignore_defender_blind=value["ignore_defender_blind"],
+            )
         return store.cancel_analysis(**validate_analysis_cancel(body))
 
     def begin_ai(self, body):
         value = validate_ai_command(body)
-        job = self.store.begin_ai_step(value["revision"], value.get("session_id"), value.get("automatic", False))
-        return {key: job[key] for key in ("id", "view", "level")}
+        job = self.store.begin_ai_step(
+            value["revision"], value.get("session_id"), value.get("automatic", False),
+            ignore_defender_blind=value["ignore_defender_blind"],
+        )
+        return {key: job[key] for key in ("id", "view", "level", "ignore_defender_blind")}
 
     def complete_ai(self, identifier, result):
         job = self.store._ai_job

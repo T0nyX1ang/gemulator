@@ -183,6 +183,28 @@ class APITests(unittest.TestCase):
                 self.assertIsNotNone(after["last_ai"][1 - human])
                 self.assertGreater(after["last_ai"][1 - human]["stats"]["nodes"], 0)
 
+    def test_live_ai_uses_aggressive_verification_by_default_and_accepts_an_override(self):
+        state = self.create_ai_game(["ai", "ai"])
+        application = self.server.application
+        for options, expected in (({}, True), ({"ignore_defender_blind": False}, False)):
+            with self.subTest(options=options):
+                body = {"revision": state["revision"], **options}
+                job = application.begin_ai(body)
+                application.cancel_ai(job["id"])
+                self.assertIs(job["ignore_defender_blind"], expected)
+
+                action = {
+                    "action": "take",
+                    "tokens": {"white": 1, "blue": 1, "green": 1},
+                    "player_id": state["current_player"],
+                }
+                decision = Decision(action, "test", {})
+                with patch("gemulator.storage.choose_action", return_value=decision) as choose:
+                    response = self.client.post("/api/ai-step", json=body)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIs(choose.call_args.kwargs["ignore_defender_blind"], expected)
+                state = response.json()
+
     def test_pause_cancels_inflight_ai_and_keeps_state_readable(self):
         state = self.create_ai_game(["ai", "ai"])
         entered, release = Event(), Event()

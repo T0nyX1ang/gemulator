@@ -42,7 +42,7 @@ class _Cancelled(Exception):
     pass
 
 
-def _batch(attacker, depth, plans, flag_name, decisive, group_slots):
+def _batch(attacker, depth, plans, flag_name, decisive, group_slots, ignore_defender_blind=False):
     global _worker_search
     try:
         flag = SharedMemory(name=flag_name)
@@ -50,7 +50,7 @@ def _batch(attacker, depth, plans, flag_name, decisive, group_slots):
         return 0, {}
 
     if _worker_search is None or _worker_search[0] != flag_name:
-        _worker_search = (flag_name, _Search(attacker, 0, None))
+        _worker_search = (flag_name, _Search(attacker, 0, None, ignore_defender_blind=ignore_defender_blind))
     search = _worker_search[1]
     start_nodes = search.nodes
     results = {}
@@ -84,7 +84,9 @@ def _batch(attacker, depth, plans, flag_name, decisive, group_slots):
         flag.close()
 
 
-def evaluate_roots(attacker, depth, plans, worker_count, decisive, deadline=None, parts=None, *, check_cancelled=None):
+def evaluate_roots(
+    attacker, depth, plans, worker_count, decisive, deadline=None, parts=None, ignore_defender_blind=False, *, check_cancelled=None,
+):
     """Return completed branches and cancel outstanding work at the deadline."""
     jobs = min(worker_count, len(plans))
     # Long searches return each finished part immediately. The worker retains
@@ -106,7 +108,7 @@ def evaluate_roots(attacker, depth, plans, worker_count, decisive, deadline=None
                 batch = next(batches, None)
                 if batch is None:
                     break
-                pending.add(pool.submit(_batch, attacker, depth, batch, flag.name, decisive, group_slots))
+                pending.add(pool.submit(_batch, attacker, depth, batch, flag.name, decisive, group_slots, ignore_defender_blind))
             if not pending:
                 return nodes, results, jobs, False
             if check_cancelled is not None:
@@ -130,7 +132,9 @@ def evaluate_roots(attacker, depth, plans, worker_count, decisive, deadline=None
             # The caller's serial fallback shares the original deadline.
             return None
         remaining = [plan for plan in plans if plan[0] not in results]
-        count, fallback = evaluate_batch(attacker, depth, remaining, decisive, check_cancelled)
+        count, fallback = evaluate_batch(
+            attacker, depth, remaining, decisive, check_cancelled, ignore_defender_blind=ignore_defender_blind,
+        )
         results.update(fallback)
         return nodes + count, results, 1, False
     finally:

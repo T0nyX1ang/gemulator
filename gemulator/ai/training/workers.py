@@ -1,7 +1,8 @@
 """Keep worker cancellation coordinated with the training process."""
 
+import os
 from concurrent.futures import FIRST_COMPLETED, CancelledError, ProcessPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from itertools import islice
 from multiprocessing import get_context
 from signal import SIG_IGN, SIGINT, signal
@@ -9,6 +10,15 @@ from signal import SIG_IGN, SIGINT, signal
 from gemulator.ai.backend.numpy_inference import load_numpy
 
 _stop = None
+
+
+def default_threads(*, processes=False):
+    count = getattr(os, "process_cpu_count", os.cpu_count)()
+    if not hasattr(os, "process_cpu_count") and hasattr(os, "sched_getaffinity"):
+        with suppress(OSError):
+            count = len(os.sched_getaffinity(0))
+    threads = max(1, (count or 1) * 3 // 4)
+    return min(threads, 61) if processes and os.name == "nt" else threads
 
 
 def _initialize(stop, initializer, initargs):

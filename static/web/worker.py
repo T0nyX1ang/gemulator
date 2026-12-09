@@ -28,7 +28,7 @@ def continue_computation(result=None):
     if work is None:
         gc.collect()
         return {"paused": True}
-    attacker, depth, plans, jobs, decisive, deadline, _ = work
+    attacker, depth, plans, jobs, decisive, deadline, _, ignore_defender_blind = work
     positions, indices, packed = [], {}, []
     for index, position, move, refills in plans:
         key = id(position)
@@ -45,6 +45,7 @@ def continue_computation(result=None):
             "depth": depth,
             "jobs": jobs,
             "decisive": decisive,
+            "ignore_defender_blind": ignore_defender_blind,
             "pools": plans[0][1].pools,
             "positions": positions,
             "batches": batches,
@@ -58,7 +59,10 @@ def checkmate_batch(message):
     pools = {tier: tuple(cards) for tier, cards in message["pools"].items()}
     positions = {int(index): _Position(board, pools, tuple(hidden)) for index, (board, hidden) in message["positions"].items()}
     plans = [(index, positions[position], move, refills) for index, position, move, refills in message["plans"]]
-    checkmate_computation = batch_steps(message["attacker"], message["depth"], plans, message["decisive"])
+    checkmate_computation = batch_steps(
+        message["attacker"], message["depth"], plans, message["decisive"],
+        ignore_defender_blind=message["ignore_defender_blind"],
+    )
     return resume_checkmate()
 
 
@@ -81,7 +85,9 @@ def execute(message):
     operation = message["op"]
     if operation == "compute-turn":
         job = message["job"]
-        computation = choose_action_steps(job["view"], job["level"], jobs=message["jobs"])
+        computation = choose_action_steps(
+            job["view"], job["level"], jobs=message["jobs"], ignore_defender_blind=job["ignore_defender_blind"],
+        )
         return continue_computation()
     if operation == "compute-analysis":
         job = message["job"]

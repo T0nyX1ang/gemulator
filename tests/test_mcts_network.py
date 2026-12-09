@@ -252,18 +252,22 @@ class EntityTests(unittest.TestCase):
                 seed=543,
                 simulations=20,
                 student_simulations=None,
-                jobs=2,
+                threads=2,
                 resume=False,
             )
             with (
                 patch("gemulator.ai.training.arena.process_workers", ThreadPoolExecutor),
                 patch("gemulator.ai.training.arena._init_arena"),
                 patch("gemulator.ai.training.arena._play", side_effect=play) as worker,
-                patch("builtins.print"),
+                patch("builtins.print") as output,
             ):
                 arena(args)
                 result = run / "arena-reference-20.json"
                 original = json.loads(result.read_text(encoding="utf-8"))
+                self.assertEqual(
+                    json.loads(output.call_args.args[0]),
+                    {"event": "arena_finished", "opponent": "reference", "student_results": original["totals"]["reference"]},
+                )
                 progress = result.with_suffix(".partial.json")
                 progress.write_text(json.dumps(dict(original, games=original["games"][:2])), encoding="utf-8")
                 args.resume = True
@@ -301,7 +305,7 @@ class EntityTests(unittest.TestCase):
                 deep_positions=4,
                 search_batch=12,
                 rollout_batch=25,
-                jobs=1,
+                threads=1,
                 resume=False,
                 overwrite=False,
             )
