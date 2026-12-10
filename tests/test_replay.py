@@ -13,7 +13,7 @@ from gemulator.catalog import CARDS, COLOR_NAMES, COLORS
 from gemulator.engine import new_game
 from gemulator.storage import StaleStateError
 from main import create_server
-from scripts.http_client import Client
+from tests.http_client import Client
 from tests.scenarios import give_tokens
 
 

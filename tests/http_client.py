@@ -1,4 +1,4 @@
-"""Small standard-library client shared by HTTP and optional browser checks."""
+"""Small standard-library client shared by HTTP API and replay tests."""
 
 import json as json_module
 from http.client import HTTPConnection
