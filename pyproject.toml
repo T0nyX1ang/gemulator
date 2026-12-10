@@ -30,6 +30,25 @@ select = ["E", "F", "W", "UP", "B", "SIM", "I", "ASYNC", "C4"]
 ignore = ["E501"]
 
 [tool.pyright]
+include = [
+  "gemulator",
+  "scripts",
+  "tests",
+  "static/web",
+  "__init__.py",
+  "main.py",
+  "build_static.py",
+  "serve_static.py",
+]
+exclude = [
+  ".artifacts",
+  ".uv-cache",
+  ".venv",
+  "build",
+  "dist",
+  "static/web/vendor",
+  "**/__pycache__",
+]
 pythonVersion = "3.10"
 pythonPlatform = "All"
 typeCheckingMode = "basic"
@@ -40,7 +59,8 @@ extraPaths = ["."]
 branch = true
 omit = [
   "tests/*",
+  "scripts/*",
   "main.py",
-  "main_deploy.py",
-  "run_single.py",
+  "build_static.py",
+  "serve_static.py",
 ]
