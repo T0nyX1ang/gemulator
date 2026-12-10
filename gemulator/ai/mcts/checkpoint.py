@@ -7,14 +7,14 @@ from array import array
 from math import prod
 from pathlib import Path
 
+from gemulator.ai.mcts.model import AFFINES, EMBEDDINGS, NORMS, POLICY_AFFINES, WIDTH, ModelWeights
+
 MODEL_FILENAME = "entity-v3.bin.gz"
 DEFAULT_MODEL = Path(__file__).resolve().parents[3] / "config" / MODEL_FILENAME
 _BINARY_VERSION = -3
 
 
 def _binary_layout():
-    from gemulator.ai.mcts.entity import AFFINES, EMBEDDINGS, NORMS, POLICY_AFFINES, WIDTH
-
     for section, affines in (("entity", AFFINES), ("state", POLICY_AFFINES)):
         for name, (inputs, outputs) in affines.items():
             yield section, name + ".weight", (outputs, inputs), (inputs, outputs)
@@ -47,15 +47,13 @@ def _binary_bytes(state):
 
 
 def _binary_state(data):
-    from gemulator.ai.mcts.entity import EntityModel
-
     packed = array("f")
     packed.frombytes(data)
     if sys.byteorder != "little":
         packed.byteswap()
     if not packed or packed[0] != _BINARY_VERSION:
         raise ValueError("Expected a gemulator-entity-3 FP32 checkpoint.")
-    state = EntityModel({}, {}).to_dict()
+    state = ModelWeights({}, {}).to_dict()
     offset = 1
     for section, name, shape, dimensions in _binary_layout():
         start = offset + len(dimensions)
@@ -86,21 +84,13 @@ def read_state(path):
     raise ValueError("Expected a .bin, .bin.gz, .json or .json.gz Gemulator checkpoint.")
 
 
-def load_model(path):
-    from gemulator.ai.mcts.entity import EntityModel
-
-    return EntityModel.from_dict(read_state(path))
-
-
 def deployment_bytes(path):
     """Use one gzip-compressed FP32 artifact for both runtime packages."""
     if path.name.endswith(".bin.gz"):
-        from gemulator.ai.mcts.entity import EntityModel
-
         data = path.read_bytes()
-        EntityModel.from_dict(_binary_state(gzip.decompress(data)))
+        ModelWeights.from_dict(_binary_state(gzip.decompress(data)))
         return data
-    return state_bytes(load_model(path).to_dict(), file_format="bin.gz")
+    return state_bytes(ModelWeights.from_dict(read_state(path)).to_dict(), file_format="bin.gz")
 
 
 def state_bytes(state, *, file_format="json.gz"):

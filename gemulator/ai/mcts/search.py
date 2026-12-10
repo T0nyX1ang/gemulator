@@ -236,7 +236,11 @@ class _Node:
 
 
 class MCTSSearch:
-    """One model and a reusable tree scoped to a game."""
+    """Search a reusable tree with an injected model's priors and two seat values.
+
+    A model provides predict_position(board, actions, slots). It can also
+    provide predict_batch(positions), with results returned in request order.
+    """
 
     def __init__(self, model, *, settings=None, seed=0, selfplay=False, noble_order=None, zero_sum_values=False):
         self.model = model
@@ -490,7 +494,7 @@ class MCTSSearch:
         value = sum(root.edge_q[chosen] * root.visits[chosen] for root in distinct) / visits if visits else q[0]
         stats = {
             "method": "mcts",
-            "backend": self.model.backend if hasattr(self.model, "backend") else "numpy",
+            "backend": getattr(self.model, "backend", "custom"),
             "value": value,
             "nodes": nodes,
             "root_candidates": len(first.moves),

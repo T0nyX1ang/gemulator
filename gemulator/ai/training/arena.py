@@ -6,7 +6,7 @@ from pathlib import Path
 from random import Random
 from time import perf_counter
 
-from gemulator.ai.mcts.checkpoint import load_model
+from gemulator.ai.backend import load_model
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, terminal_winners
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
 from gemulator.ai.training.files import file_hash, run_checkpoint, run_seed, write_json

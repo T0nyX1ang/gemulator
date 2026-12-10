@@ -47,7 +47,7 @@ a = Analysis(
 modules = {name for name, _, _ in a.pure}
 required = {'gemulator.api', 'gemulator.rules', 'gemulator.ai.checkmate.solver', 'gemulator.ai.checkmate.analysis',
             'gemulator.ai.checkmate.parallel',
-            'gemulator.ai.mcts.search', 'gemulator.ai.mcts.entity', 'gemulator.ai.mcts.board',
+            'gemulator.ai.mcts.search', 'gemulator.ai.mcts.model', 'gemulator.ai.mcts.board',
             'gemulator.ai.backend._numpy.inference', 'numpy'}
 missing = required - modules
 if missing:

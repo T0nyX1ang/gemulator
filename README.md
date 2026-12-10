@@ -49,7 +49,7 @@ uv run --no-dev python serve_static.py
 已有的 `checkpoint.json.gz` 可用以下命令转换成发布权重。输出路径以 `.bin` 结尾时生成未压缩的 FP32 文件。新训练可以用 `--checkpoint-format bin.gz` 直接输出 gzip 压缩的 FP32 权重。
 
 ```powershell
-uv run --no-dev python scripts/pack_model.py ".artifacts/entity-v3-training/checkpoint.json.gz" "config/entity-v3.bin.gz"
+uv run --no-dev python scripts/pack_model.py "JSON_CHECKPOINT_PATH" "BINARY_CHECKPOINT_PATH"
 ```
 
 | 思考强度 | 参数值 | 每次搜索的模拟预算 |
@@ -91,7 +91,7 @@ uv run --no-dev python scripts/pack_model.py ".artifacts/entity-v3-training/chec
 
 MCTS 通过 `gemulator/ai/mcts/board.py` 将模拟局面的牌堆集合、预留牌身份与公开标记、资源和回合状态编码为节点键。网络使用独立的行动方可见特征。检查点使用 `gemulator-entity-3` 格式。示教样本保存贵族动作到实体槽位的映射。
 
-原生 NumPy MCTS 默认收集最多 8 个叶节点，批量执行实体投影、注意力和价值计算，再按各局面的合法动作算出策略并回传。等待推理的路径使用虚拟访问分散后续搜索。用 `arena --leaf-batch-size 1` 可以对照逐个推理。继续旧训练或擂台任务时沿用日志里的批大小，旧日志默认为逐个推理。
+MCTS 通过注入的模型获得合法动作的先验概率和双方估值。模型提供批量接口时，搜索默认收集最多 8 个叶节点，再按原顺序回传结果。原生版由 NumPy 后端执行批量推理，静态版通过浏览器后端执行推理。用 `arena --leaf-batch-size 1` 可以对照逐个推理。继续旧训练或擂台任务时沿用日志里的批大小，旧日志默认为逐个推理。
 
 ### 网络拟合与对战
 

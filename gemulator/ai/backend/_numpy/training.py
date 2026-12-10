@@ -7,34 +7,25 @@ from math import isfinite, sqrt
 
 import numpy as np
 
-from gemulator.ai.mcts.board import entity_inputs
-from gemulator.ai.mcts.checkpoint import load_model
-from gemulator.ai.mcts.entity import (
-    AFFINES,
-    EMBEDDINGS,
-    POLICY_AFFINES,
-    TENSOR_SHAPES,
-    EntityModel,
+from gemulator.ai.backend._numpy.inference import (
     attention_probabilities,
+    entity_target_features,
+    entity_variant_features,
     forward_entities,
     target_adjustments,
     variant_logits,
 )
-from gemulator.ai.mcts.features import (
-    _RESOURCE_ENTITIES,
-    _layout,
-    entity_target_features,
-    entity_variant_features,
-    target_entity,
-    variant_entity,
-)
+from gemulator.ai.mcts.board import entity_inputs
+from gemulator.ai.mcts.checkpoint import read_state
+from gemulator.ai.mcts.features import _RESOURCE_ENTITIES, _layout, target_entity, variant_entity
+from gemulator.ai.mcts.model import AFFINES, EMBEDDINGS, POLICY_AFFINES, TENSOR_SHAPES, ModelWeights
 
 _RESOURCES = np.asarray(_RESOURCE_ENTITIES, dtype=np.intp)
 
 
 def initialize(seed, checkpoint=None):
     if checkpoint is not None:
-        model = load_model(checkpoint)
+        model = ModelWeights.from_dict(read_state(checkpoint))
         weights = {name: np.asarray(value, dtype=np.float32) for name, value in model.entity.items()}
         heads = {
             name: np.asarray(value[0] if name.endswith(".bias") else value, dtype=np.float32)
@@ -64,7 +55,7 @@ def initialize(seed, checkpoint=None):
 
 
 def export_model(weights, heads):
-    return EntityModel(
+    return ModelWeights(
         {name: value.tolist() for name, value in weights.items()},
         {name: [value.tolist()] if name.endswith(".bias") else value.tolist() for name, value in heads.items()},
     ).to_dict()
