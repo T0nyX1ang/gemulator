@@ -5,7 +5,7 @@ from gemulator.ai.checkmate.solver import CHECKMATE, run_search, search_jobs
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.search import Decision, MCTSSearch, SearchSettings, check_cancelled
 from gemulator.catalog import COLORS
-from gemulator.compat import IS_MICROPYTHON, lru_cache, perf_counter, zip
+from gemulator.compat import lru_cache, perf_counter, zip
 from gemulator.rules import describe, legal_moves, public_view, reservations, reserve_needs_return
 
 LEVELS = {"standard": 400, "strong": 800, "extreme": 1600}
@@ -21,18 +21,9 @@ _DEFENSE_REASONS = {
 
 @lru_cache(maxsize=2)
 def load_model(path=None, backend="auto"):
-    if IS_MICROPYTHON:
-        from gemulator.ai.mcts.browser import BrowserModel
+    from gemulator.ai.backend import load_model as load_backend
 
-        return BrowserModel()
-    from gemulator.ai.backend._numpy.inference import load_numpy
-    from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL
-    from gemulator.ai.mcts.checkpoint import load_model as load_checkpoint
-
-    if backend not in ("auto", "numpy"):
-        raise ValueError("The native entity model requires the NumPy backend.")
-    load_numpy()
-    return load_checkpoint(DEFAULT_MODEL if path is None else path)
+    return load_backend(path, backend)
 
 
 def _search(model, level):

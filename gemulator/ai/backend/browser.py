@@ -1,4 +1,4 @@
-"""Send numeric inference to the browser while Python runs the tree and rules."""
+"""Bridge the inference interface to the browser's JavaScript runtime."""
 
 import json
 

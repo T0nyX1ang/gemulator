@@ -6,7 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gemulator.ai.mcts.checkpoint import binary_model_bytes, deployment_bytes, load_model
+from gemulator.ai.mcts.checkpoint import binary_model_bytes, deployment_bytes, read_state
+from gemulator.ai.mcts.model import ModelWeights
 from gemulator.ai.training.files import atomic_write_bytes
 
 
@@ -18,7 +19,7 @@ def main():
     if args.output.name.endswith(".bin.gz"):
         data = deployment_bytes(args.source)
     elif args.output.suffix == ".bin":
-        data = binary_model_bytes(load_model(args.source))
+        data = binary_model_bytes(ModelWeights.from_dict(read_state(args.source)))
     else:
         parser.error("Output must end in .bin or .bin.gz.")
     atomic_write_bytes(args.output, data)

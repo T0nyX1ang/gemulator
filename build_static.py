@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, deployment_bytes
-from gemulator.ai.mcts.entity import EntityModel
+from gemulator.ai.mcts.model import ModelWeights
 
 ROOT = Path(__file__).resolve().parent
 BOOTSTRAP = """<script>
@@ -102,12 +102,13 @@ def render(output, model_path):
         "storage",
         "ai/__init__",
         "ai/runtime",
+        "ai/backend/__init__",
+        "ai/backend/browser",
         "ai/checkmate/__init__",
         "ai/checkmate/analysis",
         "ai/checkmate/solver",
         "ai/mcts/__init__",
         "ai/mcts/action_ids",
-        "ai/mcts/browser",
         "ai/mcts/board",
         "ai/mcts/features",
         "ai/mcts/search",
@@ -166,7 +167,7 @@ def render(output, model_path):
         "engine": "micropython",
         "runtime": {folder: item["version"] for folder, item in vendor_manifest.items()},
         "model_source": model_path.name,
-        "model_schema": EntityModel.schema,
+        "model_schema": ModelWeights.schema,
         "search": "mcts",
         "training_included": False,
         "files": {},

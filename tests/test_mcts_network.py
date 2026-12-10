@@ -2,6 +2,8 @@
 
 import gzip
 import json
+import subprocess
+import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -14,6 +16,7 @@ from unittest.mock import patch
 
 from gemulator import engine
 from gemulator.ai import analyze_position
+from gemulator.ai.backend import load_model
 from gemulator.ai.mcts.action_ids import INDEXED_ACTIONS, action_indices, noble_slots
 from gemulator.ai.mcts.board import (
     MARKET_ENTITY,
@@ -23,7 +26,8 @@ from gemulator.ai.mcts.board import (
     position_key,
     prepare_draw,
 )
-from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, binary_model_bytes, deployment_bytes, load_model
+from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, binary_model_bytes, deployment_bytes, read_state
+from gemulator.ai.mcts.model import ModelWeights
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, SearchStopped
 from gemulator.ai.runtime import LEVELS
 from gemulator.ai.training.arena import arena
@@ -50,6 +54,31 @@ class _BatchModel(_FixedModel):
 
 
 class MCTSTests(unittest.TestCase):
+    def test_search_works_without_importing_a_backend(self):
+        result = subprocess.run(
+            [sys.executable, "-S", "-c", """
+import sys
+from gemulator.ai.mcts.search import MCTSSearch, SearchSettings
+from gemulator.engine import new_game, snapshot
+
+class UniformModel:
+    def predict_position(self, board, actions, slots):
+        return (1.0 / len(actions),) * len(actions), (0.0, 0.0)
+
+tree = MCTSSearch(UniformModel(), settings=SearchSettings(simulations=3))
+result = tree.search(snapshot(new_game(seed=42)), greedy=True)
+assert result.decision.stats['backend'] == 'custom'
+assert result.decision.stats['simulations'] == 3
+assert 'numpy' not in sys.modules
+assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
+"""],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_replay_public_win_rate_agrees_across_seats_without_revealing_blind_reserves(self):
         game = act(mixed_reservation_position(), "take", tokens={"red": 2})
         public_card, hidden = game["players"][1]["reserved"]
@@ -206,17 +235,17 @@ class MCTSTests(unittest.TestCase):
 
 class EntityTests(unittest.TestCase):
     def test_fp32_checkpoint_round_trip(self):
-        original = load_model(DEFAULT_MODEL)
+        original = ModelWeights.from_dict(read_state(DEFAULT_MODEL))
         packed = binary_model_bytes(original)
         self.assertEqual(gzip.decompress(DEFAULT_MODEL.read_bytes()), packed)
         self.assertEqual(deployment_bytes(DEFAULT_MODEL), DEFAULT_MODEL.read_bytes())
         with TemporaryDirectory() as directory:
             path = Path(directory) / "model.bin"
             path.write_bytes(packed)
-            self.assertEqual(load_model(path).to_dict(), original.to_dict())
+            self.assertEqual(read_state(path), original.to_dict())
             path.write_bytes(packed[:-4])
             with self.assertRaises(ValueError):
-                load_model(path)
+                read_state(path)
 
     def test_batched_rollouts_keep_whole_game_samples_and_seeds(self):
         checked = []
@@ -559,14 +588,15 @@ class EntityTests(unittest.TestCase):
     def test_attended_entities_change_target_and_noble_probabilities(self):
         import numpy as np
 
-        from gemulator.ai.mcts.entity import POLICY_AFFINES, POLICY_WIDTH, EntityModel
+        from gemulator.ai.backend._numpy.inference import NumPyModel
         from gemulator.ai.mcts.features import _HIDDEN, ACTION_WIDTH, ENTITY_TARGET_FEATURES
+        from gemulator.ai.mcts.model import POLICY_AFFINES, POLICY_WIDTH
 
         game = new_game(seed=10)
         moves = tuple({"action": "reserve", "player_id": 0, "card_id": cid} for cid in game["market"]["1"][:2])
         slots = noble_slots(game)
         actions = action_indices(game, moves, slots)
-        model = EntityModel({}, {})
+        model = NumPyModel({}, {})
         model._policy_arrays = {
             key: np.zeros(shape)
             for name, (inputs, outputs) in POLICY_AFFINES.items()

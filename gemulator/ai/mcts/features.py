@@ -98,20 +98,3 @@ def variant_entity(action, noble_rows):
     if slot >= 0 and noble < 0:
         raise ValueError("The selected noble has no available entity.")
     return noble, delta
-
-
-def _entity_components(vectors, rows, refs, deltas):
-    selected = vectors[rows, refs] * (refs >= 0)[:, None]
-    colors = vectors[:, _RESOURCE_ENTITIES][rows]
-    exchange = (deltas[:, None, :] @ colors)[:, 0, :]
-    return selected, exchange
-
-
-def entity_target_features(vectors, rows, refs, deltas, xp):
-    selected, exchange = _entity_components(vectors, rows, refs, deltas)
-    return xp.concatenate((selected + exchange, deltas), axis=-1)
-
-
-def entity_variant_features(vectors, rows, refs, deltas, xp):
-    selected, exchange = _entity_components(vectors, rows, refs, deltas)
-    return xp.concatenate((selected, exchange, deltas), axis=-1)
