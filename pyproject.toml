@@ -7,7 +7,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-speedup = ["numpy>=2.2.6,<2.3"]
+speedup = ["numpy>=2.2.6,<3"]
 
 [dependency-groups]
 dev = [
