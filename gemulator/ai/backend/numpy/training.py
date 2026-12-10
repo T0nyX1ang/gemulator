@@ -7,7 +7,7 @@ from math import isfinite, sqrt
 
 import numpy as np
 
-from gemulator.ai.backend._numpy.inference import (
+from gemulator.ai.backend.numpy.inference import (
     attention_probabilities,
     entity_target_features,
     entity_variant_features,
