@@ -1,32 +1,386 @@
-"""Select cache and preparation adapters without loading process transports."""
-from ..compat import IS_MICROPYTHON, cache_key, cache_key_value
-from .keys import exchange_key, position_key, search_key
+"""Shared playing and replay evaluation for the native and browser games."""
 
-__all__ = ("cache_key", "cache_key_value", "position_key", "search_key", "exchange_key", "root_moves", "process_candidate",
-           "sort_by", "BATCH_PLAYER_EVALUATION", "COMPACT_SEARCH_CACHES")
+from gemulator.ai.checkmate.analysis import tactics_steps
+from gemulator.ai.checkmate.solver import CHECKMATE, run_search, search_jobs
+from gemulator.ai.mcts.action_ids import action_indices, noble_slots
+from gemulator.ai.mcts.search import Decision, MCTSSearch, SearchSettings, check_cancelled
+from gemulator.catalog import COLORS
+from gemulator.compat import lru_cache, perf_counter, zip
+from gemulator.rules import describe, legal_moves, public_view, reservations, reserve_needs_return
 
-# Native sorting already computes each key once. The browser adapter preserves
-# its interpreter's ordering while avoiding repeated expensive key callbacks.
-sort_by = sorted
-BATCH_PLAYER_EVALUATION = IS_MICROPYTHON
-COMPACT_SEARCH_CACHES = IS_MICROPYTHON
-
-
-def root_moves(search, worlds, moves, all_roots, phase, exchange_key):
-    return moves
-
-
-def process_candidate(depth, world_count, root_count, view):
-    enough_work = root_count >= 12 or (depth >= 4 and world_count >= 12 and world_count * root_count >= 24)
-    # A small root can still have hundreds of opponent take/return replies.
-    # Keep cheap opening two-ply turns serial to avoid process startup costs.
-    pressured_reply = root_count >= 12 and "players" in view and sum(
-        view["players"][1 - view["current_player"]]["tokens"].values()) >= 8
-    many_samples = world_count >= 12 and ((depth >= 3 and root_count >= 2)
-                                         or (depth == 2 and (root_count >= 64 or pressured_reply)))
-    return (((depth >= 4 or (depth >= 3 and root_count >= 100)) and world_count >= 3 and enough_work) or many_samples) \
-        and view["phase"] == "action" and not view["final_round"]
+LEVELS = {"standard": 400, "strong": 800, "extreme": 1600}
+ANALYSIS_LEVEL = "extreme"
+_DEFENSE_REASONS = {
+    "blocked": "挡住对手下一手的致胜购牌",
+    "uncertain": "避开确定会输给对手下一手购牌的走法",
+    "unavoidable": "对手下一手必有致胜购牌",
+    "checkmate_blocked": "避开已经证实的败着",
+    "checkmate_unavoidable": "对手有必胜策略",
+}
 
 
-if IS_MICROPYTHON:
-    from .micro import cache_key, cache_key_value, exchange_key, position_key, root_moves, search_key, sort_by
+@lru_cache(maxsize=2)
+def load_model(path=None, backend="auto"):
+    from gemulator.ai.backend import load_model as load_backend
+
+    return load_backend(path, backend)
+
+
+def _search(model, level):
+    return MCTSSearch(
+        model, settings=SearchSettings(simulations=LEVELS[level], forced_playouts=False, max_turns=0), zero_sum_values=True
+    )
+
+
+def _win_probability(value):
+    return min(1.0, max(0.0, (1 + value) / 2))
+
+
+def _evaluated_q(item):
+    return item["q"] if item["q"] is not None else float("-inf")
+
+
+def explain_action(move, board, defense=None, *, forced_win=False, checkmate_depth=None, conditional_checkmate=False):
+    detail = describe(move, board)
+    if forced_win or conditional_checkmate:
+        depth = "一步" if not checkmate_depth or checkmate_depth == 1 else f"{checkmate_depth} 手"
+        if conditional_checkmate:
+            return f"{detail} · {depth}乐观胜势（略过对手盲订购牌）"
+        return f"{detail} · {depth}必胜"
+    reason = _DEFENSE_REASONS.get(defense) if isinstance(defense, str) else None
+    return f"{detail} · {reason}" if reason else detail
+
+
+def choose_action_steps(view, level="strong", *, model=None, cancelled=None, jobs=1, ignore_defender_blind=False):
+    started = perf_counter()
+    check_cancelled(cancelled)
+    check = None if cancelled is None else lambda: check_cancelled(cancelled)
+    wins, attack = yield from tactics_steps(
+        view,
+        level,
+        check_cancelled=check,
+        jobs=jobs,
+        ignore_defender_blind=ignore_defender_blind,
+    )
+    win_depth = attack["depth"] if wins else None
+    conditional = bool(
+        wins
+        and ignore_defender_blind
+        and (
+            win_depth != 1 or (view["current_player"] == 0 and any(cid is None for _, cid in reservations(view["players"][1])))
+        )
+    )
+    forced = bool(wins) and not conditional
+    if len(wins) == 1:
+        plan = next(iter(wins.values()))
+        stats = {
+            "method": "checkmate",
+            "forced_win": forced,
+            "value": 100.0 if forced else None,
+            "simulations": 0,
+            "samples": 0,
+            "checkmate_depth": win_depth,
+            "nodes": attack["nodes"],
+            "elapsed_ms": round((perf_counter() - started) * 1000),
+        }
+        if conditional:
+            stats["conditional_checkmate"] = True
+        return Decision(
+            plan,
+            explain_action(plan, view, forced_win=forced, checkmate_depth=win_depth, conditional_checkmate=conditional),
+            stats,
+        )
+    tree = _search(load_model() if model is None else model, level)
+    decision = tree.search(view, cancelled=cancelled, greedy=True, root_choices=tuple(wins) if wins else None).decision
+    decision.stats["nodes"] = decision.stats["simulations"] + attack.get("nodes", 0)
+    if wins:
+        root_actions = tree.roots[0][1].actions
+        win_ids = {root_actions[i]: plan for i, plan in wins.items()}
+        ratings = _ratings(tree, only=win_ids)
+        best = max(win_ids, key=lambda i: (_evaluated_q(ratings[i]), ratings[i]["visits"], -i))
+        decision.action = win_ids[best]
+        decision.stats.update(value=1.0 if forced else ratings[best]["q"], forced_win=forced, checkmate_depth=win_depth)
+        if conditional:
+            decision.stats["conditional_checkmate"] = True
+        if ratings[best]["q"] is not None:
+            decision.stats["mcts_score"] = round(100 * ratings[best]["q"], 2)
+    decision.explanation = explain_action(
+        decision.action,
+        view,
+        forced_win=forced,
+        checkmate_depth=win_depth,
+        conditional_checkmate=conditional,
+    )
+    decision.stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
+    if decision.stats["value"] is not None:
+        decision.stats["value"] = round(100 * decision.stats["value"], 2)
+    return decision
+
+
+def choose_action(view, level="strong", *, model=None, cancelled=None, ignore_defender_blind=False):
+    steps = choose_action_steps(
+        view,
+        level,
+        model=model,
+        cancelled=cancelled,
+        jobs=search_jobs(),
+        ignore_defender_blind=ignore_defender_blind,
+    )
+    return run_search(steps, None if cancelled is None else lambda: check_cancelled(cancelled))
+
+
+def _ratings(tree, known=None, *, only=None):
+    """Keep public legal moves, attaching root Q only when a simulation visited them."""
+    items = {}
+    values = tree.root_action_values()
+    for root in {id(root): root for _, root in tree.roots}.values():
+        for index, move in zip(root.actions, root.moves, strict=True):
+            if only is not None and index not in only:
+                continue
+            if known is not None and move.get("card_id") is not None and move["card_id"] not in known:
+                continue
+            visits, value = values.get(index, (0, None))
+            items.setdefault(index, {"action": move, "visits": visits, "q": value})
+    return items
+
+
+def _rating_fields(item, checkmate_depth):
+    value = item["q"]
+    fields = {
+        "q": value,
+        "score": None if value is None else round(100 * value, 2),
+        "win_probability": None if value is None else _win_probability(value),
+        "visits": item["visits"],
+    }
+    if checkmate_depth is not None:
+        fields.update(score=100.0, win_probability=1.0, forced_win=True, checkmate_depth=checkmate_depth)
+    return fields
+
+
+def _entry(move, item, checkmate_depth):
+    action = {key: value for key, value in move.items() if key != "followups"}
+    result = dict(_rating_fields(item, checkmate_depth), action=action)
+    if "followups" in move:
+        result["followups"] = move["followups"]
+    return result
+
+
+def _win_rate(view, value=None, *, attack=None):
+    if view["phase"] == "finished":
+        winners = view["winners"]
+        return {
+            "method": "terminal",
+            "probabilities": [float(winners == [0]), float(winners == [1]), float(len(winners) == 2)],
+        }
+    if attack is not None and (attack["status"] == CHECKMATE or attack.get("proven_actions")):
+        actor = view["current_player"]
+        return {"method": "forced", "probabilities": [float(actor == 0), float(actor == 1), 0.0]}
+    probability = _win_probability(value)
+    wins = [probability, 1 - probability]
+    if view["current_player"] == 1:
+        wins.reverse()
+    return {"method": "mcts", "probabilities": wins + [0.0]}
+
+
+def _recorded_plan(actual, deferred):
+    action = actual["action"].copy()
+    followups = list(actual["followups"])
+    if action["action"] == "take" and followups and followups[0]["action"] == "return_tokens":
+        action["return_tokens"] = followups.pop(0)["tokens"]
+    if deferred:
+        action.pop("return_tokens", None)
+        return action
+    return dict(action, followups=followups) if actual["complete"] else None
+
+
+def _known_cards(view):
+    known = {card["id"] for row in view["market"].values() for card in row}
+    known.update(cid for _, cid in reservations(view["players"][view["current_player"]]) if cid is not None)
+    return known
+
+
+def _entry_probability(item):
+    value = item["win_probability"]
+    return -1.0 if value is None else float(value)
+
+
+def _actual(actual, known, board, ratings, view, checkmate_depths):
+    if actual is None:
+        return None
+    action = actual["action"].copy()
+    followups = list(actual["followups"])
+    decision = actual.get("decision")
+    if decision is not None and view["viewer"] != board["current_player"]:
+        actor = view["players"][board["current_player"]]
+        if any(cid is None for _, cid in reservations(actor)):
+            decision = dict(decision, score=None, private=True)
+            decision.pop("mcts_score", None)
+            decision.pop("forced_win", None)
+            decision.pop("checkmate_depth", None)
+            decision.pop("conditional_checkmate", None)
+    result = {
+        "step": actual["step"],
+        "through_step": actual["through_step"],
+        "action": action,
+        "followups": followups,
+        "score": None,
+        "q": None,
+        "win_probability": None,
+        "decision": decision,
+        "status": "pending",
+        "expected": action["action"] == "reserve" and "level" in action,
+    }
+    if action.get("card_id") is not None and action["card_id"] not in known:
+        return dict(result, status="hidden", action=None, followups=[])
+    deferred = action["action"] == "reserve" and reserve_needs_return(board)
+    plan = _recorded_plan(actual, deferred)
+    if plan is not None:
+        if action["action"] == "take" and followups and followups[0]["action"] == "return_tokens":
+            action["return_tokens"] = plan["return_tokens"]
+            followups.pop(0)
+        (index,) = action_indices(board, (plan,), noble_slots(board))
+        item = ratings.get(index)
+        if item is not None:
+            depth = None if deferred and action.get("return_tokens") else checkmate_depths.get(index)
+            rating = _rating_fields(item, depth)
+            result.update(rating, status="scored" if rating["score"] is not None else "unvisited")
+    return result
+
+
+def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=None, actual_operation=None, jobs=1):
+    """Rate the available moves and the recorded operation without revealing blind reserves."""
+    started = perf_counter()
+    actor, viewer = view["current_player"], view["viewer"]
+    stats = {"simulations": 0, "samples": 0, "nodes": 0, "elapsed_ms": 0}
+    result = {
+        "actor": actor,
+        "viewer": viewer,
+        "level": level,
+        "information_scope": "actor" if actor == viewer else "public",
+        "status": "ready",
+        "cards": {},
+        "decks": {},
+        "actions": [],
+        "take_options": [],
+        "actual_operation": None,
+        "recommendation": None,
+        "stats": stats,
+    }
+    if view["phase"] == "finished":
+        return dict(result, status="finished", win_rate=_win_rate(view))
+
+    public = public_view(view)
+    belief = view if actor == viewer else public
+    public_known = _known_cards(public)
+    known = _known_cards(belief) if actor == viewer else public_known
+    check = None if cancelled is None else lambda: check_cancelled(cancelled)
+    plan = None
+    preferred = None
+    if actual_operation is not None:
+        move = actual_operation["action"]
+        if move.get("card_id") is None or move["card_id"] in known:
+            deferred = move["action"] == "reserve" and reserve_needs_return(belief)
+            plan = _recorded_plan(actual_operation, deferred)
+            if actor == viewer and not (deferred and move.get("return_tokens")):
+                preferred = plan
+    _, attack = yield from tactics_steps(
+        view, level, check_cancelled=check, jobs=jobs, include_openings=True, preferred_action=preferred
+    )
+    result["checkmate"] = {"attack": attack}
+    model = load_model() if model is None else model
+    tree = _search(model, level)
+    minimum = (LEVELS[level] + 7) // 8
+    floor = (plan, minimum) if plan is not None else None
+    decision = tree.search(belief, cancelled=cancelled, greedy=True, root_visit_floor=floor).decision
+    stats = result["stats"] = decision.stats
+    stats["nodes"] = stats["simulations"] + attack.get("nodes", 0)
+    if floor is not None:
+        stats["played_visit_floor"] = minimum
+    root = tree.roots[0][1]
+    board = root.board
+    ratings = _ratings(tree, known)
+    slots = noble_slots(board)
+    proofs = attack.get("proven_actions", ())
+    proven_indices = action_indices(board, (proof["action"] for proof in proofs), slots)
+    checkmate_depths = {index: proof["depth"] for index, proof in zip(proven_indices, proofs, strict=True) if index in ratings}
+    ranked = sorted(
+        ratings,
+        key=lambda index: (
+            checkmate_depths.get(index, float("inf")),
+            -ratings[index]["visits"],
+            -_evaluated_q(ratings[index]),
+            index,
+        ),
+    )
+    actions = [_entry(ratings[index]["action"], ratings[index], checkmate_depths.get(index)) for index in ranked]
+    result["actions"] = actions
+
+    if ranked:
+        index = ranked[0]
+        item = ratings[index]
+        move = item["action"]
+        result["recommendation"] = dict(
+            _entry(move, item, checkmate_depths.get(index)), explanation=explain_action(move, board)
+        )
+    else:
+        result["status"] = "limited"
+    stats["value"] = result["recommendation"]["score"] if result["recommendation"] else None
+
+    for item in actions:
+        action = item["action"]
+        cid, tier, kind = action.get("card_id"), action.get("level"), action["action"]
+        if cid is not None:
+            card = result["cards"].setdefault(cid, {"kind": "action", "best_action": kind, "alternatives": {}})
+            alternatives = card["alternatives"]
+            if kind not in alternatives or _entry_probability(item) > _entry_probability(alternatives[kind]):
+                alternatives[kind] = item
+            top = max(alternatives, key=lambda option: _entry_probability(alternatives[option]))
+            card.update(score=alternatives[top]["score"], best_action=top)
+        elif tier is not None:
+            current = result["decks"].get(str(tier))
+            if current is None or _entry_probability(item) > _entry_probability(current):
+                result["decks"][str(tier)] = dict(item, kind="action", expected=True, samples=stats["samples"])
+
+    # A human can pick a different take/return sequence that has the exact
+    # same successor. Use its representative value and keep the chosen pickup.
+    take_options = {}
+    takes = [move for move in legal_moves(board, distinct=False) if move["action"] == "take"]
+    for index, move in zip(action_indices(board, takes, slots), takes, strict=True):
+        item = _entry(move, ratings[index], checkmate_depths.get(index))
+        key = bytes(move["tokens"].get(c, 0) for c in COLORS)
+        previous = take_options.get(key)
+        if previous is None or (item.get("forced_win", False), _entry_probability(item)) > (
+            previous.get("forced_win", False),
+            _entry_probability(previous),
+        ):
+            take_options[key] = item
+    result["take_options"] = list(take_options.values())
+    result["actual_operation"] = _actual(actual_operation, known, board, ratings, view, checkmate_depths)
+    preferred_opening = attack.pop("preferred_opening", None)
+    if preferred_opening is not None and result["actual_operation"] is not None:
+        result["actual_operation"]["checkmate"] = preferred_opening
+    root_value = tree.root_value()
+    if not checkmate_depths and known != public_known:
+        # Keep the position estimate the same from both seats. Candidate Qs still use the actor's hand.
+        del tree, root
+        public_tree = _search(model, level)
+        public_floor = None
+        if floor is not None and actual_operation is not None:
+            card = actual_operation["action"].get("card_id")
+            if card is None or card in public_known:
+                public_floor = floor
+        public_decision = public_tree.search(public, cancelled=cancelled, greedy=True, root_visit_floor=public_floor).decision
+        root_value = public_tree.root_value()
+        stats["public_simulations"] = public_decision.stats["simulations"]
+        stats["nodes"] += stats["public_simulations"]
+    result["root_value"] = root_value
+    result["win_rate"] = _win_rate(view, root_value, attack=attack)
+    stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
+    return result
+
+
+def analyze_position(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=None, actual_operation=None):
+    steps = analyze_position_steps(
+        view, level, model=model, cancelled=cancelled, actual_operation=actual_operation, jobs=search_jobs()
+    )
+    return run_search(steps, None if cancelled is None else lambda: check_cancelled(cancelled))

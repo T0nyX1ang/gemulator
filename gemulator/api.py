@@ -1,18 +1,24 @@
 """Shared game API for HTTP and browser workers, without transport dependencies."""
 
-from .ai import ANALYSIS_LEVEL, LEVELS, Decision
-from .ai.params import DEFAULT_AI_PARAMS, WIN_RATE_FIELDS, player_params
-from .catalog import CARDS, NOBLES, TOKEN_COLORS
-from .compat import deepcopy, uuid4
-from .engine import RuleError, apply_action
-from .storage import DEFAULT_CONTROLLERS, GameStore, StaleStateError
+from gemulator.ai import ANALYSIS_LEVEL, LEVELS, Decision
+from gemulator.catalog import CARDS, NOBLES, TOKEN_COLORS
+from gemulator.compat import deepcopy, uuid4
+from gemulator.engine import RuleError, apply_action
+from gemulator.storage import DEFAULT_CONTROLLERS, GameStore, StaleStateError
 
 ACTIONS = {"take", "buy", "reserve", "return_tokens", "choose_noble", "pass"}
+RECORD_SCHEMA = 3
 _METHODS = {
-    "/api/state": "GET", "/api/replay": "GET", "/api/ai-params": "GET",
-    "/api/replay-analysis": "GET", "/api/actions": "POST", "/api/new-game": "POST",
-    "/api/ai-step": "POST", "/api/ai-control": "POST", "/api/replay-analysis-cancel": "POST",
-    "/api/record/export": "GET", "/api/record/import": "POST",
+    "/api/state": "GET",
+    "/api/replay": "GET",
+    "/api/replay-analysis": "GET",
+    "/api/actions": "POST",
+    "/api/new-game": "POST",
+    "/api/ai-step": "POST",
+    "/api/ai-control": "POST",
+    "/api/replay-analysis-cancel": "POST",
+    "/api/record/export": "GET",
+    "/api/record/import": "POST",
 }
 
 
@@ -37,6 +43,7 @@ def _fields(body, allowed, required):
         raise RequestError("请求包含未知字段。")
     if required - set(body):
         raise RequestError("请求缺少必需字段。")
+    return body
 
 
 def _integer(value, name, minimum=None, maximum=None):
@@ -52,7 +59,22 @@ def _session(body):
 
 
 def validate_action(body):
-    _fields(body, {"action", "player_id", "revision", "tokens", "card_id", "level", "noble_id", "payment", "session_id", "return_tokens"}, {"action", "player_id", "revision"})
+    _fields(
+        body,
+        {
+            "action",
+            "player_id",
+            "revision",
+            "tokens",
+            "card_id",
+            "level",
+            "noble_id",
+            "payment",
+            "session_id",
+            "return_tokens",
+        },
+        {"action", "player_id", "revision"},
+    )
     if not isinstance(body["action"], str) or body["action"] not in ACTIONS:
         raise RequestError("未知的行动类型。")
     _integer(body["player_id"], "player_id", 0, 1)
@@ -71,13 +93,17 @@ def validate_action(body):
 
 
 def _ai_levels(levels):
-    if not isinstance(levels, list) or len(levels) != 2 or any(not isinstance(item, str) or item not in LEVELS for item in levels):
-        raise RequestError("ai_levels 必须是两个 fast、standard、strong 或 extreme 组成的列表，按先手、后手排列。")
+    if (
+        not isinstance(levels, list)
+        or len(levels) != 2
+        or any(not isinstance(item, str) or item not in LEVELS for item in levels)
+    ):
+        raise RequestError("ai_levels 须按先手、后手提供两个档位，每个档位须为 standard、strong 或 extreme。")
     return levels
 
 
 def validate_new_game(body):
-    _fields(body, {"revision", "names", "seed", "session_id", "controllers", "ai_level", "ai_levels", "ai_params"}, {"revision"})
+    _fields(body, {"revision", "names", "seed", "session_id", "controllers", "ai_level", "ai_levels"}, {"revision"})
     _integer(body["revision"], "revision", 1)
     _session(body)
     names = body.get("names", ["玩家一", "玩家二"])
@@ -93,41 +119,38 @@ def validate_new_game(body):
         raise RequestError("controllers 必须是两个 human 或 ai 组成的列表。")
     level = body.get("ai_level", "strong")
     if not isinstance(level, str) or level not in LEVELS:
-        raise RequestError("ai_level 必须为 fast、standard、strong 或 extreme。")
+        raise RequestError("ai_level 必须为 standard、strong 或 extreme。")
     levels = _ai_levels(body.get("ai_levels", [level, level]))
-    if "ai_params" in body:
-        try:
-            player_params(body["ai_params"])
-        except ValueError as error:
-            raise RequestError(str(error)) from None
     return dict(body, names=names, controllers=controllers, ai_level=level, ai_levels=levels)
 
 
 def validate_ai_command(body, control=False):
-    allowed = {"revision", "session_id"} | ({"running", "ai_levels"} if control else {"automatic"})
+    allowed = {"revision", "session_id"} | ({"running", "ai_levels"} if control else {"automatic", "ignore_defender_blind"})
     _fields(body, allowed, {"revision"})
     if control and not {"running", "ai_levels"}.intersection(body):
         raise RequestError("请提供 running 或 ai_levels。")
     _integer(body["revision"], "revision", 1)
     _session(body)
-    key = "running" if control else "automatic"
-    if key in body and type(body[key]) is not bool:
-        raise RequestError(f"{key} 必须是布尔值。")
+    for key in ("running",) if control else ("automatic", "ignore_defender_blind"):
+        if key in body and type(body[key]) is not bool:
+            raise RequestError(f"{key} 必须是布尔值。")
     if control and "ai_levels" in body:
         _ai_levels(body["ai_levels"])
+    if not control and "ignore_defender_blind" not in body:
+        return dict(body, ignore_defender_blind=True)
     return body
 
 
 def validate_analysis_cancel(body):
     fields = {"step", "viewer", "game_id", "session_id", "level"}
-    _fields(body, fields | {"request_id"}, fields)
+    body = _fields(body, fields | {"request_id"}, fields)
     _integer(body["step"], "step", 0)
     _integer(body["viewer"], "viewer", 0, 1)
     for key in ("game_id", "session_id"):
         if not isinstance(body[key], str) or not body[key]:
             raise RequestError(f"{key} 必须是非空字符串。")
     if not isinstance(body["level"], str) or body["level"] not in LEVELS:
-        raise RequestError("level 必须为 fast、standard、strong 或 extreme。")
+        raise RequestError("level 必须为 standard、strong 或 extreme。")
     if "request_id" in body and (not isinstance(body["request_id"], str) or not 1 <= len(body["request_id"]) <= 100):
         raise RequestError("request_id 须为 1 至 100 个字符的字符串。")
     return body
@@ -168,7 +191,7 @@ def validate_position(query, analysis=False):
     if analysis:
         level = _single(query, "level", ANALYSIS_LEVEL)
         if not isinstance(level, str) or level not in LEVELS:
-            raise RequestError("level 必须为 fast、standard、strong 或 extreme。")
+            raise RequestError("level 必须为 standard、strong 或 extreme。")
         arguments["level"] = level
         mode = _single(query, "mode", "actions")
         if mode != "actions":
@@ -185,8 +208,20 @@ def _reject_constant(value):
     raise ValueError(f"Invalid JSON constant: {value}")
 
 
+def record_components(value):
+    """Read the opening and actions with the current catalog IDs."""
+    if not isinstance(value, dict) or type(value.get("schema")) is not int or value["schema"] != RECORD_SCHEMA:
+        raise ValueError("Unknown saved game format")
+    initial = deepcopy(value["initial"])
+    actions = value["actions"]
+    if not isinstance(initial, dict) or not isinstance(actions, list):
+        raise ValueError("Invalid incremental game record")
+    return initial, actions
+
+
 def _saved_board(board):
     """Validate private board fields and the two-player component inventory."""
+
     def require(condition):
         if not condition:
             raise ValueError("Invalid saved board")
@@ -229,8 +264,8 @@ def _saved_board(board):
 
 
 class Application:
-    def __init__(self, params=None, *, store=None):
-        self.store = GameStore(ai_params=params) if store is None else store
+    def __init__(self, *, store=None):
+        self.store = GameStore() if store is None else store
 
     def request(self, path, method="GET", query=None, body=None):
         expected = _METHODS.get(path)
@@ -249,12 +284,10 @@ class Application:
             return store.replay(**validate_position(query))
         if path == "/api/replay-analysis":
             return store.analysis(**validate_position(query, analysis=True))
-        if path == "/api/ai-params":
-            return DEFAULT_AI_PARAMS.to_dict()
         if path == "/api/record/export":
             return self.export_session(resume=False)
         if path == "/api/record/import":
-            _fields(body, {"record", "revision", "session_id"}, {"record", "revision"})
+            body = _fields(body, {"record", "revision", "session_id"}, {"record", "revision"})
             _integer(body["revision"], "revision", 1)
             _session(body)
             return self.restore_session(body["record"], revision=body["revision"], session_id=body.get("session_id"))
@@ -262,42 +295,44 @@ class Application:
             return store.action(validate_action(body))
         if path == "/api/new-game":
             value = validate_new_game(body)
-            return store.reset(value["names"], value["revision"], value.get("seed"), value.get("session_id"),
-                               controllers=value["controllers"], ai_level=value["ai_level"],
-                               ai_levels=value["ai_levels"], ai_params=value.get("ai_params"))
+            return store.reset(
+                value["names"],
+                value["revision"],
+                value.get("seed"),
+                value.get("session_id"),
+                controllers=value["controllers"],
+                ai_levels=value["ai_levels"],
+            )
         if path in ("/api/ai-step", "/api/ai-control"):
             control = path == "/api/ai-control"
             value = validate_ai_command(body, control=control)
             if control:
-                return store.ai_control(value["revision"], value.get("running"), value.get("session_id"),
-                                        ai_levels=value.get("ai_levels"))
-            return store.ai_step(value["revision"], value.get("session_id"), value.get("automatic", False))
+                return store.ai_control(
+                    value["revision"], value.get("running"), value.get("session_id"), ai_levels=value.get("ai_levels")
+                )
+            return store.ai_step(
+                value["revision"],
+                value.get("session_id"),
+                value.get("automatic", False),
+                ignore_defender_blind=value["ignore_defender_blind"],
+            )
         return store.cancel_analysis(**validate_analysis_cancel(body))
 
     def begin_ai(self, body):
         value = validate_ai_command(body)
-        job = self.store.begin_ai_step(value["revision"], value.get("session_id"), value.get("automatic", False))
-        payload = {key: job[key] for key in ("id", "work", "turn", "actor", "level", "budget", "recent_positions")}
-        payload["params"] = job["params"].to_dict()
-        return payload
+        job = self.store.begin_ai_step(
+            value["revision"],
+            value.get("session_id"),
+            value.get("automatic", False),
+            ignore_defender_blind=value["ignore_defender_blind"],
+        )
+        return {key: job[key] for key in ("id", "view", "level", "ignore_defender_blind")}
 
     def complete_ai(self, identifier, result):
         job = self.store._ai_job
         if job is None or job["id"] != identifier:
             raise StaleStateError("AI 思考已取消，当前对局已更新。")
-        decision = Decision(**result["decision"])
-        work, transitions = job["work"], []
-        for step in result["steps"]:
-            if work["current_player"] != job["actor"]:
-                raise RequestError("AI 行动计划超过一个回合。")
-            before = work
-            # The state owner reapplies real rules instead of accepting a board
-            # supplied by the calculation worker or JavaScript.
-            work = apply_action(work, step["command"])
-            transitions.append((before, work, step["command"], step["metadata"]))
-        if not transitions or (work["phase"] != "finished" and work["current_player"] == job["actor"]):
-            raise RequestError("AI 尚未完成必需的归还或贵族选择。")
-        return self.store.complete_ai_step(job, (decision, transitions, result["followups"], work))
+        return self.store.complete_ai_step(job, Decision(**result))
 
     def cancel_ai(self, identifier):
         with self.store._lock:
@@ -307,12 +342,11 @@ class Application:
 
     def begin_analysis(self, query):
         job, follower, cached = self.store.begin_analysis(**validate_position(query, analysis=True))
-        if cached is not None:
+        if job is None:
             return {"cached": cached}
         if follower:
             return {"id": job["id"], "follower": True}
-        return dict(job["input"], id=job["id"], params=job["input"]["params"].to_dict(),
-                    player_policies=[policy.to_dict() for policy in job["input"]["player_policies"]])
+        return dict(job["input"], id=job["id"])
 
     def complete_analysis(self, identifier, result):
         return self.store.complete_analysis(identifier, result)
@@ -325,53 +359,63 @@ class Application:
             if not resume:
                 initial.pop("id", None)
                 initial.pop("revision", None)
-            policies = [params.to_dict() for params in store._ai_params]
-            result = {"schema": 2, "initial": initial,
-                      "actions": [deepcopy({key: value for key, value in entry["action"].items() if key != "player_id"})
-                                  for entry in store._entries[1:]],
-                      "controllers": store._controllers.copy(), "ai_levels": store._ai_levels.copy(),
-                      "ai_params": policies[0] if policies[0] == policies[1] else policies}
+            result = {
+                "schema": RECORD_SCHEMA,
+                "initial": initial,
+                "actions": [
+                    deepcopy({key: value for key, value in entry["action"].items() if key != "player_id"})
+                    for entry in store._entries[1:]
+                ],
+                "controllers": store._controllers.copy(),
+                "ai_levels": store._ai_levels.copy(),
+            }
             if store._ai_decisions:
+                result["ai_method"] = "mcts"
                 result["ai_decisions"] = deepcopy(store._ai_decisions)
             if resume:
-                last = deepcopy(store._last_ai)
-                for decision in last:
-                    if decision is not None and isinstance(decision.get("stats"), dict):
-                        decision["stats"].pop("params_id", None)
-                result["resume"] = {"session_id": store._session_id, "revision": store._game["revision"],
-                                    "ai_running": store._ai_running, "last_ai": last}
+                result["resume"] = {
+                    "session_id": store._session_id,
+                    "revision": store._game["revision"],
+                    "ai_running": store._ai_running,
+                }
             return result
 
     @staticmethod
-    def _restore_incremental(value, calibration_defaults=None):
-        initial = deepcopy(value["initial"])
-        if not isinstance(initial, dict) or not isinstance(value["actions"], list):
-            raise ValueError("Invalid incremental game record")
+    def _restore_incremental(value):
+        initial, actions = record_components(value)
         initial.setdefault("id", uuid4().hex)
         initial.setdefault("revision", 1)
         _saved_board(initial)
-        settings = validate_new_game({"revision": 1, "names": [p["name"] for p in initial["players"]],
-                                      "controllers": value["controllers"], "ai_levels": value["ai_levels"],
-                                      "ai_params": value["ai_params"]})
-        policies = settings["ai_params"]
-        if calibration_defaults is not None:
-            # Older records have strategy weights but no probability mapping.
-            # Fill only missing display coefficients from the configured seats.
-            raw = policies if isinstance(policies, list) else [policies, policies]
-            policies = [dict(policy, **{name: getattr(calibration_defaults[seat], name)
-                                       for name in WIN_RATE_FIELDS if name not in policy})
-                        for seat, policy in enumerate(raw)]
-        prepared = GameStore(ai_params=policies)
-        initial["log"] = [{"turn": 1, "player_id": None,
-                           "message": f"对局开始，{initial['players'][0]['name']}先手。"}]
+        # Retired preferences affect future moves only, not recorded searches.
+        levels = value["ai_levels"]
+        if isinstance(levels, list):
+            levels = ["standard" if level == "fast" else level for level in levels]
+        settings = validate_new_game(
+            {
+                "revision": 1,
+                "names": [p["name"] for p in initial["players"]],
+                "controllers": value["controllers"],
+                "ai_levels": levels,
+            }
+        )
+        prepared = GameStore()
+        initial["log"] = [{"turn": 1, "player_id": None, "message": f"对局开始，{initial['players'][0]['name']}先手。"}]
         prepared._game = initial
         prepared._controllers = settings["controllers"]
         prepared._ai_levels = settings["ai_levels"]
         prepared._start_history()
-        decisions = {int(key): deepcopy(item) for key, item in value.get("ai_decisions", {}).items()}
-        if any(not 1 <= key <= len(value["actions"]) or not isinstance(item, dict) for key, item in decisions.items()):
+        decisions = {}
+        if value.get("ai_method") == "mcts":
+            decisions = {int(key): deepcopy(item) for key, item in value.get("ai_decisions", {}).items()}
+        if any(
+            not 1 <= key <= len(actions)
+            or not isinstance(item, dict)
+            or (item.get("level") != "fast" and item.get("level") not in LEVELS)
+            or (item.get("evaluation_source") != "turn_plan" and "score" not in item)
+            for key, item in decisions.items()
+        ):
             raise ValueError("Invalid AI decision history")
-        for step, command in enumerate(value["actions"], 1):
+        for step, command in enumerate(actions, 1):
             if not isinstance(command, dict):
                 raise ValueError("Invalid recorded action")
             command = dict(command)
@@ -384,20 +428,11 @@ class Application:
             prepared._game = after
         # Portable records retain compact decision metrics. Descriptions and
         # followups come from the reconstructed rule log, never saved messages.
-        for step in sorted(decisions):
-            metadata = prepared._decision(step)
-            if metadata.get("evaluation_source") == "turn_plan":
-                continue
-            entry = prepared._entries[step]
-            actor = entry["player_id"]
-            actual = prepared._actual_operation(step - 1)
-            prepared._last_ai[actor] = {
-                "action": deepcopy(entry["action"]), "turn": entry["turn"],
-                "explanation": "\n".join(prepared._entries[i]["message"] for i in range(step, actual["through_step"] + 1)),
-                "level": metadata.get("level", prepared._ai_levels[actor]),
-                "stats": dict(deepcopy(metadata), value=metadata.get("score")),
-                "followups": actual["followups"],
-            }
+        if decisions:
+            for step in range(len(prepared._turn_ends) - 1, 0, -1):
+                actor = prepared._entries[prepared._turn_ends[step]]["player_id"]
+                if prepared._last_ai.get(actor) is None:
+                    prepared._last_ai[actor] = prepared._recent_decision(step)
         resume = value.get("resume", {})
         if not isinstance(resume, dict):
             raise ValueError("Invalid session continuation")
@@ -410,23 +445,23 @@ class Application:
         prepared._ai_running = resume.get("ai_running", False)
         if type(prepared._ai_running) is not bool:
             raise ValueError("Invalid saved AI control")
-        if "last_ai" in resume:
-            last = resume["last_ai"]
-            if not isinstance(last, list) or len(last) != 2 or any(item is not None and not isinstance(item, dict) for item in last):
-                raise ValueError("Invalid last AI decision")
-            prepared._last_ai = deepcopy(last)
-            for actor, decision in enumerate(prepared._last_ai):
-                if decision is not None and isinstance(decision.get("stats"), dict):
-                    decision["stats"]["params_id"] = prepared._ai_params[actor].fingerprint
         return prepared
 
     def restore_session(self, value, *, revision=None, session_id=None):
         # Prepare and validate off the current table; commit only after success.
-        names = ("_game", "_controllers", "_ai_levels", "_ai_running", "_last_ai", "_session_id", "_history", "_entries")
+        names = (
+            "_game",
+            "_controllers",
+            "_ai_levels",
+            "_ai_running",
+            "_last_ai",
+            "_session_id",
+            "_history",
+            "_entries",
+            "_turn_ends",
+        )
         try:
-            if not isinstance(value, dict) or type(value.get("schema")) is not int or value["schema"] != 2:
-                raise ValueError("Unknown saved game format")
-            prepared = self._restore_incremental(value, self.store._default_ai_params)
+            prepared = self._restore_incremental(value)
             prepared.read()
         except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
             raise RequestError("游玩记录无效：文件格式不受支持、内容不完整，或历史操作与局面不一致。") from None
@@ -445,7 +480,7 @@ class Application:
                 prepared._ai_running = False
             if store._analysis_job is not None:
                 store._analysis_job["event"].set()
-            for name in names + ("_ai_decisions", "_ai_params"):
+            for name in names + ("_ai_decisions",):
                 setattr(store, name, getattr(prepared, name))
             store._ai_job = store._analysis_job = None
             store._analysis_cache.clear()

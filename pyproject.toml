@@ -6,6 +6,18 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
+[project.optional-dependencies]
+speedup = ["numpy>=2.2.6,<3"]
+
+[dependency-groups]
+dev = [
+  "coverage[toml]>=7.16.2,<8",
+  "playwright>=1.65.1,<2",
+  "pyinstaller>=6.22.3,<7",
+  "pyright>=1.1.414,<2",
+  "ruff>=0.17.5,<1",
+]
+
 [tool.uv]
 cache-dir = ".uv-cache"
 
@@ -18,16 +30,37 @@ select = ["E", "F", "W", "UP", "B", "SIM", "I", "ASYNC", "C4"]
 ignore = ["E501"]
 
 [tool.pyright]
+include = [
+  "gemulator",
+  "scripts",
+  "tests",
+  "static/web",
+  "__init__.py",
+  "main.py",
+  "build_static.py",
+  "serve_static.py",
+]
+exclude = [
+  ".artifacts",
+  ".uv-cache",
+  ".venv",
+  "build",
+  "dist",
+  "static/web/vendor",
+  "**/__pycache__",
+]
 pythonVersion = "3.10"
 pythonPlatform = "All"
 typeCheckingMode = "basic"
 reportAttributeAccessIssue = false
+extraPaths = ["."]
 
 [tool.coverage.run]
 branch = true
 omit = [
   "tests/*",
+  "scripts/*",
   "main.py",
-  "main_deploy.py",
-  "run_single.py",
+  "build_static.py",
+  "serve_static.py",
 ]

@@ -1,6 +1,4 @@
-"""HTTP, desktop and bundled AI-worker entrypoint for gemulator."""
-
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+"""HTTP and desktop entrypoint for gemulator."""
 
 import argparse
 import errno
@@ -8,22 +6,20 @@ import json
 import logging
 import mimetypes
 import os
-from pathlib import Path
 import socket
 import sys
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from multiprocessing import freeze_support
+from pathlib import Path
 from threading import Timer
 from urllib.parse import parse_qs, unquote, urlsplit
-import webbrowser
 
-if __package__:
-    from .gemulator.compat import read_text, read_bytes, is_relative_to
-    from .gemulator.storage import GameStore
-    from .gemulator.api import API_ERRORS, Application, RequestError, error_response, _reject_constant
-else:
-    # Direct execution from an independently copied game directory.
-    from gemulator.compat import read_text, read_bytes, is_relative_to
-    from gemulator.storage import GameStore
-    from gemulator.api import API_ERRORS, Application, RequestError, error_response, _reject_constant
+from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL
+from gemulator.ai.runtime import load_model
+from gemulator.api import API_ERRORS, Application, RequestError, _reject_constant, error_response
+from gemulator.compat import is_relative_to, read_bytes
+from gemulator.storage import GameStore
 
 ROOT = Path(__file__).resolve().parent
 STATIC_ROOT = ROOT / "static"
@@ -89,6 +85,7 @@ class GameRequestHandler(BaseHTTPRequestHandler):
         if length > limit:
             raise RequestError("请求内容过大。", 413)
         try:
+            self._body_read = True
             raw = self.rfile.read(length)
             if len(raw) != length:
                 raise ValueError("Incomplete body")
@@ -96,12 +93,25 @@ class GameRequestHandler(BaseHTTPRequestHandler):
         except (UnicodeDecodeError, ValueError, RecursionError):
             raise RequestError("请求内容必须是有效的 UTF-8 JSON。", 400) from None
 
+    def _discard_unread_body(self):
+        # On Windows, closing a socket with unread data can reset it before
+        # the client receives the API error for a rejected route or method.
+        if self.command not in ("POST", "PUT", "PATCH", "DELETE") or getattr(self, "_body_read", False):
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if 0 < length <= MAX_BODY_BYTES:
+                self.connection.settimeout(0.1)
+                self.rfile.read(length)
+        except (OSError, ValueError):
+            pass
+
     def _static_file(self, path):
         if path == "/":
             asset = STATIC_ROOT / "index.html"
         elif path.startswith("/static/"):
             try:
-                asset = (STATIC_ROOT / unquote(path[len("/static/"):])).resolve()
+                asset = (STATIC_ROOT / unquote(path[len("/static/") :])).resolve()
             except (OSError, ValueError):
                 raise RequestError("页面不存在。", 404) from None
             if not is_relative_to(asset, STATIC_ROOT.resolve()):
@@ -124,9 +134,11 @@ class GameRequestHandler(BaseHTTPRequestHandler):
             else:
                 method = "GET" if self.command == "HEAD" else self.command
                 body = self._read_json if method == "POST" else None
-                self._json(200, self.server.application.request(
-                    url.path, method, parse_qs(url.query, keep_blank_values=True), body))
+                self._json(
+                    200, self.server.application.request(url.path, method, parse_qs(url.query, keep_blank_values=True), body)
+                )
         except API_ERRORS as error:
+            self._discard_unread_body()
             self._json(*error_response(error))
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
@@ -147,17 +159,9 @@ def create_server(host="127.0.0.1", port=8000, store=None, quiet=False):
     return GameHTTPServer((host, port), store=store, quiet=quiet)
 
 
-def default_params_path():
-    name = "ai_params_bundle.json" if getattr(sys, "frozen", False) else "ai_params_best.json"
-    return ROOT / "config" / name
-
-
-def launch(host="127.0.0.1", port=8000, *, params_path=None, open_browser=False):
-    params_path = default_params_path() if params_path is None else Path(params_path)
-    params = json.loads(read_text(params_path, encoding="utf-8-sig"))
-    if not isinstance(params, (dict, list)):
-        raise ValueError("Expected a shared parameter object or [first, second] parameter list")
-    store = GameStore(ai_params=params)
+def launch(host="127.0.0.1", port=8000, *, model_path=DEFAULT_MODEL, backend="auto", open_browser=False):
+    model = load_model(model_path.resolve(), backend)
+    store = GameStore(model=model)
     try:
         server = create_server(host, port, store=store)
     except OSError as error:
@@ -169,7 +173,7 @@ def launch(host="127.0.0.1", port=8000, *, params_path=None, open_browser=False)
     opener = Timer(0.25, webbrowser.open, args=(url,)) if open_browser else None
     with server:
         print(f"gemulator: {url}", flush=True)
-        print(f"AI parameters loaded from: {params_path}", flush=True)
+        print(f"AI model: {model_path.name} ({model.backend})", flush=True)
         print("Close this console window or press Ctrl+C to stop the server.", flush=True)
         print("Game state is kept in memory and is cleared on exit.", flush=True)
         if opener is not None:
@@ -186,26 +190,23 @@ def launch(host="127.0.0.1", port=8000, *, params_path=None, open_browser=False)
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
-    if argv == ["--ai-worker"]:
-        if __package__:
-            from .gemulator.ai.parallel import worker_main
-        else:
-            from gemulator.ai.parallel import worker_main
-        worker_main()
-        return
     parser = argparse.ArgumentParser(description="Start the gemulator web server or desktop app.")
     parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=os.environ.get("PORT", "8000"))
-    parser.add_argument("--ai-params", type=Path, default=default_params_path(),
-                        help="AI parameters JSON: shared object or [first, second]; defaults to best/bundled policies")
-    parser.add_argument("--no-browser", dest="open_browser", action="store_false",
-                        help="Start without opening a browser (opens by default)")
+    parser.add_argument("--ai-model", type=Path, default=DEFAULT_MODEL, help="Gemulator model checkpoint")
+    parser.add_argument("--ai-backend", choices=("auto", "numpy"), default="auto", help="Native inference uses NumPy")
+    parser.add_argument(
+        "--no-browser", dest="open_browser", action="store_false", help="Start without opening a browser (opens by default)"
+    )
     args = parser.parse_args(argv)
     try:
-        launch(args.host, args.port, params_path=args.ai_params, open_browser=args.open_browser)
+        launch(args.host, args.port, model_path=args.ai_model, backend=args.ai_backend, open_browser=args.open_browser)
+    except KeyboardInterrupt:
+        pass
     except (OSError, ValueError) as error:
         parser.error(f"Cannot start gemulator: {error}")
 
 
 if __name__ == "__main__":
+    freeze_support()
     main()

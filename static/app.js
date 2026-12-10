@@ -41,7 +41,6 @@ let busy = false;
 let recordInFlight = false;
 let selectedTokens = {};
 let lastTakeColor = null;
-let returnTokens = {};
 let pendingAction = null;
 let plannedReturns = {};
 let focusedCard = null;
@@ -55,7 +54,6 @@ let aiRestart = null;
 let bonusAnchor = null;
 let bonusHideTimer;
 const AI_LEVEL_NAMES = {
-  fast: "快速思考",
   standard: "标准思考",
   strong: "深度思考",
   extreme: "极限思考",
@@ -65,6 +63,7 @@ const AI_LEVEL_STORAGE = "gemulator.ai-level";
 function savedAILevel(key) {
   try {
     const value = localStorage.getItem(`${AI_LEVEL_STORAGE}.${key}`);
+    if (value === "fast") return "standard";
     if (Object.hasOwn(AI_LEVEL_NAMES, value)) return value;
   } catch {
     // Games remain playable when browser storage is unavailable.
@@ -195,20 +194,37 @@ function costChips(cost, all = false, bonus = false) {
 }
 
 function formatAIScore(value) {
-  if (value >= 90000) return "胜势";
-  if (value <= -90000) return "败势";
   return `${value > 0 ? "+" : ""}${value.toFixed(1)}`;
 }
 
-function returnedTokensText(action) {
-  return TOKEN_COLORS.filter((color) => action?.return_tokens?.[color] > 0)
-    .map((color) => `${GEMS[color].name} ×${action.return_tokens[color]}`)
-    .join("、");
+function checkmateDepthLabel(depth = 1) {
+  return ["", "一步", "两手", "三手", "四手"][depth] || `${depth} 手`;
 }
 
-function reserveReturnMarkup(action) {
-  return action?.action === "reserve" && total(action.return_tokens || {}) > 0
-    ? `<div class="reserve-return-plan"><span>建议归还</span>${costChips(action.return_tokens)}</div>`
+function formatAIVisits({ visits }) {
+  if (!Number.isInteger(visits) || visits < 0) return "";
+  return `访问 ${visits} 次`;
+}
+
+function formatWinProbability(value, exact = false) {
+  if (!exact && value > 0.9995) return ">99.9%";
+  if (!exact && value < 0.0005) return "<0.1%";
+  return `${(value * 100).toFixed(1)}%`;
+}
+
+function formatReplayScore(item) {
+  if (!Number.isFinite(item.score)) return "未估值";
+  const score = formatAIScore(item.score);
+  return !item.forced_win && score === "+100.0" ? "≥99.9" : score;
+}
+
+function formatActionScore(item) {
+  return [formatReplayScore(item), actionWinRate(item), formatAIVisits(item)].filter(Boolean).join(" · ");
+}
+
+function actionWinRate(item) {
+  return Number.isFinite(item?.win_probability)
+    ? `胜率 ${formatWinProbability(item.win_probability, item.forced_win)}`
     : "";
 }
 
@@ -226,10 +242,12 @@ function ratingMarkup(id, deck = false) {
   const label = deck
     ? "盲抽期望"
     : `AI · ${item.best_action === "buy" ? "购入" : "预留"}`;
+  const ratedAction = item.alternatives?.[item.best_action] ?? item;
+  const summary = `${label} ${formatActionScore(ratedAction)}`;
   const choices = Object.entries(item.alternatives || {})
     .map(
       ([action, alternative]) =>
-        `${action === "buy" ? "购买" : "预留"} ${formatAIScore(alternative.score)}${returnedTokensText(alternative.action) ? `，建议归还 ${returnedTokensText(alternative.action)}` : ""}`,
+        `${action === "buy" ? "购买" : "预留"} ${formatActionScore(alternative)}`,
     )
     .join("；");
   const description =
@@ -237,11 +255,11 @@ function ratingMarkup(id, deck = false) {
     (deck
       ? "按未知牌抽样计算，不使用真实牌堆顺序。"
       : "当前可执行操作的搜索评分。");
-  const displayScore =
-    deck && Math.abs(item.score) >= 10 && Math.abs(item.score) < 90000
-      ? `${item.score > 0 ? "+" : ""}${Math.round(item.score)}`
-      : formatAIScore(item.score);
-  return `<span class="ai-card-rating" title="${escapeHTML(`${label} ${formatAIScore(item.score)}；${description}`)}" aria-label="${label} ${formatAIScore(item.score)}"><span>${label}</span><strong>${displayScore}</strong></span>`;
+  const displayScore = formatReplayScore(ratedAction);
+  const visits = Number.isInteger(ratedAction.visits)
+    ? `<small class="ai-card-visits">${ratedAction.visits}次</small>`
+    : "";
+  return `<span class="ai-card-rating" title="${escapeHTML(`${summary}；${description}`)}" aria-label="${escapeHTML(summary)}"><span>${label}</span><strong>${displayScore}</strong>${visits}</span>`;
 }
 
 function refreshRatingBadges() {
@@ -274,7 +292,7 @@ function refreshRatingBadges() {
     const choices = Object.entries(item.alternatives || {})
       .map(
         ([action, value]) =>
-          `<div class="card-ai-option"><span>${action === "buy" ? "购买" : "预留"}评分：${formatAIScore(value.score)}</span>${reserveReturnMarkup(value.action)}</div>`,
+          `<div class="card-ai-option"><span>${action === "buy" ? "购买" : "预留"}评分：${formatActionScore(value)}</span></div>`,
       )
       .join("");
     $("#card-detail").insertAdjacentHTML(
@@ -294,11 +312,7 @@ function cardMarkup(
   card,
   { interactive = true, publicView = false } = {},
 ) {
-  const description = `${card.level}级${GEMS[card.bonus].name}卡牌，${card.points}声望；费用：${COLORS.filter(
-    (c) => card.cost[c],
-  )
-    .map((c) => `${GEMS[c].name}${card.cost[c]}`)
-    .join("、")}`;
+  const description = escapeHTML(card.description);
   const tag = interactive ? "button" : "div";
   const costRows = COLORS.filter((color) => card.cost[color] > 0).length > 2;
   return `<${tag} class="gem-card" data-card-id="${card.id}" data-bonus="${card.bonus}" style="${gemStyle(card.bonus)}" ${interactive ? `${publicView ? "data-public-card" : "data-card"}="${card.id}" aria-label="${description}"` : ""}>
@@ -327,14 +341,8 @@ function nobleMarkup(noble, choice = false) {
 }
 
 function reservedMarkup(player) {
-  // Opponent snapshots mask every reserve slot. Public cards are supplied
-  // separately; subtract them by ID/tier before displaying blind backs.
-  const blind = [...player.reserved];
-  for (const card of player.public_reserved) {
-    const slot = blind.findIndex((entry) => entry.id === card.id ||
-      (entry.hidden && entry.level === card.level));
-    if (slot !== -1) blind.splice(slot, 1);
-  }
+  const known = new Set(player.public_reserved.map((card) => card.id));
+  const blind = player.reserved.filter((card) => !known.has(card.id));
   const own = player.id === state.viewer;
   const publicCards = player.public_reserved.map((card) =>
     cardMarkup(card, { publicView: !own }),
@@ -470,19 +478,9 @@ function differentTakeCount() {
 }
 
 function confirmTake() {
-  if (!isValidTake() || replay || busy || isAITurn()) return;
-  confirmWithReturns({ action: "take", tokens: cleanTokens(selectedTokens) });
-}
-
-function confirmWithReturns(command) {
-  if (replay || busy || !state || state.phase !== "action" || isAITurn())
-    return;
-  const tokens =
-    command.action === "reserve"
-      ? state.bank.gold > 0
-        ? { gold: 1 }
-        : {}
-      : command.tokens;
+  if (replay || busy || state?.phase !== "action" || isAITurn() || !isValidTake()) return;
+  const tokens = cleanTokens(selectedTokens);
+  const command = { action: "take", tokens };
   const held = { ...state.players[state.current_player].tokens };
   for (const [color, count] of Object.entries(tokens)) held[color] += count;
   const excess = total(held) - 10;
@@ -490,10 +488,18 @@ function confirmWithReturns(command) {
     act(command);
     return;
   }
+  openReturnDialog(command, held, excess);
+}
+
+function openPendingReturn() {
+  if (replay || state?.phase !== "return_tokens" || isAITurn()) return;
+  openReturnDialog({ action: "return_tokens" }, state.players[state.current_player].tokens, state.tokens_to_return);
+}
+
+function openReturnDialog(command, held, excess) {
   $("#card-dialog").close();
   pendingAction = {
     command,
-    tokens,
     held,
     excess,
     revision: state.revision,
@@ -502,35 +508,41 @@ function confirmWithReturns(command) {
   };
   plannedReturns = {};
   renderTakeReturn();
+  $("#take-return-dialog .dialog-feedback")?.remove();
   showDialog("#take-return-dialog");
 }
 
 function renderTakeReturn() {
   if (!pendingAction) return;
-  const { command, tokens, held, excess } = pendingAction;
-  const reserving = command.action === "reserve";
-  const actionName = reserving ? "预留" : "拿取";
-  const target = reserving
-    ? command.card_id
-      ? `预留卡牌 ${command.card_id}`
-      : `盲抽预留 ${command.level} 级卡牌`
-    : "准备拿取";
-  $("#take-return-title").textContent = `${actionName}并归还宝石`;
-  $("#take-return-dialog [data-close]").setAttribute(
-    "aria-label",
-    `取消${actionName}`,
-  );
+  const { command, held, excess } = pendingAction;
+  const taking = command.action === "take";
+  const last = state.log.at(-1)?.action;
+  const reserved = !taking && last?.action === "reserve" && last.level
+    ? state.players[state.current_player].reserved.at(-1)
+    : null;
+  const returned = total(plannedReturns);
+  const title = taking ? "拿取并归还宝石" : "归还宝石";
+  let caption = taking
+    ? `选好归还 ${excess} 枚宝石后，拿取与归还一起执行。`
+    : `请选择归还 ${excess} 枚宝石。`;
+  if (reserved?.id) caption = `查看本次盲抽的卡牌，然后选择归还 ${excess} 枚宝石。`;
+  else if (!taking && last?.card_id && last.action === "reserve") caption += "可先返回牌桌查看市场补牌。";
+  const preview = taking
+    ? `<div class="planned-take"><span>准备拿取</span>${costChips(command.tokens)}</div>`
+    : reserved?.id
+      ? `<div class="return-card-preview">${cardMarkup(reserved, { interactive: false })}</div>`
+      : "";
+  $("#take-return-title").textContent = title;
+  $("#take-return-dialog [data-close]").setAttribute("aria-label", taking ? "取消拿取" : "返回牌桌");
   $("#take-return-detail").innerHTML =
-    `<p class="modal-intro">选好归还 ${excess} 枚宝石后，${actionName}与归还会一起执行。${reserving ? "可以归还刚领取的黄金。" : ""}</p><div class="planned-take"><span>${escapeHTML(target)}${reserving ? " · 领取" : ""}</span>${costChips(tokens)}</div>${TOKEN_COLORS.filter(
+    `<p class="modal-intro">${caption}</p>${preview}${TOKEN_COLORS.filter(
       (color) => held[color],
     )
-      .map(
-        (color) =>
-          `<div class="return-control"><span class="return-color" style="${gemStyle(color)}">${gemIcon(color)}${GEMS[color].name}<span>（${reserving ? "领取" : "拿取"}后 ${held[color]}）</span></span><span class="stepper"><button data-plan-return="${color}" data-delta="-1" ${!(plannedReturns[color] > 0) ? "disabled" : ""} aria-label="少还一枚${GEMS[color].name}">−</button><span>${plannedReturns[color] || 0}</span><button data-plan-return="${color}" data-delta="1" ${(plannedReturns[color] || 0) >= held[color] || total(plannedReturns) >= excess ? "disabled" : ""} aria-label="多还一枚${GEMS[color].name}">+</button></span></div>`,
-      )
-      .join(
-        "",
-      )}<div class="selection-summary"><span>已选择归还</span><strong>${total(plannedReturns)} / ${excess} 枚</strong></div><button id="take-return-confirm" class="button primary wide" ${total(plannedReturns) === excess ? "" : "disabled"}>确认${actionName}并归还 ${icon("arrow")}</button>`;
+      .map((color) => {
+        const count = plannedReturns[color] || 0;
+        return `<div class="return-control"><span class="return-color" style="${gemStyle(color)}">${gemIcon(color)}${GEMS[color].name}<span>（${taking ? "拿取后 " : "持有 "}${held[color]}）</span></span><span class="stepper"><button data-plan-return="${color}" data-delta="-1" ${count ? "" : "disabled"} aria-label="少还一枚${GEMS[color].name}">−</button><span>${count}</span><button data-plan-return="${color}" data-delta="1" ${count >= held[color] || returned >= excess ? "disabled" : ""} aria-label="多还一枚${GEMS[color].name}">+</button></span></div>`;
+      })
+      .join("")}<div class="selection-summary"><span>已选择归还</span><strong>${returned} / ${excess} 枚</strong></div><button id="take-return-confirm" class="button primary wide" ${returned === excess ? "" : "disabled"}>${taking ? "确认拿取并归还" : "确认归还"} ${icon("arrow")}</button>`;
 }
 
 function isValidReplayTake() {
@@ -608,7 +620,14 @@ function renderReplayTakeValue() {
     );
     if (option) {
       const returns = option.action.return_tokens;
-      message = `<div class="replay-take-score-line"><span>组合评分</span><strong id="replay-take-score">${formatAIScore(option.score)}</strong></div><p>${AI_LEVEL_NAMES[replay.analysis.level]} · ${escapeHTML(state.players[replay.analysis.actor].name)}的行动</p>${returns ? `<div class="replay-take-returns"><span>建议归还</span>${costChips(returns)}</div>` : "<p>无需归还宝石</p>"}`;
+      const details = [
+        AI_LEVEL_NAMES[replay.analysis.level],
+        `${escapeHTML(state.players[replay.analysis.actor].name)}的行动`,
+        formatAIVisits(option),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      message = `<div class="replay-take-score-line"><span>组合评分</span><strong id="replay-take-score">${formatReplayScore(option)}</strong></div><p>${[actionWinRate(option), details].filter(Boolean).join(" · ")}</p>${returns ? `<div class="replay-take-returns"><span>建议归还</span>${costChips(returns)}</div>` : "<p>无需归还宝石</p>"}`;
     } else message = "此组合暂无评分，请重新评估。";
   }
   if (result.innerHTML !== message) result.innerHTML = message;
@@ -662,17 +681,7 @@ function renderAction() {
     return;
   }
   if (state.phase === "return_tokens") {
-    const player = state.players[state.current_player];
-    body.innerHTML = `<h3 class="pending-title">归还 ${state.tokens_to_return} 枚宝石</h3><p class="pending-caption">请选择超出上限的宝石。</p>${TOKEN_COLORS.filter(
-      (c) => player.tokens[c],
-    )
-      .map(
-        (c) =>
-          `<div class="return-control"><span class="return-color" style="${gemStyle(c)}">${gemIcon(c)}${GEMS[c].name}<span>（${player.tokens[c]}）</span></span><span class="stepper"><button data-return="${c}" data-delta="-1" ${(returnTokens[c] || 0) === 0 ? "disabled" : ""} aria-label="少还一枚${GEMS[c].name}">−</button><span>${returnTokens[c] || 0}</span><button data-return="${c}" data-delta="1" ${(returnTokens[c] || 0) >= player.tokens[c] || total(returnTokens) >= state.tokens_to_return ? "disabled" : ""} aria-label="多还一枚${GEMS[c].name}">+</button></span></div>`,
-      )
-      .join(
-        "",
-      )}<div class="selection-summary"><span>已选择</span><strong>${total(returnTokens)} / ${state.tokens_to_return} 枚</strong></div><button id="return-confirm" class="button primary wide take-button" ${total(returnTokens) === state.tokens_to_return ? "" : "disabled"}>确认归还 ${icon("arrow")}</button>`;
+    body.innerHTML = `<button id="open-return-dialog" class="button outline" aria-haspopup="dialog" aria-controls="take-return-dialog">归还 ${state.tokens_to_return} 枚宝石</button>`;
     return;
   }
   if (state.phase === "choose_noble") {
@@ -770,15 +779,25 @@ function usesPublicAnalysis(analysis) {
   );
 }
 
+function setReplayActualEvaluation(item) {
+  const score = $("#replay-actual-score");
+  const visits = $("#replay-actual-visits");
+  const winRate = $("#replay-actual-win-rate");
+  score.hidden = !Number.isFinite(item?.score);
+  score.textContent = score.hidden ? "" : formatReplayScore(item);
+  winRate.textContent = actionWinRate(item);
+  winRate.hidden = !winRate.textContent;
+  visits.textContent = item ? formatAIVisits(item) : "";
+  visits.hidden = !visits.textContent;
+}
+
 function renderActualOperation() {
   renderWinRate();
   const box = $("#replay-actual");
   const entry = replay && liveState.log[replay.step + 1];
   box.hidden = !replay || !showReplayScores || replay.loading ||
     (!entry && (state.phase === "finished" || !replay.analysis?.win_rate));
-  const score = $("#replay-actual-score");
-  score.hidden = true;
-  score.textContent = "";
+  setReplayActualEvaluation();
   $("#replay-actual-note").textContent = "";
   $("#replay-decision-context").textContent = "";
   if (box.hidden) return;
@@ -786,11 +805,7 @@ function renderActualOperation() {
     $("#replay-actual-title").textContent = "当前局面";
     $("#replay-actual-description").textContent = "";
     $("#replay-actual-label").textContent = "复盘重算评分";
-    const value = replay.analysis?.recommendation?.score;
-    if (Number.isFinite(value)) {
-      score.textContent = formatAIScore(value);
-      score.hidden = false;
-    }
+    setReplayActualEvaluation(replay.analysis?.recommendation);
     return;
   }
   $("#replay-actual-title").textContent = `实际下一步 · 操作 ${entry.step}`;
@@ -817,20 +832,21 @@ function renderActualOperation() {
   const recorded = actual.decision;
   const context = [];
   if (recorded) {
-    const parts = [AI_LEVEL_NAMES[recorded.level] || recorded.level];
-    if (Number.isFinite(recorded.depth))
-      parts.push(`完成 ${recorded.depth} 层`);
+    const parts = [AI_LEVEL_NAMES[recorded.level] || "旧版思考"];
+    if (recorded.conditional_checkmate) parts.push("当时判断为乐观胜势（略过对手购买盲订牌的应手）");
+    if (Number.isFinite(recorded.simulations))
+      parts.push(`${recorded.simulations} 次模拟`);
     if (Number.isFinite(recorded.score))
       parts.push(`当时估值 ${formatAIScore(recorded.score)}`);
     if (recorded.private) parts.push("当时估值涉及未公开手牌，仅向行动方展示");
     context.push(`实战搜索记录：${parts.join(" · ")}`);
     if (
       recorded.level !== replay.analysis.level ||
-      (Number.isFinite(recorded.depth) &&
-        recorded.depth !== replay.analysis.stats.depth)
+      (Number.isFinite(recorded.simulations) &&
+        recorded.simulations !== replay.analysis.stats.simulations)
     ) {
       context.push(
-        `本次复盘：${AI_LEVEL_NAMES[replay.analysis.level]} · 完成 ${replay.analysis.stats.depth} 层，评分条件与实战不同`,
+        `本次复盘：${AI_LEVEL_NAMES[replay.analysis.level]} · ${replay.analysis.stats.simulations} 次模拟`,
       );
     }
   } else if (liveState.controllers?.[entry.player_id] === "ai") {
@@ -848,34 +864,85 @@ function renderActualOperation() {
     label.textContent = "等待本回合的归还或贵族选择完成后评分。";
     return;
   }
+  if (actual.status === "unvisited") {
+    label.textContent = "搜索尚未访问此操作";
+    setReplayActualEvaluation(actual);
+    return;
+  }
   if (!Number.isFinite(actual.score)) {
     label.textContent = "当前无法评估此操作。";
     return;
   }
   label.textContent = actual.expected ? "复盘重算期望评分" : "复盘重算评分";
-  score.textContent = formatAIScore(actual.score);
-  score.hidden = false;
+  setReplayActualEvaluation(actual);
   const notes = [];
-  if (actual.action?.action === "reserve" && returnedTokensText(actual.action))
-    notes.push(`实际归还：${returnedTokensText(actual.action)}`);
-  if (actual.through_step > actual.step)
-    notes.push(`计入后续归还或贵族选择，至操作 ${actual.through_step}`);
+  if (actual.checkmate?.status === "no_checkmate") {
+    notes.push(`已优先验证实战操作：${actual.checkmate.depth} 手内无必胜策略`);
+  } else if (actual.checkmate?.status === "unknown" && !actual.forced_win) {
+    notes.push("实战操作的必胜检查未完成，评分为 MCTS 估值");
+  }
   if (actual.expected)
     notes.push("盲抽按当时信息计算期望，不使用后来抽到的卡牌");
   const best = replay.analysis.recommendation?.score;
-  if (
-    Number.isFinite(best) &&
-    Math.abs(best) < 90000 &&
-    Math.abs(actual.score) < 90000
-  ) {
-    const difference = Math.max(0, best - actual.score);
+  if (Number.isFinite(best)) {
+    const difference = best - actual.score;
     notes.push(
-      difference < 0.05
+      Math.abs(difference) < 0.05
         ? "本次复盘中与 AI 建议评分一致"
-        : `本次复盘中比 AI 建议低 ${difference.toFixed(1)}`,
+        : `本次复盘中比 AI 建议${difference > 0 ? "低" : "高"} ${Math.abs(difference).toFixed(1)}`,
     );
   }
   $("#replay-actual-note").textContent = notes.join("；");
+}
+
+function checkmateStepText({ action, explanation, reveal }) {
+  const draw = action.level ? "示例盲抽" : "示例补牌";
+  const noble = action.followups?.find((choice) => choice.action === "choose_noble")?.noble_id;
+  return [explanation,
+    noble ? `贵族 ${noble}` : "", reveal ? `${draw} ${reveal}` : ""].filter(Boolean).join(" · ");
+}
+
+function renderCheckmateAnalysis(checkmate) {
+  const summary = $("#replay-checkmate-summary");
+  const evidence = $("#replay-checkmate-evidence");
+  const line = $("#replay-checkmate-line");
+  const attack = checkmate?.attack;
+  const openings = attack?.proven_actions ?? [];
+  const proved = attack?.status === "checkmate" || openings.length > 0;
+  const steps = proved ? attack.line ?? [] : [];
+  let status = "";
+  if (attack && attack.status !== "skipped" && (attack.status !== "checkmate" || !steps.length)) {
+    const name = state.players[attack.attacker].name;
+    if (proved && attack.reason === "time") {
+      status = "存在必胜路线（因达到限时而未搜索完全）";
+    } else if (attack.status === "no_checkmate") {
+      status = `${name}在 ${attack.checked_depth} 手内无必胜策略`;
+    } else if (attack.status === "checkmate") {
+      status = `${name}${checkmateDepthLabel(attack.depth)}必胜`;
+    } else {
+      const reason = attack.reason === "time" ? "（达到限时）" : "";
+      status = `${name}的必胜检查未判定${reason}`;
+    }
+  }
+  summary.hidden = !status;
+  summary.textContent = status;
+  evidence.hidden = !steps.length && !openings.length;
+  $("#replay-checkmate-evidence-title").textContent = !evidence.hidden
+    ? `${state.players[attack.attacker].name} · ${steps.length ? `${checkmateDepthLabel(attack.depth)}必胜实例路线` : "已证实的必胜首着"}`
+    : "";
+  const showOpenings = openings.length > 1 || (!steps.length && openings.length > 0);
+  $("#replay-checkmate-openings").hidden = !showOpenings;
+  $("#replay-checkmate-first-actions").replaceChildren(...(showOpenings ? openings : []).map((opening) => {
+    const element = document.createElement("li");
+    element.textContent = checkmateStepText(opening);
+    return element;
+  }));
+  line.replaceChildren(...steps.map((step) => {
+    const element = document.createElement("li");
+    const player = state.players[step.action.player_id].name;
+    element.textContent = `${player} ${checkmateStepText(step)}`;
+    return element;
+  }));
 }
 
 function renderReplayAnalysis() {
@@ -912,11 +979,16 @@ function renderReplayAnalysis() {
     return;
   }
   const analysis = replay.analysis;
-  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · 完成 ${analysis.stats.depth} 层 / 上限 ${analysis.depth_limit} 层 · ${analysis.stats.samples} 个抽样局面 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
+  const visited = analysis.actions.filter((item) => item.visits > 0).length;
+  const publicSearch = analysis.stats.public_simulations
+    ? ` + ${analysis.stats.public_simulations} 次公开局面模拟`
+    : "";
+  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · ${analysis.stats.simulations} 次模拟${publicSearch} · 已访问 ${visited}/${analysis.actions.length} 个候选 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
   $("#replay-score-result").hidden = false;
   $("#replay-score-best").textContent = analysis.recommendation
-    ? `AI 建议：${analysis.recommendation.explanation} 评分 ${formatAIScore(analysis.recommendation.score)}`
+    ? `AI 建议：${analysis.recommendation.explanation} · 评分 ${formatActionScore(analysis.recommendation)}`
     : "当前没有可按公开信息比较的具体行动。";
+  renderCheckmateAnalysis(analysis.checkmate);
 }
 
 function invalidateReplayAnalysis() {
@@ -932,6 +1004,7 @@ function invalidateReplayAnalysis() {
     }).catch(() => {});
   }
   if (replay) {
+    $("#replay-checkmate-evidence").open = false;
     replay.analysis = null;
     replay.analysisStatus = "idle";
     replay.analysisError = "";
@@ -1024,18 +1097,11 @@ function renderWinRate() {
     return;
   }
   if (!rate) return;
-  const exact = rate.method === "terminal" || rate.method === "forced_result";
-  const percent = (value) => {
-    if (!exact && value > 0.9995) return ">99.9%";
-    if (!exact && value < 0.0005) return "<0.1%";
-    return `${(value * 100).toFixed(1)}%`;
-  };
-  const label = {
-    terminal: "终局结果",
-    forced_result: "当前胜率（终局已可确认）",
-    sampled_endgame: "当前胜率（搜索估计）",
-  }[rate.method] || "当前胜率（估值换算）";
-  box.textContent = `${label} · ${state.players[0].name}胜率 ${percent(rate.probabilities[0])} · ${state.players[1].name}胜率 ${percent(rate.probabilities[1])} · 平局概率 ${percent(rate.probabilities[2])}`;
+  const exact = rate.method === "terminal" || rate.method === "forced";
+  const labels = { terminal: "终局结果", forced: "当前胜率（已证明必胜）", mcts: "当前胜率（MCTS 搜索估计）" };
+  const [first, second, draw] = rate.probabilities;
+  const drawResult = rate.method === "terminal" && draw === 1 ? " · 平局" : "";
+  box.textContent = `${labels[rate.method]} · ${state.players[0].name}胜率 ${formatWinProbability(first, exact)} · ${state.players[1].name}胜率 ${formatWinProbability(second, exact)}${drawResult}`;
   box.hidden = false;
 }
 
@@ -1054,8 +1120,8 @@ function exitReplay() {
   closeDialogs();
   state = liveState;
   selectedTokens = {};
-  returnTokens = {};
   render();
+  openPendingReturn();
   scheduleAI();
 }
 
@@ -1240,7 +1306,13 @@ function acceptState(updated, { handoff = true } = {}) {
       updated.id === replay.gameId &&
       updated.session_id === replay.sessionId
     ) {
-      if (previous.history_length !== updated.history_length) {
+      const completedPendingTurn = previous.history_length === updated.history_length &&
+        ["return_tokens", "choose_noble"].includes(previous.phase) && previous.phase !== updated.phase;
+      if (completedPendingTurn && replay.step === updated.history_length) {
+        void seekReplay(replay.step);
+        return;
+      }
+      if (completedPendingTurn || previous.history_length !== updated.history_length) {
         invalidateReplayAnalysis();
         scheduleReplayAnalysis();
       }
@@ -1256,11 +1328,10 @@ function acceptState(updated, { handoff = true } = {}) {
   state = updated;
   selectedTokens = {};
   lastTakeColor = null;
-  returnTokens = {};
   render();
   const restarted = previous && previous.session_id !== state.session_id;
-  if (previous && (restarted || previous.revision !== state.revision))
-    closeDialogs();
+  const changed = !previous || restarted || previous.id !== state.id || previous.revision !== state.revision;
+  if (previous && changed) closeDialogs();
   if (restarted) toast("服务已重启，已开始新的对局。");
   if (
     handoff &&
@@ -1277,6 +1348,8 @@ function acceptState(updated, { handoff = true } = {}) {
       ? "请将设备交给这位玩家。这是本轮最后一手，回合结束后将结算胜负。"
       : "请将设备交给这位玩家，准备好后查看牌桌与自己的预留卡牌。";
     showDialog("#handoff-dialog");
+  } else if (changed || wasReplaying) {
+    openPendingReturn();
   }
   scheduleAI();
 }
@@ -1420,6 +1493,7 @@ async function playAIStep(automatic = false) {
         revision: state.revision,
         session_id: state.session_id,
         automatic,
+        ignore_defender_blind: true,
       }),
     });
     acceptState(updated);
@@ -1519,7 +1593,7 @@ function openPublicCard(cardId) {
   payment = {};
   $("#card-dialog .dialog-feedback")?.remove();
   $("#card-detail").innerHTML =
-    `<p class="eyebrow">RESERVED CARD</p><h2 id="card-modal-title">${card.level} 级 · ${GEMS[card.bonus].name}</h2><p class="detail-caption">${escapeHTML(owner.name)}的预留卡牌。购入后获得 1 个${GEMS[card.bonus].name}永久加成，以及 ${card.points} 点声望。</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><p class="detail-caption">从市场预留的卡牌对双方公开，仅预留者可以购买。</p>`;
+    `<p class="eyebrow">RESERVED CARD</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><p class="detail-caption">${escapeHTML(card.description)}</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><p class="detail-caption">由${escapeHTML(owner.name)}公开预留，仅预留者可以购买。</p>`;
   showDialog("#card-dialog");
 }
 
@@ -1537,7 +1611,7 @@ function openCard(cardId) {
   const isReserved = player.reserved.some((item) => item.id === card.id);
   const hasGold = player.tokens.gold > 0;
   $("#card-detail").innerHTML =
-    `<p class="eyebrow">${isReserved ? "YOUR RESERVED CARD" : "A NEW OPPORTUNITY"}</p><h2 id="card-modal-title">${card.level} 级 · ${GEMS[card.bonus].name}</h2><p class="detail-caption">购入后获得 1 个${GEMS[card.bonus].name}永久加成，以及 ${card.points} 点声望。</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div class="detail-section-label">永久加成抵扣后的费用</div><div class="detail-costs">${total(card.discounted_cost) ? costChips(card.discounted_cost) : '<span class="detail-caption">已有足够加成，可免费购入</span>'}</div>
+    `<p class="eyebrow">${isReserved ? "YOUR RESERVED CARD" : "A NEW OPPORTUNITY"}</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><p class="detail-caption">${escapeHTML(card.description)}</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div class="detail-section-label">永久加成抵扣后的费用</div><div class="detail-costs">${total(card.discounted_cost) ? costChips(card.discounted_cost) : '<span class="detail-caption">已有足够加成，可免费购入</span>'}</div>
     ${canBuy ? `<div class="detail-section-label">本次支付${hasGold ? " · 可调整黄金的使用方式" : ""}</div><div class="payment-grid">${TOKEN_COLORS.map((c) => `<label class="payment-control" style="${gemStyle(c)}"><span class="coin">${gemIcon(c)}</span><span>${GEMS[c].name}</span><input type="number" data-payment="${c}" aria-label="支付${GEMS[c].name}数量" min="0" max="${c === "gold" ? player.tokens.gold : Math.min(card.discounted_cost[c], player.tokens[c])}" value="${payment[c]}" ${c === "gold" || !hasGold ? "readonly" : ""}></label>`).join("")}</div><p id="payment-note" class="payment-note">${hasGold ? "减少某色支付数量，系统会用等量黄金补足。" : "费用已自动扣除永久加成。"}</p>` : '<p class="detail-caption">目前宝石不足。先收集宝石，或预留这张卡牌。</p>'}
     <div class="detail-actions"><button id="card-reserve" class="button outline" ${canReserve ? "" : "disabled"}>${isReserved ? "已经预留" : player.reserved.length >= 3 ? "预留已满" : "预留卡牌"}</button><button id="card-buy" class="button primary" ${canBuy ? "" : "disabled"}>${canBuy ? "确认购买" : "暂不可购买"}${icon("arrow")}</button></div>`;
   if (replay) {
@@ -1626,7 +1700,7 @@ async function importRecord(file) {
     } catch (_) {
       throw new Error("无法读取记录，请选择导出的 JSON 文件。");
     }
-    const incremental = record?.schema === 2 && record.initial && !Array.isArray(record.initial)
+    const incremental = record?.schema === 3 && record.initial && !Array.isArray(record.initial)
       && typeof record.initial === "object" && Array.isArray(record.actions);
     if (!incremental)
       throw new Error("记录格式不受支持，请选择宝石模拟器导出的 JSON 文件。");
@@ -1768,6 +1842,7 @@ document.addEventListener("click", (event) => {
   }
   if (button.id === "handoff-button") {
     $("#handoff-dialog").close();
+    openPendingReturn();
     return;
   }
   if (!state) return;
@@ -1850,6 +1925,7 @@ document.addEventListener("click", (event) => {
     selectedTokens = {};
     renderAction();
   } else if (button.id === "take-confirm") confirmTake();
+  else if (button.id === "open-return-dialog") openPendingReturn();
   else if (button.dataset.planReturn) {
     if (!pendingAction) return;
     const color = button.dataset.planReturn;
@@ -1873,32 +1949,22 @@ document.addEventListener("click", (event) => {
       toast("局面已更新，请重新选择行动。", true);
       return;
     }
-    act({
-      ...pendingAction.command,
-      return_tokens: cleanTokens(plannedReturns),
-    });
+    const command = pendingAction.command;
+    const tokens = cleanTokens(plannedReturns);
+    act(command.action === "take" ? { ...command, return_tokens: tokens } : { ...command, tokens });
   } else if (button.dataset.level) {
     $("#card-detail").innerHTML =
       `<p class="eyebrow">A LITTLE LEAP OF FAITH</p><h2 id="card-modal-title">盲抽 ${button.dataset.level} 级发展卡</h2><p class="modal-intro">从牌堆顶部预留一张卡牌，只有你能查看它。${state.bank.gold > 0 ? "同时获得一枚黄金。" : "黄金库存已空，仍可预留。"}</p><button class="button primary wide" data-blind-confirm="${button.dataset.level}">确认盲抽预留 ${icon("arrow")}</button>`;
     showDialog("#card-dialog");
   } else if (button.dataset.blindConfirm)
-    confirmWithReturns({
+    act({
       action: "reserve",
       level: Number(button.dataset.blindConfirm),
     });
   else if (button.id === "card-reserve")
-    confirmWithReturns({ action: "reserve", card_id: focusedCard.id });
+    act({ action: "reserve", card_id: focusedCard.id });
   else if (button.id === "card-buy")
     act({ action: "buy", card_id: focusedCard.id, payment });
-  else if (button.dataset.return) {
-    const color = button.dataset.return;
-    returnTokens[color] = Math.max(
-      0,
-      (returnTokens[color] || 0) + Number(button.dataset.delta),
-    );
-    renderAction();
-  } else if (button.id === "return-confirm")
-    act({ action: "return_tokens", tokens: cleanTokens(returnTokens) });
   else if (button.dataset.noble)
     act({ action: "choose_noble", noble_id: button.dataset.noble });
   else if (button.id === "pass-button") act({ action: "pass" });
@@ -1993,6 +2059,7 @@ $("#take-return-dialog").addEventListener("close", () => {
   if (!$("#take-return-dialog").open) {
     pendingAction = null;
     plannedReturns = {};
+    $("#take-return-detail").replaceChildren();
   }
 });
 document.querySelectorAll("dialog:not(#handoff-dialog)").forEach((dialog) => {

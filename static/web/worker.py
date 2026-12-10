@@ -1,44 +1,129 @@
-"""The same module serves short state RPCs and isolated AI calculation RPCs."""
-from pyscript import sync
+"""State and calculation RPCs served by separate MicroPython workers."""
 
-from gemulator.ai import analyze_position
-from gemulator.ai import browser as parallel_browser
-from gemulator.ai.parallel import tuples
-from gemulator.ai.params import normalize_params
+import gc
+import json
+
+from pyscript import sync  # pyright: ignore[reportMissingImports]
+
+from gemulator.ai import Decision
+from gemulator.ai.checkmate.solver import _Position, batch_steps, root_batches
+from gemulator.ai.runtime import analyze_position_steps, choose_action_steps
 from gemulator.api import API_ERRORS, Application, RequestError, error_response
-from gemulator.compat import asdict, json, perf_counter
-from gemulator.storage import GameStore
+from gemulator.compat import asdict, perf_counter
 
 application = None
-calculation = None
-calculation_started = 0.0
+computation = None
+checkmate_computation = None
+
+
+def continue_computation(result=None):
+    global computation
+    if computation is None:
+        raise RuntimeError("No browser computation to resume.")
+    try:
+        work = computation.send(result)
+    except StopIteration as done:
+        computation = None
+        value = done.args[0]
+        return {"result": asdict(value) if isinstance(value, Decision) else value}
+
+    if work is None:
+        gc.collect()
+        return {"paused": True}
+    attacker, depth, plans, jobs, decisive, deadline, _, ignore_defender_blind = work
+    positions, indices, packed = [], {}, []
+    for index, position, move, refills in plans:
+        key = id(position)
+        if key not in indices:
+            indices[key] = len(positions)
+            positions.append((position.board, position.hidden))
+        packed.append((index, indices[key], move, refills))
+    jobs = min(jobs, len(plans))
+    batches = list(root_batches(packed, jobs))
+    remaining_ms = None if deadline is None else max(0, (deadline - perf_counter()) * 1000)
+    return {
+        "checkmate": {
+            "attacker": attacker,
+            "depth": depth,
+            "jobs": jobs,
+            "decisive": decisive,
+            "ignore_defender_blind": ignore_defender_blind,
+            "pools": plans[0][1].pools,
+            "positions": positions,
+            "batches": batches,
+            "remaining_ms": remaining_ms,
+        }
+    }
+
+
+def checkmate_batch(message):
+    global checkmate_computation
+    pools = {tier: tuple(cards) for tier, cards in message["pools"].items()}
+    positions = {int(index): _Position(board, pools, tuple(hidden)) for index, (board, hidden) in message["positions"].items()}
+    plans = [(index, positions[position], move, refills) for index, position, move, refills in message["plans"]]
+    checkmate_computation = batch_steps(
+        message["attacker"],
+        message["depth"],
+        plans,
+        message["decisive"],
+        ignore_defender_blind=message["ignore_defender_blind"],
+    )
+    return resume_checkmate()
+
+
+def resume_checkmate():
+    global checkmate_computation
+    if checkmate_computation is None:
+        raise RuntimeError("No browser checkmate computation to resume.")
+    try:
+        next(checkmate_computation)
+    except StopIteration as done:
+        checkmate_computation = None
+        nodes, results = done.args[0]
+        return {"nodes": nodes, "results": [(index, verdict, line) for index, (verdict, line) in results.items()]}
+    # The WASM port collects only once control returns to JavaScript. Keep
+    # the search suspended so it can resume after that collection.
+    gc.collect()
+    return {"paused": True}
 
 
 def execute(message):
-    global application, calculation, calculation_started
+    global application, computation
     operation = message["op"]
-    if operation in ("compute-turn", "compute-analysis"):
-        calculation = message
-        calculation_started = perf_counter()
-        parallel_browser.configure(message.get("parallel_workers", 1))
-        return calculate()
+    if operation == "compute-turn":
+        job = message["job"]
+        computation = choose_action_steps(
+            job["view"],
+            job["level"],
+            jobs=message["jobs"],
+            ignore_defender_blind=job["ignore_defender_blind"],
+        )
+        return continue_computation()
+    if operation == "compute-analysis":
+        job = message["job"]
+        computation = analyze_position_steps(
+            job["view"], job["level"], jobs=message["jobs"], actual_operation=job["actual_operation"]
+        )
+        return continue_computation()
     if operation == "resume-compute":
-        if calculation is None:
-            raise RequestError("计算已取消。", 409)
-        parallel_browser.complete(message["result"])
-        return calculate()
+        reply = message["result"]
+        if reply is None:
+            return continue_computation()
+        results = {index: (verdict, line) for index, verdict, line in reply["results"]}
+        return continue_computation((reply["nodes"], results, reply["jobs"], reply["timed_out"]))
+    if operation == "checkmate-batch":
+        return checkmate_batch(message)
+    if operation == "resume-checkmate":
+        return resume_checkmate()
     if operation == "initialize":
-        with open("params.json") as stream:
-            params = json.loads(stream.read())
-        application = Application(params)
-        restored = False
+        application = Application()
         if message.get("session") is not None:
             try:
                 application.restore_session(message["session"])
-                restored = True
-            except (ValueError, KeyError, TypeError):
-                application = Application(params)
-        return {"state": application.store.read(), "restored": restored}
+                return {"restored": True}
+            except RequestError:
+                pass
+        return {"restored": False}
     if application is None:
         raise RequestError("牌桌尚未初始化。", 503)
     if operation == "request":
@@ -58,45 +143,15 @@ def execute(message):
     raise RequestError("未知的浏览器请求。", 404)
 
 
-def calculate():
-    global calculation
-    parallel_browser.rewind()
-    job = calculation["job"]
-    if calculation["op"] == "compute-turn":
-        job["params"] = normalize_params(job["params"])
-        job["recent_positions"] = tuples(job["recent_positions"])
-        decision, transitions, followups, _ = GameStore.calculate_ai_step(job)
-        decision.stats["elapsed_ms"] = round((perf_counter() - calculation_started) * 1000)
-        transitions[0][3]["elapsed_ms"] = decision.stats["elapsed_ms"]
-        result = {"decision": asdict(decision), "followups": followups,
-                  "steps": [{"command": command, "metadata": metadata} for before, after, command, metadata in transitions]}
-    else:
-        result = analyze_position(job["view"], level=job["level"], params=job["params"],
-                                  player_policies=job["player_policies"],
-                                  recent_positions=tuples(job["recent_positions"]), actual_operation=job["actual_operation"])
-        result["stats"]["elapsed_ms"] = round((perf_counter() - calculation_started) * 1000)
-    calculation = None
-    parallel_browser.configure()
-    return result
-
-
 def handle(raw):
-    global calculation
-    deferred = False
     try:
         result = {"status": 200, "body": execute(json.loads(raw))}
-    except parallel_browser.DeferredSearch as pending:
-        result = {"status": 200, "body": {"parallel_request": pending.request}}
-        deferred = True
     except API_ERRORS as error:
         status, body = error_response(error)
         result = {"status": status, "body": body}
     except Exception as error:
         result = {"status": 500, "body": {"detail": type(error).__name__ + ": " + str(error)}}
-    if not deferred:
-        calculation = None
-        parallel_browser.configure()
-    return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(result)
 
 
 sync.handle = handle

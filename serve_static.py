@@ -1,4 +1,5 @@
 """Development static-file server; no game or training code is executed."""
+
 import argparse
 import os
 from http.server import HTTPServer, SimpleHTTPRequestHandler
@@ -6,8 +7,9 @@ from socketserver import ThreadingMixIn
 
 
 class StaticHandler(SimpleHTTPRequestHandler):
-    extensions_map = dict(SimpleHTTPRequestHandler.extensions_map,
-                          **{".mjs": "application/javascript", ".wasm": "application/wasm"})
+    extensions_map = dict(
+        SimpleHTTPRequestHandler.extensions_map, **{".mjs": "application/javascript", ".wasm": "application/wasm"}
+    )
 
     def end_headers(self):
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")

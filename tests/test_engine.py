@@ -1,13 +1,20 @@
-from tests.scenarios import act, grant_card, give_tokens, put_on_market, assert_components
+"""Engine rules and project entry points."""
+
+import random
+import subprocess
+import sys
+import unittest
 from collections import Counter
 from copy import deepcopy
-import random
-
-import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from gemulator.catalog import CARDS, NOBLES, COLORS, empty_tokens
+from gemulator.catalog import CARDS, COLORS, NOBLES, TOKEN_COLORS, empty_tokens
 from gemulator.engine import RuleError, apply_action, bonuses, legal_actions, new_game, score, snapshot
+from tests.scenarios import act, assert_components, give_tokens, grant_card, put_on_market
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class EngineTests(unittest.TestCase):
@@ -26,8 +33,11 @@ class EngineTests(unittest.TestCase):
         for nobles in (False, True):
             original = crowded_game(0, nobles=nobles)
             for color in COLORS:
-                available = [card for card in CARDS if CARDS[card]["bonus"] == color
-                             and all(card not in player["cards"] for player in original["players"])][:4]
+                available = [
+                    card
+                    for card in CARDS
+                    if CARDS[card]["bonus"] == color and all(card not in player["cards"] for player in original["players"])
+                ][:4]
                 for card in available:
                     grant_card(original, 1, card)
             if not original["market"]["1"]:
@@ -35,11 +45,24 @@ class EngineTests(unittest.TestCase):
             saved = deepcopy(original)
             provisional = compare(original, {"player_id": 0, "action": "take", "tokens": {"white": 1, "blue": 1, "green": 1}})
             compare(provisional, {"player_id": 0, "action": "return_tokens", "tokens": {"red": 2, "black": 1}})
-            child = compare(original, {"player_id": 0, "action": "take",
-                "tokens": {"white": 1, "blue": 1, "green": 1}, "return_tokens": {"red": 2, "black": 1}})
+            child = compare(
+                original,
+                {
+                    "player_id": 0,
+                    "action": "take",
+                    "tokens": {"white": 1, "blue": 1, "green": 1},
+                    "return_tokens": {"red": 2, "black": 1},
+                },
+            )
             while child["phase"] == "choose_noble":
-                child = compare(child, {"player_id": child["current_player"], "action": "choose_noble",
-                    "noble_id": snapshot(child)["eligible_nobles"][0]})
+                child = compare(
+                    child,
+                    {
+                        "player_id": child["current_player"],
+                        "action": "choose_noble",
+                        "noble_id": snapshot(child)["eligible_nobles"][0],
+                    },
+                )
             options = legal_actions(child)
             self.assertTrue(options["buy"])
             actor = child["current_player"]
@@ -56,10 +79,12 @@ class EngineTests(unittest.TestCase):
 
     def test_default_shuffle_and_nobles_use_system_random_without_a_prng(self):
         system_rng = random.SystemRandom()
-        with patch("gemulator.engine.random.SystemRandom", return_value=system_rng) as source, \
-                patch("gemulator.engine.random.Random", side_effect=AssertionError("Default games must use OS entropy")), \
-                patch.object(system_rng, "shuffle", wraps=system_rng.shuffle) as shuffle, \
-                patch.object(system_rng, "sample", wraps=system_rng.sample) as sample:
+        with (
+            patch("gemulator.engine.random.SystemRandom", return_value=system_rng) as source,
+            patch("gemulator.engine.random.Random", side_effect=AssertionError("Default games must use OS entropy")),
+            patch.object(system_rng, "shuffle", wraps=system_rng.shuffle) as shuffle,
+            patch.object(system_rng, "sample", wraps=system_rng.sample) as sample,
+        ):
             game = new_game()
         source.assert_called_once_with()
         self.assertEqual(shuffle.call_count, 3)
@@ -67,18 +92,17 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(set(game["nobles"])), 3)
         assert_components(game)
 
-
     def test_complete_base_catalog_and_setup(self):
         assert Counter(c["level"] for c in CARDS.values()) == {1: 40, 2: 30, 3: 20}
-        assert len(NOBLES) == 10
+        assert list(CARDS) == [f"c{i:02d}" for i in range(90)]
+        assert list(NOBLES) == [f"n{i:02d}" for i in range(12) if i not in (5, 11)]
         assert Counter(c["bonus"] for c in CARDS.values()) == dict.fromkeys(COLORS, 18)
-        assert CARDS["c001"]["cost"] == {"white": 1, "blue": 1, "green": 1, "red": 1, "black": 0}
-        assert CARDS["c090"]["cost"] == {"white": 0, "blue": 0, "green": 7, "red": 3, "black": 0}
+        assert CARDS["c21"]["cost"] == {"white": 1, "blue": 1, "green": 1, "red": 1, "black": 0}
+        assert CARDS["c77"]["cost"] == {"white": 0, "blue": 0, "green": 7, "red": 3, "black": 0}
         game = new_game(seed=42)
         assert len(game["nobles"]) == 3
         assert [len(game["decks"][str(level)]) for level in (1, 2, 3)] == [36, 26, 16]
         assert_components(game)
-
 
     def test_double_tokens_require_four_in_supply(self):
         for color in COLORS:
@@ -130,7 +154,6 @@ class EngineTests(unittest.TestCase):
                         assert result["current_player"] == 1 - seat
                         assert_components(result)
 
-
     def test_take_and_return_can_be_applied_atomically_as_one_operation(self):
         game = new_game(seed=42)
         give_tokens(game, 0, {"white": 4, "green": 4, "red": 2})
@@ -149,7 +172,6 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(game, before)
         assert_components(after)
 
-
     def test_combined_reservations_match_separate_steps_with_public_and_blind_cards(self):
         for blind in (False, True):
             for color in ("white", "gold"):
@@ -162,7 +184,17 @@ class EngineTests(unittest.TestCase):
                         command = {"action": "reserve", "player_id": 0, **target, "return_tokens": {color: 1}}
                         after = apply_action(game, command, simulate=simulate)
                         sequential = act(act(game, "reserve", **target), "return_tokens", tokens={color: 1})
-                        for key in ("players", "bank", "market", "decks", "nobles", "phase", "current_player", "turn", "winners"):
+                        for key in (
+                            "players",
+                            "bank",
+                            "market",
+                            "decks",
+                            "nobles",
+                            "phase",
+                            "current_player",
+                            "turn",
+                            "winners",
+                        ):
                             self.assertEqual(after[key], sequential[key])
                         self.assertEqual(after["revision"], game["revision"] + 1)
                         self.assertEqual(len(after["log"]), 1 if simulate else len(game["log"]) + 1)
@@ -181,31 +213,42 @@ class EngineTests(unittest.TestCase):
         give_tokens(game, 0, {"white": 4, "green": 4, "red": 2})
         before = deepcopy(game)
         for target in ({"level": 1}, {"card_id": game["market"]["2"][0]}):
-            for returned in ({}, {"white": 0}, {"white": 2}, {"blue": 1}, {"gold": 2}, {"pink": 1}, {"gold": -1}, {"white": True}, []):
+            for returned in (
+                {},
+                {"white": 0},
+                {"white": 2},
+                {"blue": 1},
+                {"gold": 2},
+                {"pink": 1},
+                {"gold": -1},
+                {"white": True},
+                [],
+            ):
                 for simulate in (False, True):
                     with self.subTest(target=target, returned=returned, simulate=simulate), self.assertRaises(RuleError):
-                        apply_action(game, {"action": "reserve", "player_id": 0, **target, "return_tokens": returned}, simulate=simulate)
+                        apply_action(
+                            game, {"action": "reserve", "player_id": 0, **target, "return_tokens": returned}, simulate=simulate
+                        )
                     self.assertEqual(game, before)
-
 
     def test_buy_spends_gold_and_returns_tokens_to_bank(self):
         game = new_game()
-        put_on_market(game, "c001")
+        put_on_market(game, "c21")
         give_tokens(game, 0, {"white": 1, "blue": 1, "green": 1, "gold": 1})
-        game = act(game, "buy", card_id="c001")
-        assert game["players"][0]["cards"] == ["c001"]
+        game = act(game, "buy", card_id="c21")
+        assert game["players"][0]["cards"] == ["c21"]
         assert sum(game["players"][0]["tokens"].values()) == 0
         assert bonuses(game["players"][0])["black"] == 1
         assert game["bank"]["gold"] == 5
         assert_components(game)
-        for token in ("钻石 ×1", "蓝宝石 ×1", "祖母绿 ×1", "黄金 ×1"):
-            assert token in game["log"][-1]["message"]
-        assert "红宝石 ×1" not in game["log"][-1]["message"]
-
+        self.assertEqual(
+            game["log"][-1]["message"],
+            "购买 c21（1 级缟玛瑙卡牌，0 点声望，支付：钻石 x1、蓝宝石 x1、祖母绿 x1、黄金 x1）；获得 1 个缟玛瑙永久加成和 0 点声望",
+        )
 
     def test_noble_selection_is_mandatory_and_only_one_can_visit(self):
         game = new_game()
-        game["nobles"] = ["n01", "n02"]
+        game["nobles"] = ["n04", "n02"]
         for color in ("white", "blue", "green"):
             for card_id in [c for c, data in CARDS.items() if data["bonus"] == color][:4]:
                 grant_card(game, 0, card_id)
@@ -213,12 +256,11 @@ class EngineTests(unittest.TestCase):
         assert game["phase"] == "choose_noble"
         assert game["current_player"] == 0
         with self.assertRaises(RuleError):
-            act(game, "choose_noble", noble_id="n03")
+            act(game, "choose_noble", noble_id="n00")
         game = act(game, "choose_noble", noble_id="n02")
         assert game["players"][0]["nobles"] == ["n02"]
-        assert game["nobles"] == ["n01"]
+        assert game["nobles"] == ["n04"]
         assert game["current_player"] == 1
-
 
     def test_reaching_fifteen_finishes_round_and_tiebreak_uses_fewer_cards(self):
         game = new_game()
@@ -242,7 +284,6 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(RuleError):
             act(game, "take", tokens={"green": 2})
 
-
     def test_complete_games_preserve_components_and_reach_valid_result(self):
         for seed in range(12):
             with self.subTest(seed=seed):
@@ -258,7 +299,8 @@ class EngineTests(unittest.TestCase):
                         tokens = game["players"][game["current_player"]]["tokens"].copy()
                         returned = empty_tokens()
                         for _ in range(sum(tokens.values()) - 10):
-                            color = rng.choice([c for c in COLORS if tokens[c]] or ["gold"])
+                            available = [i for i, color in enumerate(COLORS) if tokens[color]]
+                            color = TOKEN_COLORS[rng.choice(available or [len(COLORS)])]
                             tokens[color] -= 1
                             returned[color] += 1
                         game = act(game, "return_tokens", tokens=returned)
@@ -277,6 +319,34 @@ class EngineTests(unittest.TestCase):
                             game = act(game, "pass")
                 else:
                     self.fail("A purchase-prioritizing playout should finish within 600 steps")
+
+
+class RootLayoutTests(unittest.TestCase):
+    def test_micropython_zip_detects_unequal_lengths_lazily(self):
+        from gemulator.compat.micro_stdlib import zip as micro_zip
+
+        self.assertEqual(list(micro_zip((1, 2), (3, 4), strict=True)), [(1, 3), (2, 4)])
+        self.assertEqual(list(micro_zip((1, 2), (3,), strict=False)), [(1, 3)])
+        for a, b in (((1, 2), (3,)), ((1,), (3, 4))):
+            with self.subTest(a=a, b=b):
+                pairs = micro_zip(iter(a), iter(b), strict=True)
+                self.assertEqual(next(pairs), (1, 3))
+                with self.assertRaises(ValueError):
+                    next(pairs)
+
+    def test_entrypoints_are_relative_to_their_source(self):
+        with TemporaryDirectory() as directory:
+            for path in ("main.py", "build_static.py", "scripts/train_network.py"):
+                with self.subTest(path=path):
+                    process = subprocess.run(
+                        [sys.executable, "-S", str(ROOT / path), "--help"],
+                        cwd=directory,
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                    )
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    self.assertIn("usage:", process.stdout)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 """Fetch pinned official npm distributions; no npm or pip install is needed."""
+
 import base64
 import hashlib
 import io
@@ -9,8 +10,10 @@ from urllib.request import urlopen
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = os.path.join(ROOT, "static", "web", "vendor")
-PACKAGES = (("@pyscript/core", "0.7.31", "pyscript"),
-            ("@micropython/micropython-webassembly-pyscript", "1.28.0-6", "micropython"))
+PACKAGES = (
+    ("@pyscript/core", "0.7.31", "pyscript"),
+    ("@micropython/micropython-webassembly-pyscript", "1.28.0-6", "micropython"),
+)
 
 
 def main():
@@ -25,7 +28,7 @@ def main():
         integrity = metadata["dist"].get("integrity", "")
         if integrity.startswith("sha512-"):
             actual = base64.b64encode(hashlib.sha512(data).digest()).decode("ascii")
-            if actual != integrity[len("sha512-"):]:
+            if actual != integrity[len("sha512-") :]:
                 raise ValueError("Runtime archive integrity mismatch")
         archive = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
         destination = os.path.realpath(os.path.join(TARGET, folder))
@@ -36,7 +39,7 @@ def main():
             name = member.name.split("/", 1)[1]
             if folder == "pyscript":
                 if name.startswith("dist/"):
-                    name = name[len("dist/"):]
+                    name = name[len("dist/") :]
                 elif name != "LICENSE":
                     continue
                 if name.endswith(".map"):
@@ -47,7 +50,11 @@ def main():
             parent = os.path.dirname(path)
             if not os.path.isdir(parent):
                 os.makedirs(parent)
-            content = archive.extractfile(member).read()
+            source = archive.extractfile(member)
+            if source is None:
+                raise ValueError(f"Runtime archive member is not a file: {member.name}")
+            with source:
+                content = source.read()
             with open(path, "wb") as stream:
                 stream.write(content)
             files[name] = hashlib.sha256(content).hexdigest()
@@ -61,7 +68,7 @@ def main():
             files["LICENSE"] = hashlib.sha256(content).hexdigest()
         manifest[folder] = {"package": package, "version": version, "integrity": integrity, "sha256": files}
         print(package, version, len(files), flush=True)
-    with io.open(os.path.join(TARGET, "manifest.json"), "w", encoding="utf-8") as stream:
+    with open(os.path.join(TARGET, "manifest.json"), "w", encoding="utf-8") as stream:
         stream.write(json.dumps(manifest, indent=2) + "\n")
 
 
