@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
 
 from gemulator.ai.backend import load_model
-from gemulator.ai.backend._numpy.inference import load_numpy
+from gemulator.ai.backend.numpy.inference import load_numpy
 from gemulator.ai.mcts.action_ids import noble_slots
 from gemulator.ai.mcts.board import encode_entity_board, noble_entities
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, state_bytes

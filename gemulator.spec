@@ -23,7 +23,7 @@ ENTRY.write_bytes((ROOT / 'main.py').read_bytes())
 BUNDLED_MODEL = ENTRY.parent / 'config' / MODEL_FILENAME
 BUNDLED_MODEL.parent.mkdir(parents=True, exist_ok=True)
 BUNDLED_MODEL.write_bytes(deployment_bytes(AI_MODEL))
-OFFLINE_MODULES = ('gemulator.ai.training', 'gemulator.ai.backend._numpy.training')
+OFFLINE_MODULES = ('gemulator.ai.training', 'gemulator.ai.backend.numpy.training')
 
 a = Analysis(
     [str(ENTRY)],
@@ -48,7 +48,7 @@ modules = {name for name, _, _ in a.pure}
 required = {'gemulator.api', 'gemulator.rules', 'gemulator.ai.checkmate.solver', 'gemulator.ai.checkmate.analysis',
             'gemulator.ai.checkmate.parallel',
             'gemulator.ai.mcts.search', 'gemulator.ai.mcts.model', 'gemulator.ai.mcts.board',
-            'gemulator.ai.backend._numpy.inference', 'numpy'}
+            'gemulator.ai.backend.numpy.inference', 'numpy'}
 missing = required - modules
 if missing:
     raise RuntimeError(f'Missing game modules in EXE analysis: {sorted(missing)}')
