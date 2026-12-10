@@ -238,7 +238,10 @@ class NumPyModel(ModelWeights):
         return self.predict_encoded(encode_entity_board(board), noble_entities(board, slots), actions)
 
     def predict_encoded(self, state, action_context, actions):
-        return self._predict_encoded_batch(((state, action_context, actions),))[0]
+        predictions = self._predict_encoded_batch(((state, action_context, actions),))
+        if not predictions:
+            raise RuntimeError("Expected a prediction for the encoded position.")
+        return predictions[0]
 
     def predict_batch(self, positions):
         return self._predict_encoded_batch(
@@ -255,8 +258,7 @@ class NumPyModel(ModelWeights):
         inputs = tuple(np.asarray(matrix, dtype=np.float32) for matrix in matrices)
         dtype = inputs[0].dtype
         routing = tuple(
-            None if len(actions) == 1 else _policy_routes(actions, tuple(context), dtype)
-            for _, context, actions in positions
+            None if len(actions) == 1 else _policy_routes(actions, tuple(context), dtype) for _, context, actions in positions
         )
         output_mask = np.zeros((len(positions), ENTITY_COUNT), dtype=bool)
         output_mask[:, 0] = True
@@ -267,8 +269,17 @@ class NumPyModel(ModelWeights):
         results = []
         for i, ((_, action_context, actions), route) in enumerate(zip(positions, routing, strict=True)):
             row = slice(i, i + 1)
-            priors = (1.0,) if route is None else self._entity_priors(
-                hidden[row], vectors[row], action_context, actions, np, routing=route,
+            priors = (
+                (1.0,)
+                if route is None
+                else self._entity_priors(
+                    hidden[row],
+                    vectors[row],
+                    action_context,
+                    actions,
+                    np,
+                    routing=route,
+                )
             )
             results.append((priors, tuple(values[i].tolist())))
         return tuple(results)
@@ -283,14 +294,16 @@ class NumPyModel(ModelWeights):
         if routing is None:
             routing = _policy_routes(actions, tuple(noble_rows), vectors.dtype)
         groups, target_inputs, kinds, indices, routes, _ = routing
-        features = entity_target_features(vectors, *target_inputs, np)
+        target_rows, target_refs, target_deltas = target_inputs
+        features = entity_target_features(vectors, target_rows, target_refs, target_deltas, np)
         target_scores = affine(hidden, weights, "policy_targets")[0]
         if groups[0][0] < 3:
             target_scores[indices] += target_adjustments(features, kinds, self._entity_arrays)
 
         scores = np.zeros(len(actions), dtype=np.float32)
         for kind, rows, leaves, owners, variant_inputs in routes:
-            variants_in = entity_variant_features(vectors, *variant_inputs, np)
+            variant_rows, variant_refs, variant_tokens = variant_inputs
+            variants_in = entity_variant_features(vectors, variant_rows, variant_refs, variant_tokens, np)
             contexts = np.broadcast_to(hidden, (len(rows), hidden.shape[1]))
             scores[leaves] = variant_logits(contexts, features[rows], variants_in, owners, weights, kind, np)
         category = affine(hidden, weights, "output_layers_PI.4")[0]

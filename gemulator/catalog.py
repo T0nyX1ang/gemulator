@@ -110,7 +110,13 @@ _CARD_ROWS = (
 CARDS = OrderedDict(
     (
         f"c{number:02d}",
-        {"id": f"c{number:02d}", "level": level, "bonus": bonus, "points": points, "cost": dict(zip(COLORS, costs, strict=True))},
+        {
+            "id": f"c{number:02d}",
+            "level": level,
+            "bonus": bonus,
+            "points": points,
+            "cost": dict(zip(COLORS, costs, strict=True)),
+        },
     )
     for number, level, bonus, points, *costs in _CARD_ROWS
 )

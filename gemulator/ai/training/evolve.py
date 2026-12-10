@@ -3,7 +3,7 @@
 import gzip
 import json
 from argparse import BooleanOptionalAction
-from dataclasses import asdict, dataclass, fields
+from dataclasses import dataclass, fields
 from math import isfinite
 from pathlib import Path
 from random import Random, SystemRandom
@@ -27,6 +27,7 @@ from gemulator.ai.training.files import (
 )
 from gemulator.ai.training.fit import fit
 from gemulator.ai.training.workers import default_threads, process_workers, work_results, worker_cancelled
+from gemulator.compat import asdict
 from gemulator.engine import new_game, snapshot
 from gemulator.rules import advance
 
@@ -67,7 +68,10 @@ def add_arguments(parser, positive):
     parser.add_argument("--iterations", type=positive, default=1, help="Total round target, including finished rounds")
     parser.add_argument("--jobs", type=positive, default=4, help="Concurrent games in self-play and arenas")
     parser.add_argument(
-        "--threads", type=positive, default=default_threads(), help="Maximum number of NumPy fitting threads (default: %(default)s)"
+        "--threads",
+        type=positive,
+        default=default_threads(),
+        help="Maximum number of NumPy fitting threads (default: %(default)s)",
     )
     parser.add_argument("--resume", action="store_true", help="Continue with the saved training and search settings")
     parser.add_argument("--backend", choices=("numpy",), help="Inference backend for self-play and arenas")
@@ -82,10 +86,8 @@ def add_arguments(parser, positive):
         "stop_after_failures": "Consecutive rejections before stopping (changeable on resume); zero disables",
     }
     for defaults in (EvolutionSettings(), SearchSettings()):
-        for field in fields(defaults):
-            key = field.name
+        for key, default in asdict(defaults).items():
             flag = "--" + key.replace("_", "-")
-            default = getattr(defaults, key)
             options = {"action": BooleanOptionalAction} if isinstance(default, bool) else {"type": type(default)}
             label = helps.get(key, key.replace("_", " ").capitalize())
             parser.add_argument(flag, **options, help=f"{label} (new run default: {default})")
@@ -95,7 +97,13 @@ def _play(case, model, search_settings, q_weight):
     seed, split = case
     game = new_game(seed=seed)
     trees = [
-        MCTSSearch(model, settings=search_settings, seed=f"entity-selfplay:{seed}:{seat}", selfplay=True, zero_sum_values=True)
+        MCTSSearch(
+            model,
+            settings=search_settings,
+            rng=Random(f"entity-selfplay:{seed}:{seat}"),
+            selfplay=True,
+            zero_sum_values=True,
+        )
         for seat in (0, 1)
     ]
     samples = []
@@ -131,6 +139,8 @@ def _init_worker(champion, search, q_weight):
 
 
 def _selfplay(case):
+    if _worker is None:
+        raise RuntimeError("Self-play worker is not initialized.")
     return _play(case, *_worker)
 
 

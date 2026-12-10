@@ -214,7 +214,7 @@ class SystemRandom(Random):
         pass
 
     def getrandbits(self, bits):
-        import js
+        import js  # pyright: ignore[reportMissingImports]
 
         count = (bits + 31) // 32
         values = js.Uint32Array.new(count)

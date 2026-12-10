@@ -3,7 +3,7 @@
 import gc
 import json
 
-from pyscript import sync
+from pyscript import sync  # pyright: ignore[reportMissingImports]
 
 from gemulator.ai import Decision
 from gemulator.ai.checkmate.solver import _Position, batch_steps, root_batches
@@ -18,6 +18,8 @@ checkmate_computation = None
 
 def continue_computation(result=None):
     global computation
+    if computation is None:
+        raise RuntimeError("No browser computation to resume.")
     try:
         work = computation.send(result)
     except StopIteration as done:
@@ -60,7 +62,10 @@ def checkmate_batch(message):
     positions = {int(index): _Position(board, pools, tuple(hidden)) for index, (board, hidden) in message["positions"].items()}
     plans = [(index, positions[position], move, refills) for index, position, move, refills in message["plans"]]
     checkmate_computation = batch_steps(
-        message["attacker"], message["depth"], plans, message["decisive"],
+        message["attacker"],
+        message["depth"],
+        plans,
+        message["decisive"],
         ignore_defender_blind=message["ignore_defender_blind"],
     )
     return resume_checkmate()
@@ -68,6 +73,8 @@ def checkmate_batch(message):
 
 def resume_checkmate():
     global checkmate_computation
+    if checkmate_computation is None:
+        raise RuntimeError("No browser checkmate computation to resume.")
     try:
         next(checkmate_computation)
     except StopIteration as done:
@@ -86,7 +93,10 @@ def execute(message):
     if operation == "compute-turn":
         job = message["job"]
         computation = choose_action_steps(
-            job["view"], job["level"], jobs=message["jobs"], ignore_defender_blind=job["ignore_defender_blind"],
+            job["view"],
+            job["level"],
+            jobs=message["jobs"],
+            ignore_defender_blind=job["ignore_defender_blind"],
         )
         return continue_computation()
     if operation == "compute-analysis":

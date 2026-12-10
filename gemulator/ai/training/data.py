@@ -39,16 +39,23 @@ class _Focus:
 
 def add_focus_arguments(parser, positive):
     parser.add_argument(
-        "--stages", nargs="+", choices=("all", *_STAGES), action="extend",
+        "--stages",
+        nargs="+",
+        choices=("all", *_STAGES),
+        action="extend",
         type=lambda value: "early" if value == "opening" else value,
         help="Collect all positions in one file, or write one file per selected stage (default: all)",
     )
     parser.add_argument(
-        "--midgame-turn", type=positive, default=_Focus.midgame_turn,
+        "--midgame-turn",
+        type=positive,
+        default=_Focus.midgame_turn,
         help="First midgame turn, counting one completed turn per player (default: %(default)s)",
     )
     parser.add_argument(
-        "--late-game-score", type=positive, default=_Focus.late_game_score,
+        "--late-game-score",
+        type=positive,
+        default=_Focus.late_game_score,
         help="Either player's prestige threshold for the late game (default: %(default)s)",
     )
 
@@ -137,10 +144,12 @@ def _rollout(case, deep, deep_positions, focus):
 
 def _collect_games(cases):
     check_worker_cancelled()
+    if _worker is None:
+        raise RuntimeError("Collection worker is not initialized.")
     adapter, simulations, deep, deep_positions, leaf_batch, focus = _worker
     rollouts = {index: _rollout(case, deep, deep_positions, focus) for index, case in enumerate(cases)}
     active = [(index, next(rollout)) for index, rollout in rollouts.items()]
-    completed = [None] * len(cases)
+    completed = {}
     while active:
         check_worker_cancelled()
         targets = analyze_positions(adapter, [position for _, position in active], simulations=simulations)
@@ -151,15 +160,16 @@ def _collect_games(cases):
             except StopIteration as finished:
                 completed[index] = finished.value
         active = next_round
+    results = [completed[index] for index in range(len(cases))]
     examples = defaultdict(list)
     if not deep:
-        games, choices, mapped, labeled, steps, finished = zip(*completed, strict=True)
+        games, choices, mapped, labeled, steps, finished = zip(*results, strict=True)
         for game in games:
             for stage, rows in game.items():
                 examples[stage].extend(rows)
         return examples, sum(choices), sum(mapped), sum(labeled), sum(steps), sum(finished)
     pending, rollout_steps, finished = [], 0, 0
-    for positions, steps, complete in completed:
+    for positions, steps, complete in results:
         pending.extend(positions)
         rollout_steps += steps
         finished += complete

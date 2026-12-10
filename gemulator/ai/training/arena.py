@@ -18,7 +18,9 @@ from gemulator.rules import advance, legal_moves
 _arena = None
 
 
-def _init_arena(checkpoint, reference, adapter, adapter_arg, student_simulations, opponent_simulations, settings, training_arena):
+def _init_arena(
+    checkpoint, reference, adapter, adapter_arg, student_simulations, opponent_simulations, settings, training_arena
+):
     global _arena
     student = load_model(checkpoint)
     local = load_model(reference) if reference is not None else None
@@ -30,12 +32,14 @@ def _init_arena(checkpoint, reference, adapter, adapter_arg, student_simulations
 
 def _play(case):
     name, seed, student_seat = case
+    if _arena is None:
+        raise RuntimeError("Arena worker is not initialized.")
     student, local, external, student_settings, opponent_settings, training_arena = _arena
     started = perf_counter()
     rng = Random(f"entity-arena:{seed}")
-    student_tree = MCTSSearch(student, settings=student_settings, seed=f"{seed}:{student_seat}", zero_sum_values=True)
+    student_tree = MCTSSearch(student, settings=student_settings, rng=Random(f"{seed}:{student_seat}"), zero_sum_values=True)
     opponent_tree = (
-        MCTSSearch(local, settings=opponent_settings, seed=f"{seed}:{1 - student_seat}", zero_sum_values=True)
+        MCTSSearch(local, settings=opponent_settings, rng=Random(f"{seed}:{1 - student_seat}"), zero_sum_values=True)
         if local is not None
         else None
     )
@@ -46,8 +50,8 @@ def _play(case):
         check_worker_cancelled()
         actor = board["current_player"]
         before = perf_counter()
-        if actor == student_seat or opponent_tree is not None:
-            tree = student_tree if actor == student_seat else opponent_tree
+        tree = student_tree if actor == student_seat else opponent_tree
+        if tree is not None:
             if training_arena:
                 temperature = tree.settings.arena_temperature(steps + 1)
                 greedy = tree.settings.arena_temperature_turns >= 0
@@ -168,14 +172,14 @@ def arena(args, *, search_settings=None):
                 report["games"].append(game)
                 write_json(progress, report)
                 print(json.dumps(dict(event="arena_game", completed=len(completed), **game)), flush=True)
-    report["games"] = [completed[case] for case in cases]
-    games = report["games"]
-    report["totals"][name] = dict(
+    games = [completed[case] for case in cases]
+    totals = dict(
         _record(games),
         first=_record([game for game in games if game["student_seat"] == 0]),
         second=_record([game for game in games if game["student_seat"] == 1]),
     )
+    report.update(games=games, totals={name: totals})
     write_json(result, report)
     progress.unlink(missing_ok=True)
-    print(json.dumps({"event": "arena_finished", "opponent": name, "student_results": report["totals"][name]}), flush=True)
+    print(json.dumps({"event": "arena_finished", "opponent": name, "student_results": totals}), flush=True)
     return report

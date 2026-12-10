@@ -72,16 +72,21 @@ def position_from_decks(view, decks):
                 "nobles": [n["id"] for n in player["nobles"]],
             }
         )
-    return dict(
-        {k: view[k] for k in ("revision", "current_player", "turn", "phase", "final_round", "winners")},
-        id="sample",
-        players=players,
-        decks=decks,
-        bank=view["bank"].copy(),
-        log=[],
-        market={tier: [c["id"] for c in view["market"][tier]] for tier in decks},
-        nobles=[n["id"] for n in view["nobles"]],
-    )
+    return {
+        "revision": view["revision"],
+        "current_player": view["current_player"],
+        "turn": view["turn"],
+        "phase": view["phase"],
+        "final_round": view["final_round"],
+        "winners": view["winners"],
+        "id": "sample",
+        "players": players,
+        "decks": decks,
+        "bank": view["bank"].copy(),
+        "log": [],
+        "market": {tier: [c["id"] for c in view["market"][tier]] for tier in decks},
+        "nobles": [n["id"] for n in view["nobles"]],
+    }
 
 
 def sample_position(view, rng):
@@ -103,16 +108,15 @@ def _tokens(counts):
 def _returns(holdings):
     result = []
 
-    def visit(index, remaining, counts):
+    def visit(recurse, index, remaining, counts):
         if index == len(holdings) - 1:
             if remaining <= holdings[index]:
                 result.append(counts + (remaining,))
             return
         for count in range(min(remaining, holdings[index]) + 1):
-            visit(index + 1, remaining - count, counts + (count,))
+            recurse(recurse, index + 1, remaining - count, counts + (count,))
 
-    visit(0, sum(holdings) - 10, ())
-    visit = None
+    visit(visit, 0, sum(holdings) - 10, ())
     return tuple(result)
 
 
@@ -120,17 +124,16 @@ def _returns(holdings):
 def _payments(cost, holdings):
     result = []
 
-    def visit(index, gold, counts):
+    def visit(recurse, index, gold, counts):
         if index == len(COLORS):
             result.append(counts + (gold,))
             return
         for ordinary in range(min(cost[index], holdings[index]), -1, -1):
             used = gold + cost[index] - ordinary
             if used <= holdings[-1]:
-                visit(index + 1, used, counts + (ordinary,))
+                recurse(recurse, index + 1, used, counts + (ordinary,))
 
-    visit(0, 0, ())
-    visit = None
+    visit(visit, 0, 0, ())
     return tuple(result)
 
 
@@ -226,7 +229,8 @@ def iter_legal_moves(game, *, distinct=True, order=_MOVE_ORDER, buy_cards=None, 
         if deferred and move["action"] == "reserve":
             yield move
             continue
-        bonus = CARDS[move["card_id"]]["bonus"] if move["action"] == "buy" else None
+        cid = move.get("card_id")
+        bonus = CARDS[cid]["bonus"] if move["action"] == "buy" and isinstance(cid, str) else None
         if bonus not in by_bonus:
             discounts = tuple(n + int(c == bonus) for c, n in zip(COLORS, owned, strict=True)) if bonus else owned
             by_bonus[bonus] = _eligible_noble_ids(discounts, nobles)

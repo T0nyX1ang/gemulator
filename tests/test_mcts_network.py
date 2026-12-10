@@ -57,7 +57,11 @@ class _BatchModel(_FixedModel):
 class MCTSTests(unittest.TestCase):
     def test_search_works_without_importing_a_backend(self):
         result = subprocess.run(
-            [sys.executable, "-S", "-c", """
+            [
+                sys.executable,
+                "-S",
+                "-c",
+                """
 import sys
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings
 from gemulator.engine import new_game, snapshot
@@ -72,7 +76,8 @@ assert result.decision.stats['backend'] == 'custom'
 assert result.decision.stats['simulations'] == 3
 assert 'numpy' not in sys.modules
 assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
-"""],
+""",
+            ],
             cwd=Path(__file__).resolve().parents[1],
             capture_output=True,
             text=True,
@@ -221,7 +226,10 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         self.assertEqual(len(set(indices)), 4)
         for move in moves:
             after = advance(game, move)
-            self.assertEqual(after["players"][0]["nobles"], [move["followups"][0]["noble_id"]])
+            followups = move["followups"]
+            if not isinstance(followups, list):
+                self.fail("Each purchase must include a noble choice.")
+            self.assertEqual(after["players"][0]["nobles"], [step["noble_id"] for step in followups])
 
     def test_seeded_draw_is_invariant_to_deck_order(self):
         game = engine.new_game(seed=53)
@@ -271,9 +279,15 @@ class EntityTests(unittest.TestCase):
             groups, _, _, labeled, _, _ = _collect_games(cases)
         self.assertEqual(labeled, 12)
         self.assertEqual(set(groups), {"mid"})
-        self.assertEqual(Counter((row[0], row[1][321]) for row in groups["mid"]), {
-            ("train", 0): 4, ("train", 1): 4, ("validation", 0): 2, ("validation", 1): 2,
-        })
+        self.assertEqual(
+            Counter((row[0], row[1][321]) for row in groups["mid"]),
+            {
+                ("train", 0): 4,
+                ("train", 1): 4,
+                ("validation", 0): 2,
+                ("validation", 1): 2,
+            },
+        )
         self.assertTrue(all(view["turn"] >= 8 and not view["final_round"] for view in checked[-labeled:]))
 
         focus = _Focus(stages=("early", "mid", "late"), midgame_turn=999, late_game_score=7)
@@ -368,7 +382,8 @@ class EntityTests(unittest.TestCase):
                 calls.append(item)
                 examples = {
                     stage: [[split, [index] * 324, [-1] * 3, [1], [1], 0] for _, split in item]
-                    for index, stage in enumerate(stages) if stage != "mid"
+                    for index, stage in enumerate(stages)
+                    if stage != "mid"
                 }
                 count = sum(map(len, examples.values()))
                 yield item, (examples, count, count, count, len(item), len(item))
@@ -414,9 +429,9 @@ class EntityTests(unittest.TestCase):
             args.resume = True
             collect(args)
             collect(args)
-        self.assertEqual({path.name for path in run.glob("examples*.jsonl.gz")}, {
-            f"{stem}.jsonl.gz" for stem in stems.values()
-        })
+        self.assertEqual(
+            {path.name for path in run.glob("examples*.jsonl.gz")}, {f"{stem}.jsonl.gz" for stem in stems.values()}
+        )
         for index, (stage, stem) in enumerate(stems.items()):
             path = run / f"{stem}.jsonl.gz"
             rows = list(iter_examples(path))
@@ -614,9 +629,11 @@ class EntityTests(unittest.TestCase):
 
     @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
     def test_batched_numpy_inference_matches_individual_positions(self):
-        from gemulator.ai.backend.numpy.inference import forward_entities, load_numpy
+        from gemulator.ai.backend.numpy.inference import NumPyModel, forward_entities, load_numpy
 
         model = load_model(DEFAULT_MODEL)
+        if not isinstance(model, NumPyModel):
+            self.fail("This test compares NumPy inference paths.")
         first = new_game(seed=53)
         second = advance(first, legal_moves(first)[0])
         third = advance(second, legal_moves(second)[0])
@@ -625,6 +642,8 @@ class EntityTests(unittest.TestCase):
             slots = noble_slots(board)
             positions.append((board, action_indices(board, legal_moves(board)[:limit], slots), slots))
         predictions = model.predict_batch(positions)
+        if not predictions:
+            self.fail("Expected a prediction for every board in the batch.")
         np = load_numpy()
         matrices = zip(*(entity_inputs(encode_entity_board(board)) for board, _, _ in positions), strict=True)
         inputs = tuple(np.asarray(matrix, dtype=np.float32) for matrix in matrices)
@@ -636,8 +655,16 @@ class EntityTests(unittest.TestCase):
                 self.assertAlmostEqual(actual, expected, delta=1e-6)
             board, actions, slots = position
             row = slice(index, index + 1)
-            dense_priors = (1.0,) if len(actions) == 1 else model._entity_priors(
-                context[row], dense_vectors[row], noble_entities(board, slots), actions, np,
+            dense_priors = (
+                (1.0,)
+                if len(actions) == 1
+                else model._entity_priors(
+                    context[row],
+                    dense_vectors[row],
+                    noble_entities(board, slots),
+                    actions,
+                    np,
+                )
             )
             for actual, expected in zip(priors + values, dense_priors + tuple(dense_values[index]), strict=True):
                 self.assertAlmostEqual(actual, expected, delta=1e-6)

@@ -49,18 +49,37 @@ def _probe(view, limits, check_cancelled, jobs, min_depth, preferred_action, ign
 
 
 def tactics_steps(
-    view, level, *, check_cancelled=None, jobs=1, include_openings=False, preferred_action=None, ignore_defender_blind=False,
+    view,
+    level,
+    *,
+    check_cancelled=None,
+    jobs=1,
+    include_openings=False,
+    preferred_action=None,
+    ignore_defender_blind=False,
 ):
     """Find proven openings for the acting seat from its own view."""
     actor = view["current_player"]
-    wins, nodes = ({}, 0) if include_openings else _winning_moves(
-        view, check_cancelled=check_cancelled, ignore_defender_blind=ignore_defender_blind,
+    wins, nodes = (
+        ({}, 0)
+        if include_openings
+        else _winning_moves(
+            view,
+            check_cancelled=check_cancelled,
+            ignore_defender_blind=ignore_defender_blind,
+        )
     )
     if wins:
         attack = _immediate(actor, wins[min(wins)], view, nodes)
     else:
         attack = yield from _probe(
-            view, LIMITS[level], check_cancelled, jobs, 1 if include_openings else 2, preferred_action, ignore_defender_blind,
+            view,
+            LIMITS[level],
+            check_cancelled,
+            jobs,
+            1 if include_openings else 2,
+            preferred_action,
+            ignore_defender_blind,
         )
         attack["nodes"] = attack.get("nodes", 0) + nodes
     if include_openings:

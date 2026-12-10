@@ -8,7 +8,7 @@ from gemulator.ai import (
     choose_action,
 )
 from gemulator.ai.runtime import explain_action
-from gemulator.compat import Event, Lock, OrderedDict, deepcopy, uuid4
+from gemulator.compat import Event, Lock, OrderedDict, deepcopy, merge_maps, uuid4
 from gemulator.engine import RuleError, apply_action, default_payment, new_game, snapshot
 from gemulator.rules import describe, turn_steps
 
@@ -30,7 +30,7 @@ class GameStore:
         self._ai_levels = ["strong", "strong"]
         self._ai_running = False
         self._ai_job = None
-        self._last_ai = [None, None]
+        self._last_ai = {}
         self._start_history()
 
     def _viewer(self, viewer=None):
@@ -121,28 +121,35 @@ class GameStore:
         return dict(initial, step=step, action=action, message="\n".join(messages))
 
     def _view(self, viewer=None, *, board=None, step=None):
-        replaying = board is not None
-        if replaying:
+        last = len(self._turn_ends) - 1
+        if board is not None:
+            if step is None:
+                raise ValueError("A replay board requires a replay step.")
             viewer = board["current_player"] if viewer is None else viewer
+            through = step
+            replaying = True
         else:
             board, viewer = self._game, self._viewer(viewer)
-        last = len(self._turn_ends) - 1
-        log = [self._entries[0]] + [self._display_entry(i) for i in range(1, (step if replaying else last) + 1)]
-        view = dict(
-            snapshot(board, viewer),
-            session_id=self._session_id,
-            controllers=self._controllers.copy(),
-            ai_levels=self._ai_levels.copy(),
-            ai_level=self._ai_levels[board["current_player"]],
-            ai_running=False if replaying else self._ai_running,
-            ai_thinking=not replaying and self._ai_job is not None,
-            last_ai=[None, None] if replaying else deepcopy(self._last_ai),
-            log=deepcopy(log),
-            history_length=last,
-        )
+            through = last
+            replaying = False
+        log = [self._entries[0]] + [self._display_entry(i) for i in range(1, through + 1)]
+        view = snapshot(board, viewer)
         if replaying:
             view["legal_actions"] = {"take": [], "buy": [], "reserve": [], "reserve_deck": [], "pass": False}
-        return view
+        return merge_maps(
+            view,
+            {
+                "session_id": self._session_id,
+                "controllers": self._controllers.copy(),
+                "ai_levels": self._ai_levels.copy(),
+                "ai_level": self._ai_levels[board["current_player"]],
+                "ai_running": not replaying and self._ai_running,
+                "ai_thinking": not replaying and self._ai_job is not None,
+                "last_ai": [None, None] if replaying else [deepcopy(self._last_ai.get(seat)) for seat in (0, 1)],
+                "log": deepcopy(log),
+                "history_length": last,
+            },
+        )
 
     def _check_revision(self, revision, session_id=None):
         if revision != self._game["revision"] or (session_id is not None and session_id != self._session_id):
@@ -198,6 +205,8 @@ class GameStore:
 
     def _recent_decision(self, step):
         actual = self._actual_operation(step - 1)
+        if actual is None:
+            return None
         action = actual["action"]
         if actual["followups"]:
             action = dict(action, followups=actual["followups"])
@@ -235,19 +244,20 @@ class GameStore:
         with self._lock:
             self._history_board(step, game_id, session_id)
             job = self._analysis_job
-            matches = job is not None and job["key"] == (step, viewer, level)
             if request_id is not None:
                 # Remember cancellation even if it overtakes the GET request.
                 self._analysis_cancelled[request_id] = True
                 if len(self._analysis_cancelled) > 128:
                     del self._analysis_cancelled[next(iter(self._analysis_cancelled))]
-                if matches:
-                    job["requests"].discard(request_id)
-                    matches = not job["requests"]
-            if matches:
-                self._analysis_job = None
-                job["event"].set()
-            return {"cancelled": matches}
+            if job is None or job["key"] != (step, viewer, level):
+                return {"cancelled": False}
+            if request_id is not None:
+                job["requests"].discard(request_id)
+                if job["requests"]:
+                    return {"cancelled": False}
+            self._analysis_job = None
+            job["event"].set()
+            return {"cancelled": True}
 
     def begin_analysis(self, step=0, viewer=None, game_id=None, session_id=None, *, level=ANALYSIS_LEVEL, request_id=None):
         """Return the shared job, whether to join it, or an already cached result."""
@@ -265,35 +275,37 @@ class GameStore:
                 previous["event"].set()
             if key in self._analysis_cache:
                 self._analysis_cache[key] = self._analysis_cache.pop(key)
-                return None, False, dict(deepcopy(self._analysis_cache[key]), cached=True)
+                return None, False, merge_maps(deepcopy(self._analysis_cache[key]), {"cached": True})
             job = self._analysis_job
-            follower = job is not None and job["key"] == key
-            if follower:
+            if job is not None and job["key"] == key:
                 job["requests"].add(request_id)
-            else:
-                job = {
-                    "id": uuid4().hex,
-                    "key": key,
-                    "event": Event(),
-                    "result": None,
-                    "game_id": self._game["id"],
-                    "session_id": self._session_id,
-                    "requests": {request_id},
-                    "input": {
-                        "view": snapshot(historical, viewer),
-                        "level": level,
-                        "actual_operation": self._actual_operation(step),
-                    },
-                }
-                self._analysis_job = job
-            return job, follower, None
+                return job, True, None
+            job = {
+                "id": uuid4().hex,
+                "key": key,
+                "event": Event(),
+                "result": None,
+                "game_id": self._game["id"],
+                "session_id": self._session_id,
+                "requests": {request_id},
+                "input": {
+                    "view": snapshot(historical, viewer),
+                    "level": level,
+                    "actual_operation": self._actual_operation(step),
+                },
+            }
+            self._analysis_job = job
+            return job, False, None
 
     def complete_analysis(self, identifier, result):
         with self._lock:
             job = self._analysis_job
             if job is None or job["id"] != identifier:
                 raise StaleStateError("评分任务已取消，对局或复盘位置已更新。")
-            result = dict(result, step=job["key"][0], game_id=job["game_id"], session_id=job["session_id"], cached=False)
+            result = merge_maps(
+                result,
+                {"step": job["key"][0], "game_id": job["game_id"], "session_id": job["session_id"], "cached": False},
+            )
             job["result"] = result
             self._analysis_cache[job["key"]] = result
             if len(self._analysis_cache) > 128:
@@ -306,12 +318,14 @@ class GameStore:
         job, follower, cached = self.begin_analysis(step, viewer, game_id, session_id, level=level, request_id=request_id)
         if cached is not None:
             return cached
+        if job is None:
+            raise RuntimeError("Replay analysis did not provide a job or cached result.")
         if follower:
             job["event"].wait()
             with self._lock:
                 if job["result"] is None or self._game["id"] != job["game_id"] or self._session_id != job["session_id"]:
                     raise StaleStateError("评分任务已更新，请重试当前局面的评估。")
-                return dict(deepcopy(job["result"]), cached=True)
+                return merge_maps(deepcopy(job["result"]), {"cached": True})
 
         def cancelled():
             with self._lock:
@@ -346,7 +360,7 @@ class GameStore:
             self._ai_levels = list(ai_levels) if ai_levels is not None else [ai_level, ai_level]
             self._ai_running = False
             self._ai_job = None
-            self._last_ai = [None, None]
+            self._last_ai = {}
             self._start_history()
             return self._view()
 
@@ -355,11 +369,10 @@ class GameStore:
             self._check_revision(revision, session_id)
             if "ai" not in self._controllers:
                 raise RuleError("当前对局没有 AI 玩家。")
-            changed = ai_levels is not None and list(ai_levels) != self._ai_levels
-            if not changed and running is None:
+            levels = self._ai_levels if ai_levels is None else list(ai_levels)
+            if levels == self._ai_levels and running is None:
                 return self._view()
-            if changed:
-                self._ai_levels = list(ai_levels)
+            self._ai_levels = levels
             if running is not None:
                 self._ai_running = running
             self._ai_job = None
@@ -435,11 +448,17 @@ class GameStore:
 
         try:
             decision = choose_action(
-                job["view"], job["level"], model=self._model, cancelled=cancelled, ignore_defender_blind=ignore_defender_blind,
+                job["view"],
+                job["level"],
+                model=self._model,
+                cancelled=cancelled,
+                ignore_defender_blind=ignore_defender_blind,
             )
             state = self.complete_ai_step(job, decision)
             if decision.action["action"] == "reserve" and state["phase"] == "return_tokens":
-                return self.ai_step(state["revision"], state["session_id"], automatic, ignore_defender_blind=ignore_defender_blind)
+                return self.ai_step(
+                    state["revision"], state["session_id"], automatic, ignore_defender_blind=ignore_defender_blind
+                )
             return state
         except SearchStopped:
             raise StaleStateError("AI 思考已取消，当前对局已更新。") from None

@@ -17,6 +17,13 @@ from scripts.http_client import Client
 from tests.scenarios import give_tokens
 
 
+def _analysis_job(store):
+    job, _, cached = store.begin_analysis(0, level="standard")
+    if job is None:
+        raise AssertionError(f"Expected a pending analysis job, received {cached!r}")
+    return job
+
+
 class ReplayTests(unittest.TestCase):
     def setUp(self):
         self.server = create_server(port=0, quiet=True)
@@ -136,7 +143,10 @@ class ReplayTests(unittest.TestCase):
         card = store._game["market"]["1"][0]
         pending = self.post_action(store.read(), action="reserve", card_id=card)
         self.assertEqual((pending["history_length"], pending["phase"]), (1, "return_tokens"))
-        self.assertFalse(store._actual_operation(0)["complete"])
+        operation = store._actual_operation(0)
+        if operation is None:
+            self.fail("The pending reservation is missing from the replay.")
+        self.assertFalse(operation["complete"])
         finished = self.post_action(pending, action="return_tokens", tokens={"gold": 1})
         self.assertEqual((finished["history_length"], finished["current_player"]), (1, 1))
         entry = finished["log"][1]
@@ -144,6 +154,8 @@ class ReplayTests(unittest.TestCase):
         self.assertTrue(entry["message"].startswith(f"预留 {card}（"))
         self.assertTrue(entry["message"].endswith("，获得黄金 ×1，归还 金币 x1"))
         operation = store._actual_operation(0)
+        if operation is None:
+            self.fail("The completed reservation is missing from the replay.")
         self.assertTrue(operation["complete"])
         self.assertEqual((operation["step"], operation["through_step"]), (1, 1))
         record = self.server.application.export_session()
@@ -237,10 +249,13 @@ class GameRecordTests(unittest.TestCase):
         state = self.source.request(
             "/api/new-game", "POST", body={"revision": 1, "seed": 42, "controllers": ["human", "human"]}
         )
+        market = state["market"]
+        if not isinstance(market, dict):
+            self.fail("The new game response must include the market.")
         for command in (
             {"action": "take", "tokens": {"white": 2}},
             {"action": "reserve", "level": 2},
-            {"action": "reserve", "card_id": state["market"]["1"][0]["id"]},
+            {"action": "reserve", "card_id": market["1"][0]["id"]},
         ):
             state = self.source.request(
                 "/api/actions", "POST", body=dict(command, revision=state["revision"], player_id=state["current_player"])
@@ -275,6 +290,8 @@ class GameRecordTests(unittest.TestCase):
         for step in range(4):
             for viewer in (0, 1):
                 expected = self.source.request("/api/replay", query={"step": [str(step)], "viewer": [str(viewer)]})["state"]
+                if not isinstance(expected, dict):
+                    self.fail("The replay response must include a board.")
                 actual = self.client.get(f"/api/replay?step={step}&viewer={viewer}").json()["state"]
                 for key in ("bank", "market", "players", "nobles", "current_player", "phase", "log", "deck_counts"):
                     self.assertEqual(actual[key], expected[key], (step, viewer, key))
@@ -290,7 +307,7 @@ class GameRecordTests(unittest.TestCase):
         store = self.server.store
         store.reset(["甲", "乙"], 1, controllers=["ai", "ai"], ai_level="standard")
         job = store.begin_ai_step(store.read()["revision"])
-        analysis, _, _ = store.begin_analysis(0, level="standard")
+        analysis = _analysis_job(store)
         before = self.server.application.export_session()
         variants = []
         for change in (
@@ -321,7 +338,7 @@ class GameRecordTests(unittest.TestCase):
         state = store.reset(["甲", "乙"], 1, controllers=["ai", "ai"], ai_level="standard")
         job = store.begin_ai_step(state["revision"])
         calculation = choose_action(job["view"], job["level"])
-        analysis, _, _ = store.begin_analysis(0, level="standard")
+        analysis = _analysis_job(store)
         self.assertEqual(self.upload(self.record).status_code, 200)
         self.assertIsNone(store._ai_job)
         self.assertIsNone(store._analysis_job)
@@ -466,18 +483,21 @@ class GameRecordTests(unittest.TestCase):
 
     def test_portable_record_is_opening_and_actions_only_with_regenerated_messages(self):
         record = self.source.request("/api/record/export")
+        opening, actions = record["initial"], record["actions"]
+        if not isinstance(opening, dict) or not isinstance(actions, list):
+            self.fail("A portable record must include an opening board and a list of actions.")
         self.assertEqual(record["schema"], 3)
         self.assertNotIn("resume", record)
         self.assertNotIn("state", record)
-        self.assertNotIn("id", record["initial"])
-        self.assertNotIn("revision", record["initial"])
+        self.assertNotIn("id", opening)
+        self.assertNotIn("revision", opening)
         encoded = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
         self.assertEqual(encoded.count('"decks"'), 1)
         self.assertEqual(encoded.count('"market"'), 1)
         self.assertNotIn('"message"', encoded)
         self.assertNotIn('"log"', encoded)
-        self.assertEqual(len(record["actions"]), 3)
-        self.assertTrue(all(not (set(action) & {"player_id", "revision", "turn", "message"}) for action in record["actions"]))
+        self.assertEqual(len(actions), 3)
+        self.assertTrue(all(not (set(action) & {"player_id", "revision", "turn", "message"}) for action in actions))
         self.assertEqual(self.upload(record).status_code, 200)
         for step in range(4):
             expected = self.source.store.replay(step)["state"]
@@ -525,7 +545,10 @@ class GameRecordTests(unittest.TestCase):
         imported = Application()
         imported.request("/api/record/import", "POST", body={"revision": 1, "record": portable})
         self.assertEqual(imported.store._ai_decisions, source.store._ai_decisions)
-        self.assertEqual(imported.store._last_ai[1]["stats"]["value"], state["last_ai"][1]["stats"]["value"])
+        recent = state["last_ai"]
+        if not isinstance(recent, list) or recent[1] is None:
+            self.fail("The state must include the second player's latest AI decision.")
+        self.assertEqual(imported.store._last_ai[1]["stats"]["value"], recent[1]["stats"]["value"])
 
     def test_retired_ai_strength_is_migrated_without_changing_the_recorded_budget(self):
         record = deepcopy(self.record)

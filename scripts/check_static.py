@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from gemulator.catalog import COLORS
 from gemulator.engine import new_game
-from serve_static import StaticServer, StaticHandler
+from serve_static import StaticHandler, StaticServer
 from tests.test_checkmate import _two_turn_game
 
 
@@ -29,14 +29,14 @@ class Handler(StaticHandler):
         pass
 
 
-def browser_options():
+def browser_executable():
     for candidate in (
         Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "Google/Chrome/Application/chrome.exe",
         Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
     ):
         if candidate.is_file():
-            return {"executable_path": str(candidate)}
-    return {}
+            return str(candidate)
+    return None
 
 
 def check(page, address):
@@ -229,7 +229,7 @@ def main():
         thread.start()
         try:
             with sync_playwright() as pw:
-                browser = pw.chromium.launch(**browser_options())
+                browser = pw.chromium.launch(executable_path=browser_executable())
                 context = browser.new_context(viewport={"width": 1440, "height": 1050})
                 context.add_init_script("Object.defineProperty(navigator, 'hardwareConcurrency', {value: 7})")
                 external = []

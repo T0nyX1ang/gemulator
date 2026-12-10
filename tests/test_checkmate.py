@@ -24,8 +24,8 @@ from gemulator.ai.checkmate.solver import (
     _root_tasks,
     _Search,
     batch_steps,
-    evaluate_batch,
     checkmate_steps,
+    evaluate_batch,
     move_key,
     solve_checkmate,
 )
@@ -41,6 +41,13 @@ from tests.scenarios import crowded_game, give_tokens, grant
 class _TakeFirstModel:
     def predict_position(self, board, actions, slots):
         return (1.0,) + (0.0,) * (len(actions) - 1), (0.1, -0.1)
+
+
+def _proof_position(view, attacker):
+    position, reason = _position(view, attacker)
+    if position is None:
+        raise AssertionError(f"Expected a provable position, received {reason}")
+    return position
 
 
 def _avoid_scoring_market(game, player):
@@ -219,7 +226,7 @@ class CheckmateSolverTests(unittest.TestCase):
                 if protected:
                     game["decks"]["1"].remove("c23")
                     game["players"][1]["reserved"].append("c23")
-                position, _ = _position(engine.snapshot(game, 1), 1)
+                position = _proof_position(engine.snapshot(game, 1), 1)
                 search = _Search(1, 0, None)
                 move = {"action": "reserve", "player_id": 0, "card_id": game["market"]["1"][0]}
                 with patch("gemulator.ai.checkmate.solver.advance", side_effect=AssertionError("expected direct verdict")):
@@ -253,13 +260,13 @@ class CheckmateSolverTests(unittest.TestCase):
         give_tokens(game, 1, engine.price(back, "c39"))
         _avoid_scoring_market(game, back)
 
-        position, _ = _position(engine.snapshot(game, 1), 1)
+        position = _proof_position(engine.snapshot(game, 1), 1)
         search = _Search(1, 0, None)
         for noble, verdict in (("n04", CHECKMATE), ("n02", NO_CHECKMATE)):
             move = next(
                 move
                 for move in legal_moves(position.board)
-                if move["action"] == "take" and move["followups"][0]["noble_id"] == noble
+                if move["action"] == "take" and any(step.get("noble_id") == noble for step in move.get("followups", ()))
             )
             after = advance(position.board, move)
             self.assertEqual(
@@ -275,7 +282,7 @@ class CheckmateSolverTests(unittest.TestCase):
         game = _late_game()
         cid = game["market"]["1"][0]
         give_tokens(game, 0, engine.price(game["players"][0], cid))
-        position, _ = _position(engine.snapshot(game, 1), 1)
+        position = _proof_position(engine.snapshot(game, 1), 1)
         move = {"action": "buy", "player_id": 0, "card_id": cid}
         tasks, parts = _root_tasks([(0, position, move)], 4, True)
         self.assertGreater(len(tasks), 1)
@@ -294,6 +301,8 @@ class CheckmateSolverTests(unittest.TestCase):
         original = _Search(1, 0, None).after(position, move, 1)
         self.assertEqual(verdict, original[0])
         self.assertEqual(verdict, NO_CHECKMATE)
+        if not line:
+            self.fail("The refutation should identify a counterexample draw.")
         self.assertNotEqual(line[0]["reveal"], "c23")
         _, winning_refill = evaluate_batch(1, 1, [(0, position, move, ("c23",))], None)
         self.assertEqual(winning_refill[0][0], CHECKMATE)
@@ -303,7 +312,7 @@ class CheckmateSolverTests(unittest.TestCase):
         game = _late_game()
         game["decks"]["1"].remove("c23")
         game["players"][1]["reserved"].append("c23")
-        position, _ = _position(engine.snapshot(game, 1), 1)
+        position = _proof_position(engine.snapshot(game, 1), 1)
         move = {"action": "reserve", "player_id": 0, "card_id": game["market"]["1"][0]}
         search = _Search(1, 0, None)
         draws = position.pools["1"]
@@ -320,7 +329,7 @@ class CheckmateSolverTests(unittest.TestCase):
         second = game["players"][1]
         give_tokens(game, 1, {color: engine.price(second, cid)[color] for color, cid in (("red", "c07"), ("green", "c31"))})
         _avoid_scoring_market(game, second)
-        position, _ = _position(engine.snapshot(game, 1), 1)
+        position = _proof_position(engine.snapshot(game, 1), 1)
         move = {"action": "reserve", "player_id": 0, "card_id": game["market"]["1"][0]}
         harmless = next(cid for cid in position.pools["1"] if not CARDS[cid]["points"])
         search = _Search(1, 0, None)
@@ -371,7 +380,7 @@ class CheckmateSolverTests(unittest.TestCase):
         game = _two_turn_game()
         game["current_player"] = 0
         view = engine.snapshot(game, 1)
-        position, _ = _position(view, 1)
+        position = _proof_position(view, 1)
         search = _Search(1, 0, None)
         draw = {"action": "reserve", "player_id": 0, "level": 1}
         ((child, reveal),) = search.outcomes(position, draw)

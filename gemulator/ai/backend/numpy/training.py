@@ -47,9 +47,12 @@ def initialize(seed, checkpoint=None):
             values = np.zeros(shape, dtype=np.float32)
         elif name[:-7] not in AFFINES:
             values = np.ones(shape, dtype=np.float32)
-        else:
-            bound = 1 / sqrt(shape[1])
+        elif len(shape) == 2:
+            _, input_width = shape
+            bound = 1 / sqrt(input_width)
             values = rng.uniform(-bound, bound, shape).astype(np.float32)
+        else:
+            raise ValueError(f"Expected a matrix shape for {name}.")
         weights[name] = values
     return weights, heads
 
@@ -76,6 +79,8 @@ class Dataset:
         self.examples.append(example)
 
     def batch(self, rows):
+        if self.inputs is None:
+            raise ValueError("Cannot read a batch from an empty dataset.")
         return tuple(values[rows] for values in self.inputs), [self.examples[row] for row in rows]
 
 
