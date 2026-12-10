@@ -43,6 +43,7 @@ def _fields(body, allowed, required):
         raise RequestError("请求包含未知字段。")
     if required - set(body):
         raise RequestError("请求缺少必需字段。")
+    return body
 
 
 def _integer(value, name, minimum=None, maximum=None):
@@ -142,7 +143,7 @@ def validate_ai_command(body, control=False):
 
 def validate_analysis_cancel(body):
     fields = {"step", "viewer", "game_id", "session_id", "level"}
-    _fields(body, fields | {"request_id"}, fields)
+    body = _fields(body, fields | {"request_id"}, fields)
     _integer(body["step"], "step", 0)
     _integer(body["viewer"], "viewer", 0, 1)
     for key in ("game_id", "session_id"):
@@ -286,7 +287,7 @@ class Application:
         if path == "/api/record/export":
             return self.export_session(resume=False)
         if path == "/api/record/import":
-            _fields(body, {"record", "revision", "session_id"}, {"record", "revision"})
+            body = _fields(body, {"record", "revision", "session_id"}, {"record", "revision"})
             _integer(body["revision"], "revision", 1)
             _session(body)
             return self.restore_session(body["record"], revision=body["revision"], session_id=body.get("session_id"))
@@ -300,7 +301,6 @@ class Application:
                 value.get("seed"),
                 value.get("session_id"),
                 controllers=value["controllers"],
-                ai_level=value["ai_level"],
                 ai_levels=value["ai_levels"],
             )
         if path in ("/api/ai-step", "/api/ai-control"):
@@ -311,7 +311,9 @@ class Application:
                     value["revision"], value.get("running"), value.get("session_id"), ai_levels=value.get("ai_levels")
                 )
             return store.ai_step(
-                value["revision"], value.get("session_id"), value.get("automatic", False),
+                value["revision"],
+                value.get("session_id"),
+                value.get("automatic", False),
                 ignore_defender_blind=value["ignore_defender_blind"],
             )
         return store.cancel_analysis(**validate_analysis_cancel(body))
@@ -319,7 +321,9 @@ class Application:
     def begin_ai(self, body):
         value = validate_ai_command(body)
         job = self.store.begin_ai_step(
-            value["revision"], value.get("session_id"), value.get("automatic", False),
+            value["revision"],
+            value.get("session_id"),
+            value.get("automatic", False),
             ignore_defender_blind=value["ignore_defender_blind"],
         )
         return {key: job[key] for key in ("id", "view", "level", "ignore_defender_blind")}
@@ -338,7 +342,7 @@ class Application:
 
     def begin_analysis(self, query):
         job, follower, cached = self.store.begin_analysis(**validate_position(query, analysis=True))
-        if cached is not None:
+        if job is None:
             return {"cached": cached}
         if follower:
             return {"id": job["id"], "follower": True}
@@ -427,7 +431,7 @@ class Application:
         if decisions:
             for step in range(len(prepared._turn_ends) - 1, 0, -1):
                 actor = prepared._entries[prepared._turn_ends[step]]["player_id"]
-                if prepared._last_ai[actor] is None:
+                if prepared._last_ai.get(actor) is None:
                     prepared._last_ai[actor] = prepared._recent_decision(step)
         resume = value.get("resume", {})
         if not isinstance(resume, dict):

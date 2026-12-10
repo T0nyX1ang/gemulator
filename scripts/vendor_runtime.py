@@ -50,7 +50,11 @@ def main():
             parent = os.path.dirname(path)
             if not os.path.isdir(parent):
                 os.makedirs(parent)
-            content = archive.extractfile(member).read()
+            source = archive.extractfile(member)
+            if source is None:
+                raise ValueError(f"Runtime archive member is not a file: {member.name}")
+            with source:
+                content = source.read()
             with open(path, "wb") as stream:
                 stream.write(content)
             files[name] = hashlib.sha256(content).hexdigest()

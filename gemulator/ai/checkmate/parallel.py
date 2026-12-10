@@ -48,6 +48,10 @@ def _batch(attacker, depth, plans, flag_name, decisive, group_slots, ignore_defe
         flag = SharedMemory(name=flag_name)
     except FileNotFoundError:
         return 0, {}
+    buffer = flag.buf
+    if buffer is None:
+        flag.close()
+        return 0, {}
 
     if _worker_search is None or _worker_search[0] != flag_name:
         _worker_search = (flag_name, _Search(attacker, 0, None, ignore_defender_blind=ignore_defender_blind))
@@ -57,14 +61,14 @@ def _batch(attacker, depth, plans, flag_name, decisive, group_slots, ignore_defe
 
     try:
         for index, position, move, refills in plans:
-            if flag.buf[0]:
+            if buffer[0]:
                 break
             group = group_slots.get(index)
-            if group is not None and flag.buf[group]:
+            if group is not None and buffer[group]:
                 continue
 
             def check_cancelled(group=group):
-                if flag.buf[0] or (group is not None and flag.buf[group]):
+                if buffer[0] or (group is not None and buffer[group]):
                     raise _Cancelled()
 
             search.check_cancelled = check_cancelled
@@ -75,7 +79,7 @@ def _batch(attacker, depth, plans, flag_name, decisive, group_slots, ignore_defe
             results[index] = (verdict, line)
             if verdict == NO_CHECKMATE and group is not None:
                 # Refuting any draw settles this move. Other moves still run.
-                flag.buf[group] = 1
+                buffer[group] = 1
             if verdict == decisive:
                 break
         return search.nodes - start_nodes, results
@@ -85,7 +89,16 @@ def _batch(attacker, depth, plans, flag_name, decisive, group_slots, ignore_defe
 
 
 def evaluate_roots(
-    attacker, depth, plans, worker_count, decisive, deadline=None, parts=None, ignore_defender_blind=False, *, check_cancelled=None,
+    attacker,
+    depth,
+    plans,
+    worker_count,
+    decisive,
+    deadline=None,
+    parts=None,
+    ignore_defender_blind=False,
+    *,
+    check_cancelled=None,
 ):
     """Return completed branches and cancel outstanding work at the deadline."""
     jobs = min(worker_count, len(plans))
@@ -96,11 +109,16 @@ def evaluate_roots(
     group_slots = {index: slot for slot, indices in enumerate(split_moves, 1) for index in indices}
     pool = _pool(worker_count)
     flag = SharedMemory(create=True, size=1 + len(split_moves))
-    flag.buf[:] = bytes(len(flag.buf))
+    buffer = flag.buf
+    if buffer is None:
+        flag.close()
+        flag.unlink()
+        raise RuntimeError("Checkmate cancellation buffer could not be opened.")
     pending = set()
     results = {}
     nodes = 0
     try:
+        buffer[:] = bytes(len(buffer))
         while True:
             if deadline is not None and perf_counter() >= deadline:
                 return nodes, results, jobs, True
@@ -108,7 +126,9 @@ def evaluate_roots(
                 batch = next(batches, None)
                 if batch is None:
                     break
-                pending.add(pool.submit(_batch, attacker, depth, batch, flag.name, decisive, group_slots, ignore_defender_blind))
+                pending.add(
+                    pool.submit(_batch, attacker, depth, batch, flag.name, decisive, group_slots, ignore_defender_blind)
+                )
             if not pending:
                 return nodes, results, jobs, False
             if check_cancelled is not None:
@@ -133,12 +153,17 @@ def evaluate_roots(
             return None
         remaining = [plan for plan in plans if plan[0] not in results]
         count, fallback = evaluate_batch(
-            attacker, depth, remaining, decisive, check_cancelled, ignore_defender_blind=ignore_defender_blind,
+            attacker,
+            depth,
+            remaining,
+            decisive,
+            check_cancelled,
+            ignore_defender_blind=ignore_defender_blind,
         )
         results.update(fallback)
         return nodes + count, results, 1, False
     finally:
-        flag.buf[0] = 1
+        buffer[0] = 1
         for future in pending:
             future.cancel()
         flag.close()

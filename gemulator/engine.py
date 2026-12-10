@@ -50,7 +50,7 @@ def new_game(names=("玩家一", "玩家二"), seed=None, revision=1):
         "winners": [],
         "log": [],
     }
-    _log(game, f"对局开始，{names[0]}先手。", player_id=None)
+    _log(game, f"对局开始，{names[0]}先手。", with_player=False)
     return game
 
 
@@ -239,9 +239,8 @@ def describe_action(move, *, gold=False):
     return detail
 
 
-def _log(game, message, player_id="current"):
-    if player_id == "current":
-        player_id = game["current_player"]
+def _log(game, message, *, with_player=True):
+    player_id = game["current_player"] if with_player else None
     game["log"].append({"turn": game["turn"], "player_id": player_id, "message": message})
 
 
@@ -304,7 +303,9 @@ def _finish_turn(game, record_log=True):
         game["winners"] = [i for i, rank in enumerate(ranking) if rank == max(ranking)]
         game["phase"] = "finished"
         if record_log:
-            _log(game, "对局结束：" + "、".join(game["players"][i]["name"] for i in game["winners"]) + "获胜", player_id=None)
+            _log(
+                game, "对局结束：" + "、".join(game["players"][i]["name"] for i in game["winners"]) + "获胜", with_player=False
+            )
     else:
         game["current_player"] = 1 - game["current_player"]
         game["turn"] += 1
@@ -336,8 +337,8 @@ def _simulation_copy(original, action):
     player = players[actor]
     changed = dict(player, tokens=player["tokens"].copy(), nobles=player["nobles"].copy())
     players[actor] = changed
-    game = dict(
-        original,
+    game = original.copy()
+    game.update(
         players=players,
         bank=original["bank"].copy(),
         nobles=original["nobles"].copy(),
@@ -444,7 +445,7 @@ def apply_action(original, action, *, simulate=False, record_log=True):
         if returned is not None:
             returned = _combined_return(game, returned)
         if record_log:
-            _log(game, describe_action(dict(action, return_tokens=returned), gold=gold))
+            _log(game, describe_action(dict(action, return_tokens=returned), gold=bool(gold)))
         _resolve_turn(game, record_log)
     elif kind == "buy":
         card_id = action.get("card_id")
@@ -500,31 +501,39 @@ def snapshot(game, viewer=None):
             for c in player["reserved"]
         ]
         players.append(
-            dict(
-                {k: deepcopy(player[k]) for k in ("id", "name", "tokens", "turns")},
-                score=score(player),
-                bonuses=bonuses(player),
-                card_count=len(player["cards"]),
-                cards=[card_info(c) for c in player["cards"]],
-                reserved=reserved,
-                public_reserved=[card_info(c) for c in public],
-                nobles=[deepcopy(NOBLES[n]) for n in player["nobles"]],
-            )
+            {
+                "id": player["id"],
+                "name": player["name"],
+                "tokens": deepcopy(player["tokens"]),
+                "turns": player["turns"],
+                "score": score(player),
+                "bonuses": bonuses(player),
+                "card_count": len(player["cards"]),
+                "cards": [card_info(c) for c in player["cards"]],
+                "reserved": reserved,
+                "public_reserved": [card_info(c) for c in public],
+                "nobles": [deepcopy(NOBLES[n]) for n in player["nobles"]],
+            }
         )
-    return dict(
-        {
-            k: deepcopy(game[k])
-            for k in ("id", "revision", "bank", "current_player", "turn", "phase", "final_round", "winners", "log")
-        },
-        round=(game["turn"] + 1) // 2,
-        viewer=viewer,
-        players=players,
-        market={level: [card_view(c) for c in row] for (level, row) in game["market"].items()},
-        deck_counts={level: len(deck) for (level, deck) in game["decks"].items()},
-        nobles=[deepcopy(NOBLES[n]) for n in game["nobles"]],
-        eligible_nobles=eligible_nobles(game) if game["phase"] != "finished" else [],
-        tokens_to_return=max(0, sum(game["players"][game["current_player"]]["tokens"].values()) - 10),
-        legal_actions=legal_actions(game)
+    return {
+        "id": game["id"],
+        "revision": game["revision"],
+        "bank": deepcopy(game["bank"]),
+        "current_player": game["current_player"],
+        "turn": game["turn"],
+        "phase": game["phase"],
+        "final_round": game["final_round"],
+        "winners": deepcopy(game["winners"]),
+        "log": deepcopy(game["log"]),
+        "round": (game["turn"] + 1) // 2,
+        "viewer": viewer,
+        "players": players,
+        "market": {level: [card_view(c) for c in row] for level, row in game["market"].items()},
+        "deck_counts": {level: len(deck) for level, deck in game["decks"].items()},
+        "nobles": [deepcopy(NOBLES[n]) for n in game["nobles"]],
+        "eligible_nobles": eligible_nobles(game) if game["phase"] != "finished" else [],
+        "tokens_to_return": max(0, sum(game["players"][game["current_player"]]["tokens"].values()) - 10),
+        "legal_actions": legal_actions(game)
         if viewer == game["current_player"]
         else {"take": [], "buy": [], "reserve": [], "reserve_deck": [], "pass": False},
-    )
+    }

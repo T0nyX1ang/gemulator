@@ -48,8 +48,7 @@ class _SecondSeatReplies:
         self.refills = {cid: tier for cid, tier in market_tiers.items() if game["decks"][tier]}
         self.unseen = unseen
         self.hidden = {
-            tier: 0 if ignore_defender_blind else len(cards) - len(game["decks"][tier])
-            for tier, cards in unseen.items()
+            tier: 0 if ignore_defender_blind else len(cards) - len(game["decks"][tier]) for tier, cards in unseen.items()
         }
         self.blank = blank
         candidates = self.visible.union(cid for cards in unseen.values() for cid in cards)
@@ -131,7 +130,11 @@ def _winning_moves(view, *, check_cancelled=None, ignore_defender_blind=False):
     nodes = 0
     for index, move in enumerate(legal_moves(game)):
         cid = move.get("card_id")
-        ceiling = player["score"] + CARDS[cid]["points"] + noble_ceiling if move["action"] == "buy" else quiet_score
+        ceiling = (
+            player["score"] + CARDS[cid]["points"] + noble_ceiling
+            if move["action"] == "buy" and isinstance(cid, str)
+            else quiet_score
+        )
         if ceiling < minimum:
             continue
         if check_cancelled is not None:
@@ -152,7 +155,11 @@ def _winning_moves(view, *, check_cancelled=None, ignore_defender_blind=False):
         from gemulator.ai.checkmate.solver import move_key, solve_checkmate
 
         result = solve_checkmate(
-            view, max_depth=1, classify=True, check_cancelled=check_cancelled, ignore_defender_blind=ignore_defender_blind,
+            view,
+            max_depth=1,
+            classify=True,
+            check_cancelled=check_cancelled,
+            ignore_defender_blind=ignore_defender_blind,
         )
         nodes += result["nodes"]
         proven = {move_key(item["action"]) for item in result["proven_actions"]}

@@ -2,7 +2,7 @@
 
 import json
 
-from js import gemulatorPredict
+from js import gemulatorPredict  # pyright: ignore[reportMissingImports]
 
 from gemulator.ai.mcts.board import encode_entity_board, entity_inputs, noble_entities
 from gemulator.ai.mcts.features import _layout, target_entity, variant_entity

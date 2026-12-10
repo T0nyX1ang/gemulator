@@ -6,7 +6,7 @@ if not IS_MICROPYTHON:
     from dataclasses import asdict, dataclass
 else:
 
-    def dataclass(cls=None, **options):
+    def _micro_dataclass(cls=None, **options):
         def decorate(record):
             fields = record._record_fields
 
@@ -31,5 +31,8 @@ else:
 
         return decorate(cls) if cls is not None else decorate
 
-    def asdict(value):
+    def _micro_asdict(value):
         return {name: getattr(value, name) for name in value._record_fields}
+
+    dataclass = _micro_dataclass
+    asdict = _micro_asdict

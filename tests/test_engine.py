@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from gemulator.catalog import CARDS, COLORS, NOBLES, empty_tokens
+from gemulator.catalog import CARDS, COLORS, NOBLES, TOKEN_COLORS, empty_tokens
 from gemulator.engine import RuleError, apply_action, bonuses, legal_actions, new_game, score, snapshot
 from tests.scenarios import act, assert_components, give_tokens, grant_card, put_on_market
 
@@ -299,7 +299,8 @@ class EngineTests(unittest.TestCase):
                         tokens = game["players"][game["current_player"]]["tokens"].copy()
                         returned = empty_tokens()
                         for _ in range(sum(tokens.values()) - 10):
-                            color = rng.choice([c for c in COLORS if tokens[c]] or ["gold"])
+                            available = [i for i, color in enumerate(COLORS) if tokens[color]]
+                            color = TOKEN_COLORS[rng.choice(available or [len(COLORS)])]
                             tokens[color] -= 1
                             returned[color] += 1
                         game = act(game, "return_tokens", tokens=returned)

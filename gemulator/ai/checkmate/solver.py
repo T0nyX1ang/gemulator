@@ -57,9 +57,10 @@ _BROWSER_SLICE_NODES = 4096 if IS_MICROPYTHON else 0
 
 if IS_MICROPYTHON:
 
-    def _token_counts(tokens):
+    def _micro_token_counts(tokens):
         return tuple(tokens[color] for color in TOKEN_COLORS)
 
+    _token_counts = _micro_token_counts
 else:
     from operator import itemgetter
 
@@ -249,7 +250,7 @@ class _Position:
         decks[tier] = arranged
         return _Position(dict(self.board, decks=decks), self.pools, self.hidden, self.pool_mask, self.blanks)
 
-    def show_blank(self, defender, index, tier, card):
+    def show_blank(self, defender, index, tier, card, blank_counts):
         """Expose one possible identity of a blank so the defender can play it."""
         assigned = self
         board = self.board
@@ -267,7 +268,7 @@ class _Position:
         market[tier] = market[tier] + [card]
         pools = dict(self.pools)
         pools[tier] = tuple(cid for cid in pools[tier] if cid != card)
-        blanks = list(self.blanks)
+        blanks = list(blank_counts)
         blanks[index] -= 1
         return _Position(dict(board, market=market), pools, assigned.hidden, self.pool_mask ^ _CARD_BIT[card], tuple(blanks))
 
@@ -709,6 +710,9 @@ class _Search:
                     yield position, move
 
     def _blank_plans(self, position, order, resource_variants):
+        blanks = position.blanks
+        if blanks is None:
+            return
         buying = order == ("buy",)
         payable = _POINT_MASKS[0]
         if buying:
@@ -717,7 +721,7 @@ class _Search:
             held = _token_counts(player["tokens"])
             payable = _payable_with(owned, held)
         for index, tier in enumerate(TIERS):
-            if not position.blanks[index]:
+            if not blanks[index]:
                 continue
             # When the deck is nonempty, a blind reservation already covers
             # taking any of these cards without telling the attacker its ID.
@@ -726,7 +730,7 @@ class _Search:
             for cid in position.pools[tier]:
                 if not _CARD_BIT[cid] & payable:
                     continue
-                assigned = position.show_blank(self.defender, index, tier, cid)
+                assigned = position.show_blank(self.defender, index, tier, cid, blanks)
                 for move in iter_legal_moves(
                     assigned.board, order=order, buy_cards=(cid,), resource_variants=resource_variants
                 ):
@@ -743,7 +747,7 @@ class _Search:
             board["market"][tier] = board["market"][tier].copy()
             hidden = child.hidden
         board["market"][tier].pop(position.board["market"][tier].index(move["card_id"]))
-        blanks = list(position.blanks or (0, 0, 0))
+        blanks = [0, 0, 0] if position.blanks is None else list(position.blanks)
         blanks[int(tier) - 1] += 1
         return _Position(board, position.pools, hidden, position.pool_mask, tuple(blanks))
 
@@ -768,7 +772,7 @@ class _Search:
             return
 
         blind = kind == "reserve" and cid is None
-        tier = str(move["level"]) if blind else _CARD_TIER.get(cid)
+        tier = str(move["level"]) if blind else None if cid is None else _CARD_TIER.get(cid)
         draws = tier is not None and board["decks"][tier] and (blind or cid in board["market"][tier])
         if not draws:
             yield _Position(advance(board, move), position.pools, hidden, position.pool_mask, position.blanks), None
@@ -835,7 +839,9 @@ class _Search:
                     or position.final_replies.ignore_defender_blind != self.ignore_defender_blind
                 ):
                     position.final_replies = _SecondSeatReplies(
-                        board, position.pools, blank=any(position.blanks or ()),
+                        board,
+                        position.pools,
+                        blank=any(position.blanks or ()),
                         ignore_defender_blind=self.ignore_defender_blind,
                     )
                 won = not position.final_replies.can_prevent_win(after, move.get("card_id"))
@@ -958,7 +964,7 @@ class _Search:
             eligible = attacker_nobles[_CARD_BONUSES[cid]]
             # The defender claims at most one noble, even across all possible
             # purchases of undisclosed reservations.
-            noble = bool(eligible) and (len(eligible) > 1 or eligible[0] not in claimed)
+            noble = len(eligible) > 1 or any(nid not in claimed for nid in eligible)
             total = points + _CARD_POINTS[cid] + NOBLE_POINTS * noble
             if total > best:
                 second, best = best, total
@@ -1080,7 +1086,14 @@ def root_batches(plans, jobs):
 
 
 def batch_steps(
-    attacker, depth, plans, decisive, check_cancelled=None, *, pause_interval=_BROWSER_SLICE_NODES, ignore_defender_blind=False,
+    attacker,
+    depth,
+    plans,
+    decisive,
+    check_cancelled=None,
+    *,
+    pause_interval=_BROWSER_SLICE_NODES,
+    ignore_defender_blind=False,
 ):
     search = _Search(attacker, 0, check_cancelled, pause_interval, ignore_defender_blind=ignore_defender_blind)
     results = {}
@@ -1094,7 +1107,9 @@ def batch_steps(
 
 def evaluate_batch(attacker, depth, plans, decisive, check_cancelled=None, *, ignore_defender_blind=False):
     return _finish_search(
-        batch_steps(attacker, depth, plans, decisive, check_cancelled, pause_interval=0, ignore_defender_blind=ignore_defender_blind)
+        batch_steps(
+            attacker, depth, plans, decisive, check_cancelled, pause_interval=0, ignore_defender_blind=ignore_defender_blind
+        )
     )
 
 
@@ -1149,7 +1164,16 @@ def _root_answers(search, position, depth, proofs, classify, jobs, preferred_ans
         tasks, parts = _root_tasks(pending, jobs, split_refills)
         if len(tasks) > 1:
             search.check_time()
-            evaluated = yield (search.attacker, depth, tasks, jobs, decisive, search.deadline, parts, search.ignore_defender_blind)
+            evaluated = yield (
+                search.attacker,
+                depth,
+                tasks,
+                jobs,
+                decisive,
+                search.deadline,
+                parts,
+                search.ignore_defender_blind,
+            )
             if evaluated is not None:
                 nodes, results, used, timed_out = evaluated
                 search.nodes += nodes
@@ -1210,7 +1234,7 @@ def checkmate_steps(
     *,
     max_depth=4,
     min_depth=1,
-    time_limit=0,
+    time_limit=0.0,
     classify=True,
     check_cancelled=None,
     jobs=1,
@@ -1350,7 +1374,7 @@ def solve_checkmate(
     *,
     max_depth=4,
     min_depth=1,
-    time_limit=0,
+    time_limit=0.0,
     classify=True,
     check_cancelled=None,
     jobs=0,

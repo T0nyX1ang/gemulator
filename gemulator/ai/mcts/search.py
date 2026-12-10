@@ -63,6 +63,32 @@ class SearchSettings:
     trim_tree = True
     leaf_batch_size = 8
 
+    def __init__(
+        self,
+        simulations=simulations,
+        worlds=worlds,
+        cpuct=cpuct,
+        fpu=fpu,
+        fpu_root=fpu_root,
+        dirichlet_alpha=dirichlet_alpha,
+        prior_temperature=prior_temperature,
+        forced_playouts=forced_playouts,
+        forced_playouts_k=forced_playouts_k,
+        full_probability=full_probability,
+        full_ratio=full_ratio,
+        temperature_start=temperature_start,
+        temperature_end=temperature_end,
+        temperature_half_life=temperature_half_life,
+        arena_temperature_turns=arena_temperature_turns,
+        max_turns=max_turns,
+        trim_tree=trim_tree,
+        leaf_batch_size=leaf_batch_size,
+    ):
+        values = locals()
+        for name in self._record_fields:
+            object.__setattr__(self, name, values[name])
+        self.__post_init__()
+
     def __post_init__(self):
         integers = (
             self.simulations,
@@ -121,6 +147,11 @@ class Decision:
     __annotations__ = {"action": dict, "explanation": str, "stats": dict}
     _record_fields = ("action", "explanation", "stats")
 
+    def __init__(self, action, explanation, stats):
+        self.action = action
+        self.explanation = explanation
+        self.stats = stats
+
 
 SearchResult = namedtuple("SearchResult", ("decision", "policy_target", "q", "full_search", "action_specs"))
 
@@ -152,7 +183,20 @@ def _distribution(weights, temperature=1.0):
 
 
 class _Node:
-    __slots__ = ("board", "actor", "moves", "actions", "priors", "q", "visits", "edge_q", "children", "n", "virtual", "in_flight")
+    __slots__ = (
+        "board",
+        "actor",
+        "moves",
+        "actions",
+        "priors",
+        "q",
+        "visits",
+        "edge_q",
+        "children",
+        "n",
+        "virtual",
+        "in_flight",
+    )
 
     def __init__(self, board, moves, actions, priors, values):
         self.board = board
@@ -172,17 +216,20 @@ class _Node:
         self.in_flight += 1
 
     def release(self, index):
+        virtual = self.virtual
+        if virtual is None:
+            raise RuntimeError("Cannot release a search edge without a pending visit.")
         self.in_flight -= 1
         if self.in_flight == 0:
             self.virtual = None
-        elif self.virtual[index] == 1:
-            del self.virtual[index]
+        elif virtual[index] == 1:
+            del virtual[index]
         else:
-            self.virtual[index] -= 1
+            virtual[index] -= 1
 
-    def _pending_entries(self, entries, fpu):
+    def _pending_entries(self, entries, fpu, virtual):
         for index, (count, prior, estimate) in entries:
-            pending = self.virtual.get(index, 0)
+            pending = virtual.get(index, 0)
             if pending:
                 estimate = (estimate if count else fpu) - pending / (count + pending)
                 count += pending
@@ -199,8 +246,8 @@ class _Node:
             entries = enumerate(zip(self.visits, self.priors, self.edge_q, strict=True))
         else:
             entries = ((i, (self.visits[i], prior, self.edge_q[i])) for i, prior in choices)
-        if self.in_flight:
-            entries = self._pending_entries(entries, fpu)
+        if self.virtual is not None:
+            entries = self._pending_entries(entries, fpu, self.virtual)
         for i, (count, prior, estimate) in entries:
             if force and count < int(math.sqrt(prior * forced)):
                 urgency = 1e6 + prior
@@ -242,17 +289,17 @@ class MCTSSearch:
     provide predict_batch(positions), with results returned in request order.
     """
 
-    def __init__(self, model, *, settings=None, seed=0, selfplay=False, noble_order=None, zero_sum_values=False):
+    def __init__(self, model, *, settings=None, seed=0, selfplay=False, noble_order=None, zero_sum_values=False, rng=None):
         self.model = model
         self.settings = SearchSettings() if settings is None else settings
-        self.rng = random.Random(seed)
+        self.rng = random.Random(seed) if rng is None else rng
         self.selfplay = selfplay
         self.noble_order = noble_order
         self.zero_sum_values = zero_sum_values
         self.nodes = {}
         self.last_cleaning = 0
         self.game = None
-        self.roots = ()
+        self.roots = []
 
     def _node(self, board):
         key = position_key(board)
@@ -408,9 +455,7 @@ class MCTSSearch:
         if not 0 <= minimum <= budget:
             raise ValueError("Root visit floor exceeds the simulation budget.")
         seeds = WORLD_SEEDS[: min(self.settings.worlds, max(1, budget - minimum))] or (-1,)
-        world_roots = [None] * len(seeds)
-        world_choices = [None] * len(seeds)
-        world_openings = [None] * len(seeds)
+        worlds = []
         # Spread forced visits across draw seeds even when several share a root.
         visits_by_world = [minimum // len(seeds) + int(slot < minimum % len(seeds)) for slot in range(len(seeds))]
         hidden_actor = any(cid is None for _, cid in reservations(view["players"][actor]))
@@ -425,27 +470,30 @@ class MCTSSearch:
                 check_cancelled(cancelled)
                 slot = step % len(seeds)
                 seed = seeds[slot]
-                root = world_roots[slot]
-                if root is None:
+                if slot == len(worlds):
                     position = sample_position(view, random.Random(seed)) if hidden else common
                     root, expanded = self._node(position)
-                    world_roots[slot] = root
                     if full and self.selfplay and expanded and root.moves:
                         self._noise(root)
+                    choices, opening = None, None
                     if root_choices is not None:
                         weights = _distribution(tuple(root.priors[i] for i in root_choices))
-                        world_choices[slot] = tuple((index, weights[i]) for i, index in enumerate(root_choices))
+                        choices = tuple((index, weights[i]) for i, index in enumerate(root_choices))
                     if visits_by_world[slot]:
                         (action,) = action_indices(position, (opening_plan,), noble_slots(position, self.noble_order))
                         if action in root.actions:
                             index = root.actions.index(action)
                             if root_choices is None or index in root_choices:
-                                world_openings[slot] = index
+                                opening = index
+                    worlds.append((root, choices, opening))
                     if expanded:
                         continue
-                opening = world_openings[slot] if visits_by_world[slot] else None
+                else:
+                    root, choices, opening = worlds[slot]
+                if not visits_by_world[slot]:
+                    opening = None
                 while not self._simulate(
-                    root, seed, forced, root.n + 1 if hidden else step, cancelled, world_choices[slot], opening, pending
+                    root, seed, forced, root.n + 1 if hidden else step, cancelled, choices, opening, pending
                 ):
                     self._flush(pending, predict_batch, cancelled)
                 if pending and len(pending) == batch_size:
@@ -458,7 +506,8 @@ class MCTSSearch:
             if pending:
                 self._release_pending(pending)
 
-        self.roots = tuple(zip(seeds, world_roots, strict=True))
+        world_roots = [root for root, _, _ in worlds]
+        self.roots = list(zip(seeds, world_roots, strict=True))
         first = world_roots[0]
         if not first.moves:
             raise RuleError("没有合法行动。")

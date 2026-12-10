@@ -1,7 +1,7 @@
 """Small standard-library client shared by HTTP and optional browser checks."""
 
-from http.client import HTTPConnection
 import json as json_module
+from http.client import HTTPConnection
 from urllib.parse import urlsplit
 
 
@@ -25,7 +25,10 @@ class Client:
         if json is not None:
             body = json_module.dumps(json, ensure_ascii=False).encode("utf-8")
             headers.setdefault("Content-Type", "application/json")
-        connection = HTTPConnection(self.address.hostname, self.address.port, timeout=30)
+        hostname = self.address.hostname
+        if hostname is None:
+            raise ValueError("HTTP address must include a hostname")
+        connection = HTTPConnection(hostname, self.address.port, timeout=30)
         try:
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()

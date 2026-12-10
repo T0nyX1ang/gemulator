@@ -19,7 +19,9 @@ def checkpoint_format(args, saved):
         return requested or "json.gz"
     existing = saved.setdefault("checkpoint_format", "json.gz")
     if requested is not None and requested != existing:
-        raise ValueError(f"Resume uses the saved checkpoint format ({existing}). Use scripts/pack_model.py to convert weights.")
+        raise ValueError(
+            f"Resume uses the saved checkpoint format ({existing}). Use scripts/pack_model.py to convert weights."
+        )
     return existing
 
 
