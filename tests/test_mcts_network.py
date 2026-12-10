@@ -360,7 +360,7 @@ class EntityTests(unittest.TestCase):
 
     @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
     def test_fit_resume_restores_optimizer_and_shuffle(self):
-        from gemulator.ai.backend.numpy_training import read_fit_state
+        from gemulator.ai.backend._numpy.training import read_fit_state
         from gemulator.ai.training import fit as training
 
         board = new_game(seed=16)
@@ -489,7 +489,7 @@ class EntityTests(unittest.TestCase):
     def test_numpy_full_network_gradients_match_finite_differences(self):
         import numpy as np
 
-        from gemulator.ai.backend.numpy_training import Dataset, _batch, initialize
+        from gemulator.ai.backend._numpy.training import Dataset, _batch, initialize
 
         data = Dataset(1)
         board = new_game(seed=21)

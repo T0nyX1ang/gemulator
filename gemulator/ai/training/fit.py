@@ -5,14 +5,14 @@ from math import isfinite
 from random import Random
 from time import perf_counter
 
-from gemulator.ai.backend.numpy_inference import load_numpy
+from gemulator.ai.backend._numpy.inference import load_numpy
 from gemulator.ai.mcts.checkpoint import state_bytes
 from gemulator.ai.training.data import example_counts, iter_examples
 from gemulator.ai.training.files import atomic_write_bytes, checkpoint_format, file_hash, run_lock, run_seed, write_json
 
 
 def _prepare(paths, replay, replay_count, rng, *, max_examples=None):
-    from gemulator.ai.backend.numpy_training import Dataset
+    from gemulator.ai.backend._numpy.training import Dataset
 
     unique_paths = {path.resolve() for path in paths}
     if len(unique_paths) != len(paths):
@@ -110,7 +110,7 @@ def fit(args, *, select_initial=True, max_examples=None):
 
 def _fit(args, select_initial, max_examples):
     load_numpy(threads=1)
-    from gemulator.ai.backend.numpy_training import Trainer, initialize, read_fit_state
+    from gemulator.ai.backend._numpy.training import Trainer, initialize, read_fit_state
 
     progress = args.run / "fit.resume.npz"
     report_path = args.run / "fit.json"
@@ -167,7 +167,7 @@ def _fit(args, select_initial, max_examples):
 
 
 def _fit_epochs(args, trainer, settings, paths, best, checkpoint, metrics, progress, report_path, output):
-    from gemulator.ai.backend.numpy_training import export_model
+    from gemulator.ai.backend._numpy.training import export_model
 
     seed = settings["seed"]
     prepared_at = perf_counter()

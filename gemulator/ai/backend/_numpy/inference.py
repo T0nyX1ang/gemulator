@@ -1,4 +1,4 @@
-"""Lazy loading of the native NumPy backend."""
+"""Lazy NumPy loading for the native backend."""
 
 import os
 import sys

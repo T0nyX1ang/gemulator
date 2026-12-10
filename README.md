@@ -165,7 +165,7 @@ AI 从当前行动方视角先做一步必胜检查。先手触发终局后，�
 | `gemulator/api.py`、`gemulator/storage.py` | 接口、内存对局与复盘 |
 | `gemulator/ai/checkmate/` | 一步终局检查、多回合必胜证明与盘面分析 |
 | `gemulator/ai/mcts/`、`config/entity-v3.bin.gz` | MCTS、策略与价值网络、默认权重 |
-| `gemulator/ai/backend/` | NumPy 推理与离线训练后端 |
+| `gemulator/ai/backend/_numpy/` | NumPy 推理与离线训练后端 |
 | `static/`、`build_static.py`、`serve_static.py` | 共享 UI、静态打包与预览 |
 | `gemulator/ai/training/`、`scripts/train_network.py` | 教师示教、自进化训练和权重对战 |
 
