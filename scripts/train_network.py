@@ -105,8 +105,8 @@ def main(argv=None):
         command.add_argument(
             "--seed",
             type=_seed,
-            default=None if command is evolve else 872030,
-            help="Opening or training seed; null uses system randomness and reuses the saved seed on resume",
+            help="Opening or training seed. Omit it or use null for system randomness in a new run "
+            "and to reuse the saved seed on resume.",
         )
         command.add_argument(
             "--deps", type=Path, action="append", default=[], help="Add an existing offline dependency directory"
