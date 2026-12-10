@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import unittest
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from importlib.util import find_spec
@@ -31,7 +32,7 @@ from gemulator.ai.mcts.model import ModelWeights
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, SearchStopped
 from gemulator.ai.runtime import LEVELS
 from gemulator.ai.training.arena import arena
-from gemulator.ai.training.data import _collect_games, collect, example_counts, iter_examples
+from gemulator.ai.training.data import _collect_games, _Focus, collect, example_counts, iter_examples
 from gemulator.ai.training.evolve import _play, _promoted
 from gemulator.catalog import CARDS, COLORS
 from gemulator.engine import new_game, snapshot
@@ -256,13 +257,30 @@ class EntityTests(unittest.TestCase):
                 return [(tuple(1 / len(moves) for _ in moves), 0.0, len(moves)) for _, moves, _ in positions]
 
         cases = [(31, "train"), (32, "validation"), (33, "train")]
-        with patch("gemulator.ai.training.data._worker", (Adapter(), 2, 0, 4, 12)):
+        with patch("gemulator.ai.training.data._worker", (Adapter(), 2, 0, 4, 12, _Focus())):
             individual = [_collect_games([case]) for case in cases]
             batch = _collect_games(cases)
-        self.assertEqual(batch[0], [row for game, *_ in individual for row in game])
+        self.assertEqual(batch[0]["all"], [row for game, *_ in individual for row in game["all"]])
         self.assertEqual(batch[1:], tuple(map(sum, zip(*(game[1:] for game in individual), strict=True))))
         self.assertTrue(checked)
         self.assertTrue(all(view["viewer"] == view["current_player"] and "decks" not in view for view in checked))
+
+        checked.clear()
+        focus = _Focus(stages=("mid",), midgame_turn=8, late_game_score=15)
+        with patch("gemulator.ai.training.data._worker", (Adapter(), 2, 20, 4, 12, focus)):
+            groups, _, _, labeled, _, _ = _collect_games(cases)
+        self.assertEqual(labeled, 12)
+        self.assertEqual(set(groups), {"mid"})
+        self.assertEqual(Counter((row[0], row[1][321]) for row in groups["mid"]), {
+            ("train", 0): 4, ("train", 1): 4, ("validation", 0): 2, ("validation", 1): 2,
+        })
+        self.assertTrue(all(view["turn"] >= 8 and not view["final_round"] for view in checked[-labeled:]))
+
+        focus = _Focus(stages=("early", "mid", "late"), midgame_turn=999, late_game_score=7)
+        self.assertEqual(focus.stage(new_game(seed=31)), "early")
+        with patch("gemulator.ai.training.data._worker", (Adapter(), 2, 0, 4, 12, focus)):
+            groups, *_ = _collect_games(cases)
+        self.assertEqual(set(groups), {"early", "late"})
 
     def test_selfplay_labels_actor_visible_positions_and_draws(self):
         class UniformModel:
@@ -337,55 +355,81 @@ class EntityTests(unittest.TestCase):
                 self.assertFalse(progress.exists())
 
     def test_collect_resume_keeps_completed_groups_and_random_seed(self):
+        for stages in (("all",), ("early", "mid", "late")):
+            with self.subTest(stages=stages), TemporaryDirectory() as directory:
+                self._check_collect_resume(Path(directory), stages)
+
+    def _check_collect_resume(self, run, stages):
         calls = []
+        stems = {stage: "examples" if stage == "all" else f"examples-{stage}" for stage in stages}
 
         def results(pool, job, work, **options):
             for item in work:
                 calls.append(item)
-                examples = [[split, [0] * 324, [-1] * 3, [1], [1], 0] for _, split in item]
-                yield item, (examples, len(item), len(item), len(item), len(item), len(item))
+                examples = {
+                    stage: [[split, [index] * 324, [-1] * 3, [1], [1], 0] for _, split in item]
+                    for index, stage in enumerate(stages) if stage != "mid"
+                }
+                count = sum(map(len, examples.values()))
+                yield item, (examples, count, count, count, len(item), len(item))
                 if not args.resume:
                     raise KeyboardInterrupt
 
-        with TemporaryDirectory() as directory:
-            run = Path(directory)
-            adapter = run / "adapter.py"
-            adapter.write_text("", encoding="utf-8")
-            args = SimpleNamespace(
-                run=run,
-                adapter=adapter,
-                adapter_arg=[],
-                games=25,
-                validation_games=2,
-                seed=None,
-                simulations=0,
-                deep_simulations=0,
-                deep_positions=4,
-                search_batch=12,
-                rollout_batch=25,
-                threads=1,
-                resume=False,
-                overwrite=False,
-            )
-            with (
-                patch("gemulator.ai.training.data.process_workers", return_value=nullcontext()),
-                patch("gemulator.ai.training.data.work_results", side_effect=results),
-                patch("builtins.print"),
-            ):
-                with self.assertRaises(KeyboardInterrupt):
-                    collect(args)
-                saved = json.loads((run / "collection.resume.json").read_text(encoding="utf-8"))
-                self.assertEqual(saved["groups"], 1)
-                with (run / "examples.partial.jsonl.gz").open("ab") as stream:
+        adapter = run / "adapter.py"
+        adapter.write_text("", encoding="utf-8")
+        args = SimpleNamespace(
+            run=run,
+            adapter=adapter,
+            adapter_arg=[],
+            games=25,
+            validation_games=2,
+            seed=None,
+            simulations=0,
+            deep_simulations=0,
+            deep_positions=4,
+            search_batch=12,
+            rollout_batch=25,
+            threads=1,
+            resume=False,
+            overwrite=False,
+            stages=stages,
+        )
+        with (
+            patch("gemulator.ai.training.data.process_workers", return_value=nullcontext()),
+            patch("gemulator.ai.training.data.work_results", side_effect=results),
+            patch("builtins.print"),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                collect(args)
+            progress = run / "collection.resume.json"
+            saved = json.loads(progress.read_text(encoding="utf-8"))
+            self.assertEqual(saved["groups"], 1)
+            self.assertEqual(set(saved["sizes"]), set(stages))
+            if stages == ("all",):
+                saved["size"] = saved.pop("sizes")["all"]
+                progress.write_text(json.dumps(saved), encoding="utf-8")
+            for stem in stems.values():
+                with (run / f"{stem}.partial.jsonl.gz").open("ab") as stream:
                     stream.write(b"uncommitted tail")
-                args.resume = True
-                collect(args)
-                collect(args)
-            rows = list(iter_examples(run / "examples.jsonl.gz"))
-            self.assertEqual([row[0] for row in rows], ["train"] * 25 + ["validation"] * 2)
-            self.assertEqual([len(item) for item in calls], [25, 2])
-            seeds = Random(saved["settings"]["seed"]).sample(range(2**31), 27)
-            self.assertEqual([seed for item in calls for seed, _ in item], seeds)
+            args.resume = True
+            collect(args)
+            collect(args)
+        self.assertEqual({path.name for path in run.glob("examples*.jsonl.gz")}, {
+            f"{stem}.jsonl.gz" for stem in stems.values()
+        })
+        for index, (stage, stem) in enumerate(stems.items()):
+            path = run / f"{stem}.jsonl.gz"
+            rows = list(iter_examples(path))
+            if stage == "mid":
+                self.assertEqual(rows, [])
+                self.assertEqual(example_counts(path), {"train": 0, "validation": 0})
+            else:
+                self.assertEqual([row[0] for row in rows], ["train"] * 25 + ["validation"] * 2)
+                self.assertEqual({row[1][0] for row in rows}, {index})
+                self.assertEqual(example_counts(path), {"train": 25, "validation": 2})
+        self.assertEqual([len(item) for item in calls], [25, 2])
+        seeds = Random(saved["settings"]["seed"]).sample(range(2**31), 27)
+        self.assertEqual([seed for item in calls for seed, _ in item], seeds)
 
     @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
     def test_fit_resume_restores_optimizer_and_shuffle(self):

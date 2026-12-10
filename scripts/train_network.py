@@ -41,6 +41,7 @@ def _threads(parser, help_text, *, processes=False):
 
 
 def main(argv=None):
+    from gemulator.ai.training.data import add_focus_arguments
     from gemulator.ai.training.evolve import add_arguments
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -60,6 +61,7 @@ def main(argv=None):
         "--search-batch", type=_positive, default=12, help="Maximum simultaneous roots in a deep teacher batch"
     )
     collect.add_argument("--rollout-batch", type=_positive, default=4, help="Concurrent games per data collection process")
+    add_focus_arguments(collect, _positive)
     _threads(collect, "Maximum number of data collection processes", processes=True)
     collect_mode = collect.add_mutually_exclusive_group()
     collect_mode.add_argument("--overwrite", action="store_true")
