@@ -9,6 +9,8 @@ from gemulator.ai.mcts.features import _RESOURCE_ENTITIES, _layout, target_entit
 from gemulator.ai.mcts.model import _HEAD_WIDTH, BLOCKS, HEADS, WIDTH, ModelWeights
 from gemulator.ai.mcts.policy import _action_probabilities
 
+ENTITY_COUNT = 30
+
 
 @cache
 def load_numpy(threads=None):
@@ -26,7 +28,13 @@ def load_numpy(threads=None):
 
 
 def affine(x, weights, name):
-    result = x @ weights[name + ".weight"].T
+    matrix = weights[name + ".weight"]
+    if x.ndim > 2:
+        # Share the weight matrix across all entities and leaves in one GEMM.
+        result = x.reshape(-1, x.shape[-1]) @ matrix.T
+        result = result.reshape(*x.shape[:-1], matrix.shape[0])
+    else:
+        result = x @ matrix.T
     result += weights[name + ".bias"]
     return result
 
@@ -80,7 +88,7 @@ def attention_probabilities(q, k, mask, xp):
     return probability
 
 
-def forward_entities(inputs, weights, xp, *, operations=None):
+def forward_entities(inputs, weights, xp, *, operations=None, output_mask=None):
     """Map 30 entities into a global context, two values, and action entity vectors."""
     color, card, costs, bonuses, noble, requirements, decks, principal = inputs
 
@@ -137,17 +145,30 @@ def forward_entities(inputs, weights, xp, *, operations=None):
         axis=1,
     )[:, None, None, :]
     batch, entities, _ = x.shape
+    selected = None
     for layer in range(BLOCKS):
         name = f"attention.{layer}."
         z = norm(x, name + "norm1")
         qkv = linear(z, name + "qkv").reshape(batch, entities, 3, HEADS, _HEAD_WIDTH)
         attended = attend(qkv, mask)
+        if layer == BLOCKS - 1 and output_mask is not None and not output_mask.all():
+            # All keys and values are available to attention. Only the final
+            # residual and feed-forward outputs can be skipped safely.
+            selected = xp.nonzero(output_mask)
+            x = x[selected]
+            attended = attended[selected]
         x = x + linear(attended, name + "project")
         z = norm(x, name + "norm2")
         x = x + linear(activation(linear(z, name + "expand")), name + "contract")
     normalized = norm(x, "attention.norm")
-    summary = normalized[:, 0]
     action_vectors = linear(normalized, "policy_entities")
+    if selected is None:
+        summary = normalized[:, 0]
+    else:
+        summary = normalized[selected[1] == 0]
+        restored = xp.zeros((batch, entities, action_vectors.shape[-1]), dtype=action_vectors.dtype)
+        restored[selected] = action_vectors
+        action_vectors = restored
     value = norm(activation(linear(summary, "value_in")), "value.norm")
     value = activation(linear(value, "value_hidden"))
     return summary, xp.tanh(linear(value, "value_out")), action_vectors
@@ -195,7 +216,13 @@ def _policy_routes(actions, noble_rows, dtype):
             owners = np.repeat(np.arange(len(options)), [len(choices) for _, choices in options])
             variant_inputs = inputs(variant_entity(actions[leaf], noble_rows) for leaf in leaves)
             routes.append((kind, rows, leaves, owners, variant_inputs))
-    return groups, target_inputs, kinds, indices, tuple(routes)
+    needed = np.zeros(ENTITY_COUNT, dtype=bool)
+    needed[list(_RESOURCE_ENTITIES)] = True
+    refs = target_inputs[1]
+    needed[refs[refs >= 0]] = True
+    for _, _, _, _, (_, refs, _) in routes:
+        needed[refs[refs >= 0]] = True
+    return groups, target_inputs, kinds, indices, tuple(routes), needed
 
 
 class NumPyModel(ModelWeights):
@@ -226,22 +253,36 @@ class NumPyModel(ModelWeights):
             self._entity_arrays = {key: np.asarray(value, dtype=np.float32) for key, value in self.entity.items()}
         matrices = zip(*(entity_inputs(state) for state, _, _ in positions), strict=True)
         inputs = tuple(np.asarray(matrix, dtype=np.float32) for matrix in matrices)
-        hidden, values, vectors = forward_entities(inputs, self._entity_arrays, np)
+        dtype = inputs[0].dtype
+        routing = tuple(
+            None if len(actions) == 1 else _policy_routes(actions, tuple(context), dtype)
+            for _, context, actions in positions
+        )
+        output_mask = np.zeros((len(positions), ENTITY_COUNT), dtype=bool)
+        output_mask[:, 0] = True
+        for i, route in enumerate(routing):
+            if route is not None:
+                output_mask[i] = route[-1]
+        hidden, values, vectors = forward_entities(inputs, self._entity_arrays, np, output_mask=output_mask)
         results = []
-        for i, (_, action_context, actions) in enumerate(positions):
+        for i, ((_, action_context, actions), route) in enumerate(zip(positions, routing, strict=True)):
             row = slice(i, i + 1)
-            priors = (1.0,) if len(actions) == 1 else self._entity_priors(hidden[row], vectors[row], action_context, actions, np)
+            priors = (1.0,) if route is None else self._entity_priors(
+                hidden[row], vectors[row], action_context, actions, np, routing=route,
+            )
             results.append((priors, tuple(values[i].tolist())))
         return tuple(results)
 
-    def _entity_priors(self, hidden, vectors, noble_rows, actions, np):
+    def _entity_priors(self, hidden, vectors, noble_rows, actions, np, *, routing=None):
         if self._policy_arrays is None:
             self._policy_arrays = {
                 key: np.asarray(rows[0] if key.endswith(".bias") else rows, dtype=np.float32)
                 for key, rows in self.state.items()
             }
         weights = self._policy_arrays
-        groups, target_inputs, kinds, indices, routes = _policy_routes(actions, tuple(noble_rows), vectors.dtype)
+        if routing is None:
+            routing = _policy_routes(actions, tuple(noble_rows), vectors.dtype)
+        groups, target_inputs, kinds, indices, routes, _ = routing
         features = entity_target_features(vectors, *target_inputs, np)
         target_scores = affine(hidden, weights, "policy_targets")[0]
         if groups[0][0] < 3:

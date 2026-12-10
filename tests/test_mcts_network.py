@@ -570,6 +570,8 @@ class EntityTests(unittest.TestCase):
 
     @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
     def test_batched_numpy_inference_matches_individual_positions(self):
+        from gemulator.ai.backend._numpy.inference import forward_entities, load_numpy
+
         model = load_model(DEFAULT_MODEL)
         first = new_game(seed=53)
         second = advance(first, legal_moves(first)[0])
@@ -578,10 +580,22 @@ class EntityTests(unittest.TestCase):
         for board, limit in ((first, None), (second, None), (third, 1)):
             slots = noble_slots(board)
             positions.append((board, action_indices(board, legal_moves(board)[:limit], slots), slots))
-        for (priors, values), position in zip(model.predict_batch(positions), positions, strict=True):
+        predictions = model.predict_batch(positions)
+        np = load_numpy()
+        matrices = zip(*(entity_inputs(encode_entity_board(board)) for board, _, _ in positions), strict=True)
+        inputs = tuple(np.asarray(matrix, dtype=np.float32) for matrix in matrices)
+        context, dense_values, dense_vectors = forward_entities(inputs, model._entity_arrays, np)
+        for index, ((priors, values), position) in enumerate(zip(predictions, positions, strict=True)):
             expected_priors, expected_values = model.predict_position(*position)
             self.assertAlmostEqual(sum(priors), 1)
             for actual, expected in zip(priors + values, expected_priors + expected_values, strict=True):
+                self.assertAlmostEqual(actual, expected, delta=1e-6)
+            board, actions, slots = position
+            row = slice(index, index + 1)
+            dense_priors = (1.0,) if len(actions) == 1 else model._entity_priors(
+                context[row], dense_vectors[row], noble_entities(board, slots), actions, np,
+            )
+            for actual, expected in zip(priors + values, dense_priors + tuple(dense_values[index]), strict=True):
                 self.assertAlmostEqual(actual, expected, delta=1e-6)
 
     @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
