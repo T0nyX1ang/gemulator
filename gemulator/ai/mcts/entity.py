@@ -3,7 +3,7 @@
 from functools import lru_cache
 from math import isfinite
 
-from gemulator.ai.backend.numpy_inference import load_numpy
+from gemulator.ai.backend._numpy.inference import load_numpy
 from gemulator.ai.mcts import action_ids
 from gemulator.ai.mcts.board import encode_entity_board, entity_inputs, noble_entities
 from gemulator.ai.mcts.features import (

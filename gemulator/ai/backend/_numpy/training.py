@@ -1,4 +1,4 @@
-"""Batched CPU training for the entity model with NumPy and BLAS."""
+"""Batched NumPy and BLAS training for the entity model."""
 
 import json
 from concurrent.futures import ThreadPoolExecutor

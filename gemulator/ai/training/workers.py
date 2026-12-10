@@ -7,7 +7,7 @@ from itertools import islice
 from multiprocessing import get_context
 from signal import SIG_IGN, SIGINT, signal
 
-from gemulator.ai.backend.numpy_inference import load_numpy
+from gemulator.ai.backend._numpy.inference import load_numpy
 
 _stop = None
 
