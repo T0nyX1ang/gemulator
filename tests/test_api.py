@@ -12,7 +12,7 @@ import main
 from gemulator.ai import Decision
 from gemulator.api import API_ERRORS, error_response
 from main import create_server
-from scripts.http_client import Client
+from tests.http_client import Client
 
 
 class APITests(unittest.TestCase):

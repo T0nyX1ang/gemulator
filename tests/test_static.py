@@ -1,20 +1,17 @@
-"""Exercise the generated site in Chromium on a plain static server."""
+"""Browser integration test for the generated static site."""
 
-import argparse
-import json
 import os
-import sys
+import unittest
+from contextlib import ExitStack
 from functools import partial
 from http.server import SimpleHTTPRequestHandler
+from importlib.util import find_spec
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import urlsplit
 
-from playwright.sync_api import sync_playwright
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
+from build_static import ROOT, build
 from gemulator.catalog import COLORS
 from gemulator.engine import new_game
 from serve_static import StaticHandler, StaticServer
@@ -39,7 +36,7 @@ def browser_executable():
     return None
 
 
-def check(page, address):
+def _check_game(page, address):
     page.goto(address)
     page.wait_for_function("Gemulator.engine === 'micropython' && typeof state !== 'undefined' && state !== null")
     assert page.locator(".gem-card").count() == 12
@@ -195,65 +192,65 @@ def check(page, address):
         let s = await Gemulator.getState();
         const record = {schema:3, initial, actions:[], controllers:['ai','ai'], ai_levels:['extreme','standard']};
         s = await post('/api/record/import', {revision:s.revision, record});
-        const started = performance.now();
         s = await post('/api/ai-step', {revision:s.revision});
         const hardest = s.last_ai[0].stats;
-        const took = performance.now() - started;
         let selfPlay = await post('/api/new-game', {revision:s.revision, seed:42,
             controllers:['ai','ai'], ai_levels:['standard','standard']});
-        const startGame = performance.now();
         let turns = 0;
         while (selfPlay.phase !== 'finished' && turns++ < 180) {
             selfPlay = await post('/api/ai-step', {revision:selfPlay.revision});
         }
-        return {hardest, took, game_ms:performance.now() - startGame, phase:selfPlay.phase, turns, winners:selfPlay.winners,
+        return {hardest, phase:selfPlay.phase, turns, winners:selfPlay.winners,
             scores:selfPlay.players.map(player => player.score)};
     }""",
         full,
     )
     assert report["hardest"]["simulations"] == 1600 and report["hardest"]["root_candidates"] == 119
     assert report["phase"] == "finished" and report["winners"], report
-    report["checkmate_workers"] = proof["jobs"]
-    return report
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--directory", type=Path, default=ROOT / "dist/static")
-    args = parser.parse_args()
-    # Serve from a nested URL so absolute asset references are caught.
-    directory = args.directory.resolve()
-    address = partial(Handler, directory=str(directory.parent))
-    with StaticServer(("127.0.0.1", 0), address) as server:
-        thread = Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch(executable_path=browser_executable())
-                context = browser.new_context(viewport={"width": 1440, "height": 1050})
-                context.add_init_script("Object.defineProperty(navigator, 'hardwareConcurrency', {value: 7})")
-                external = []
+class StaticSiteTests(unittest.TestCase):
+    @unittest.skipUnless(find_spec("playwright"), "Playwright is not installed.")
+    def test_generated_site_in_chromium(self):
+        from playwright.sync_api import sync_playwright
 
-                def route(request):
-                    url = urlsplit(request.request.url)
-                    if url.hostname == "127.0.0.1" and not url.path.startswith("/api/"):
-                        request.continue_()
-                    else:
-                        external.append(request.request.url)
-                        request.abort()
+        if not (ROOT / "static/web/vendor/manifest.json").is_file():
+            self.skipTest("Prepare the browser runtime with scripts/vendor_runtime.py.")
+        with ExitStack() as stack:
+            playwright = stack.enter_context(sync_playwright())
+            executable = browser_executable()
+            if executable is None and not Path(playwright.chromium.executable_path).is_file():
+                self.skipTest("Install Chromium with uv run playwright install chromium.")
 
-                context.route("http**/*", route)
-                page = context.new_page()
-                errors = []
-                page.on("pageerror", lambda error: errors.append(str(error)))
-                page.on("console", lambda message: print(message.text[:350], flush=True) if message.type == "error" else None)
-                report = check(page, f"http://127.0.0.1:{server.server_port}/{directory.name}/")
-                assert not external and not errors, (external, errors)
-                print(json.dumps(report, ensure_ascii=True), flush=True)
-        finally:
-            server.shutdown()
-            thread.join(5)
+            temp = stack.enter_context(TemporaryDirectory(prefix="gemulator-static-test-"))
+            directory, _ = build(Path(temp) / "site")
+            # Serve from a nested URL to catch absolute asset references.
+            server = stack.enter_context(
+                StaticServer(("127.0.0.1", 0), partial(Handler, directory=str(directory.parent)))
+            )
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            stack.callback(thread.join, 5)
+            stack.callback(server.shutdown)
+            browser = playwright.chromium.launch(executable_path=executable)
+            stack.callback(browser.close)
+            context = browser.new_context(viewport={"width": 1440, "height": 1050})
+            context.add_init_script("Object.defineProperty(navigator, 'hardwareConcurrency', {value: 7})")
+            external = []
 
+            def route(request):
+                url = urlsplit(request.request.url)
+                if url.hostname == "127.0.0.1" and not url.path.startswith("/api/"):
+                    request.continue_()
+                else:
+                    external.append(request.request.url)
+                    request.abort()
 
-if __name__ == "__main__":
-    main()
+            context.route("http**/*", route)
+            page = context.new_page()
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("console", lambda message: print(message.text[:350], flush=True) if message.type == "error" else None)
+            _check_game(page, f"http://127.0.0.1:{server.server_port}/{directory.name}/")
+            self.assertEqual(external, [])
+            self.assertEqual(errors, [])

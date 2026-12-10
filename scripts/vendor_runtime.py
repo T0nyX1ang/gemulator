@@ -68,7 +68,7 @@ def main():
             files["LICENSE"] = hashlib.sha256(content).hexdigest()
         manifest[folder] = {"package": package, "version": version, "integrity": integrity, "sha256": files}
         print(package, version, len(files), flush=True)
-    with io.open(os.path.join(TARGET, "manifest.json"), "w", encoding="utf-8") as stream:
+    with open(os.path.join(TARGET, "manifest.json"), "w", encoding="utf-8") as stream:
         stream.write(json.dumps(manifest, indent=2) + "\n")
 
 
