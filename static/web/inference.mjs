@@ -285,7 +285,7 @@ export function createPredictor(buffer) {
     const [context, values, makeActionContext] = encode(JSON.parse(entities), needed);
     if (count === 1) return JSON.stringify([[1], values]);
     const targets = linear(targetOut, context);
-    const types = probabilities(linear(typeOut, context), groups.map(([kind]) => kind));
+    const typeProbabilities = probabilities(linear(typeOut, context), groups.map(([kind]) => kind));
     const scores = new Float64Array(count);
     const actionContext = makeActionContext();
     const targetFeatures = [];
@@ -303,10 +303,10 @@ export function createPredictor(buffer) {
       }
     }
     const priors = Array(count);
-    groups.forEach(([, slots], kind) => {
+    groups.forEach(([, slots], groupIndex) => {
       const targetProbabilities = probabilities(targets, slots.map(([target]) => target));
       slots.forEach(([, leaves], slot) => {
-        const mass = types[kind] * targetProbabilities[slot];
+        const mass = typeProbabilities[groupIndex] * targetProbabilities[slot];
         probabilities(scores, leaves).forEach((probability, index) => {
           priors[leaves[index]] = mass * probability;
         });

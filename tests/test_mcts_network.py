@@ -37,6 +37,7 @@ from gemulator.ai.training.evolve import _play, _promoted
 from gemulator.catalog import CARDS, COLORS
 from gemulator.engine import new_game, snapshot
 from gemulator.rules import advance, legal_moves
+from scripts.train_network import main as train_main
 from tests.scenarios import act, give_tokens, grant, mixed_reservation_position
 
 
@@ -317,6 +318,25 @@ class EntityTests(unittest.TestCase):
         self.assertTrue(_promoted({"wins": 6, "losses": 4, "draws": 20}, 0.60))
         self.assertFalse(_promoted({"wins": 6, "losses": 5, "draws": 0}, 0.60))
         self.assertFalse(_promoted({"wins": 0, "losses": 0, "draws": 30}, 0.60))
+
+    def test_training_cli_preserves_seed_selection_on_resume(self):
+        for command, module in (("collect", "data"), ("fit", "fit"), ("arena", "arena"), ("evolve", "evolve")):
+            argv = [command, "--run", "unused"]
+            if command == "collect":
+                argv.extend(("--adapter", "unused.py"))
+            cases = (
+                ([], None),
+                (["--seed", "null"], None),
+                (["--seed", "0"], 0),
+                (["--resume"], None),
+                (["--resume", "--seed", "null"], None),
+                (["--resume", "--seed", "543"], 543),
+            )
+            for options, expected in cases:
+                with self.subTest(command=command, options=options), patch(f"gemulator.ai.training.{module}.{command}") as run:
+                    self.assertEqual(train_main(argv + options), 0)
+                    run.assert_called_once()
+                    self.assertEqual(run.call_args.args[0].seed, expected)
 
     def test_arena_resume_only_replays_missing_cases(self):
         def play(case):

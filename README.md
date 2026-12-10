@@ -103,7 +103,7 @@ MCTS 通过注入的模型获得合法动作的先验概率和双方估值。模
 
 擂台结束时，终端事件 `arena_finished` 的 `opponent` 表示对手类型，`student_results` 统计本地受测模型的胜负平。
 
-`collect`、`fit`、`arena` 和 `evolve` 都接受 `--seed null`。创建任务时从系统随机源取种子，续跑时复用保存的种子。继续拟合时应沿用原来的 `--epochs`，因为总轮数会影响学习率计划。
+`collect`、`fit`、`arena` 和 `evolve` 新建任务时默认从系统随机源取种子。可用 `--seed` 指定整数种子，传入 `--seed null` 与省略参数等效。使用 `--resume` 时，省略 `--seed` 或传入 `--seed null` 都会复用保存的种子。继续拟合时应沿用原来的 `--epochs`，因为总轮数会影响学习率计划。
 
 ### 外部模型示教
 
