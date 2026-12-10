@@ -7,7 +7,7 @@ from time import perf_counter
 
 from gemulator.ai.backend.numpy.inference import load_numpy
 from gemulator.ai.mcts.checkpoint import state_bytes
-from gemulator.ai.training.data import example_counts, iter_examples
+from gemulator.ai.training.data import example_counts, example_manifest_path, iter_examples
 from gemulator.ai.training.files import atomic_write_bytes, checkpoint_format, file_hash, run_lock, run_seed, write_json
 
 
@@ -121,11 +121,10 @@ def _fit(args, select_initial, max_examples):
     paths = args.examples or [args.run / "examples.jsonl.gz"]
     inputs = [*paths, args.replay] if args.replay else paths
     file_paths = {path.resolve() for path in inputs}
-    file_paths.update(
-        path.with_name("collection.json")
-        for path in tuple(file_paths)
-        if path.name == "examples.jsonl.gz" and path.with_name("collection.json").is_file()
-    )
+    for path in tuple(file_paths):
+        manifest = example_manifest_path(path)
+        if manifest is not None:
+            file_paths.add(manifest)
     settings = {
         key: getattr(args, key)
         for key in ("epochs", "batch_size", "threads", "learning_rate", "replay_count", "primary_repeat")

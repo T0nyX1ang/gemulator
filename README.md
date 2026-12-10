@@ -112,13 +112,17 @@ MCTS 通过注入的模型获得合法动作的先验概率和双方估值。模
 ```powershell
 uv run --no-dev --extra speedup python -m scripts.train_network collect `
     --run "TRAINING_PATH" --adapter "ADAPTER_PATH" --adapter-arg "ADAPTER_MODEL_DATA" `
-    --deps "INNER_DEPENDENCIES" --games 512 --validation-games 48 --simulations 8 --threads 7
+    --deps "INNER_DEPENDENCIES" --games 512 --validation-games 48 --simulations 8 --threads 8
 uv run --no-dev --extra speedup python -m scripts.train_network fit `
     --run "TRAINING_PATH" --initial "INITIAL_DATA" --epochs 6 --batch-size 64 --threads 8 --checkpoint-format bin.gz
 uv run --no-dev --extra speedup python -m scripts.train_network arena `
     --run "TRAINING_PATH" --adapter "ADAPTER_PATH" --adapter-arg "ADAPTER_MODEL_DATA" `
-    --deps "INNER_DEPENDENCIES" --pairs 10 --simulations 128 --seed "SEED" --threads 7
+    --deps "INNER_DEPENDENCIES" --pairs 10 --simulations 128 --seed "SEED" --threads 8
 ```
+
+**按阶段示教。** `collect --stages all` 是默认行为，采集全局并写入 `examples.jsonl.gz`。指定 `--stages early mid late` 或其中任意几个阶段时，每个选中的阶段分别写入 `examples-early.jsonl.gz`、`examples-mid.jsonl.gz` 或 `examples-late.jsonl.gz`。每个文件继续按整局分配训练和验证样本，`collection.json` 记录各文件的样本数。拟合时用 `--examples` 指定要读取的文件。
+
+任一方达到 7 声望或进入最后一轮时归为 `late`。其余局面从第 16 个玩家回合起归为 `mid`，更早的局面归为 `early`。可用 `--midgame-turn` 和 `--late-game-score` 调整。直接从 `early` 进入 `late` 的对局会跳过 `mid`。搭配 `--deep-simulations 400 --deep-positions 16` 时，先以 `--simulations` 指定的预算生成对局，再从每局按阶段和行动席位合计抽取至多 16 个局面，用 400 次模拟重新标注。切换旧版合并的阶段采集任务时，使用新的 `--run` 目录来生成分阶段文件。
 
 ### MCTS 自进化训练
 
