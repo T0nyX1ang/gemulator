@@ -1,8 +1,10 @@
 """Rules engine, independent of HTTP and storage. All state is JSON serializable."""
 
-from .catalog import CARDS, COLOR_NAMES, COLORS, NOBLES, TOKEN_COLORS, empty_tokens
-from .compat import combinations, deepcopy, lru_cache, random, uuid4
-from .compat import merge_maps as _merge_maps
+from gemulator.catalog import CARDS, COLOR_NAMES, COLORS, NOBLES, TOKEN_COLORS, empty_tokens
+from gemulator.compat import combinations, deepcopy, lru_cache, random, uuid4, zip
+
+TARGET_SCORE = 15
+NOBLE_POINTS = 3
 
 _CARD_COSTS = {card_id: tuple(card["cost"][color] for color in COLORS) for card_id, card in CARDS.items()}
 _CARD_BONUSES = {card_id: COLORS.index(card["bonus"]) for card_id, card in CARDS.items()}
@@ -25,7 +27,16 @@ def new_game(names=("玩家一", "玩家二"), seed=None, revision=1):
         "id": uuid4().hex,
         "revision": revision,
         "players": [
-            {"id": index, "name": name, "tokens": empty_tokens(), "cards": [], "reserved": [], "public_reserved": [], "nobles": [], "turns": 0}
+            {
+                "id": index,
+                "name": name,
+                "tokens": empty_tokens(),
+                "cards": [],
+                "reserved": [],
+                "public_reserved": [],
+                "nobles": [],
+                "turns": 0,
+            }
             for index, name in enumerate(names)
         ],
         "bank": dict(dict.fromkeys(COLORS, 4), gold=5),
@@ -39,7 +50,7 @@ def new_game(names=("玩家一", "玩家二"), seed=None, revision=1):
         "winners": [],
         "log": [],
     }
-    _log(game, f"对局开始，{names[0]}先手。", player_id=None)
+    _log(game, f"对局开始，{names[0]}先手。", with_player=False)
     return game
 
 
@@ -55,11 +66,11 @@ def _card_totals(cards):
 
 
 def bonuses(player):
-    return dict(zip(COLORS, _card_totals(tuple(player["cards"]))[0]))
+    return dict(zip(COLORS, _card_totals(tuple(player["cards"]))[0], strict=True))
 
 
 def score(player):
-    return _card_totals(tuple(player["cards"]))[1] + 3 * len(player["nobles"])
+    return _card_totals(tuple(player["cards"]))[1] + NOBLE_POINTS * len(player["nobles"])
 
 
 def price(player, card_id):
@@ -68,7 +79,10 @@ def price(player, card_id):
 
 
 def default_payment(player, card_id):
-    cost = price(player, card_id)
+    return _payment_for_cost(player, price(player, card_id))
+
+
+def _payment_for_cost(player, cost):
     payment = {color: min(cost[color], player["tokens"][color]) for color in COLORS}
     payment["gold"] = sum(cost[c] - payment[c] for c in COLORS)
     return payment
@@ -76,8 +90,13 @@ def default_payment(player, card_id):
 
 def affordable(player, card_id):
     owned = _card_totals(tuple(player["cards"]))[0]
-    return sum(max(0, cost - owned[i] - player["tokens"][color])
-               for i, (color, cost) in enumerate(zip(COLORS, _CARD_COSTS[card_id]))) <= player["tokens"]["gold"]
+    return (
+        sum(
+            max(0, cost - owned[i] - player["tokens"][color])
+            for i, (color, cost) in enumerate(zip(COLORS, _CARD_COSTS[card_id], strict=True))
+        )
+        <= player["tokens"]["gold"]
+    )
 
 
 @lru_cache(maxsize=4096)
@@ -95,8 +114,9 @@ def _legal_take_counts(bank):
     available = [i for i, count in enumerate(bank) if count > 0]
     selections = combinations(available, min(3, len(available))) if available else ()
     takes = [tuple(int(i in selection) for i in range(len(COLORS))) for selection in selections]
-    takes.extend(tuple(2 * int(i == selected) for i in range(len(COLORS)))
-                 for selected, count in enumerate(bank) if count >= 4)
+    takes.extend(
+        tuple(2 * int(i == selected) for i in range(len(COLORS))) for selected, count in enumerate(bank) if count >= 4
+    )
     return tuple(takes)
 
 
@@ -106,8 +126,55 @@ def legal_takes(bank):
     Gold is excluded. When only two/one ordinary colors remain, their two/one
     single tokens are still a complete action; no third color is required.
     """
-    return [{color: count for color, count in zip(COLORS, counts) if count}
-            for counts in _legal_take_counts(tuple(bank[color] for color in COLORS))]
+    return [
+        {color: count for color, count in zip(COLORS, counts, strict=True) if count}
+        for counts in _legal_take_counts(tuple(bank[color] for color in COLORS))
+    ]
+
+
+def _market_cards(game):
+    for level in ("1", "2", "3"):
+        yield from game["market"][level]
+
+
+def _buyable_cards(game, player, candidates=None):
+    owned = _card_totals(tuple(player["cards"]))[0]
+    resources = tuple(owned[i] + player["tokens"][color] for i, color in enumerate(COLORS))
+    gold = player["tokens"]["gold"]
+    for source in (_market_cards(game), player["reserved"]):
+        for card in source:
+            if (candidates is None or card in candidates) and _can_pay(_CARD_COSTS[card], resources, gold):
+                yield card
+
+
+def _can_pay(costs, resources, gold):
+    for i, cost in enumerate(costs):
+        available = resources[i]
+        if cost > available:
+            gold -= cost - available
+            if gold < 0:
+                return False
+    return True
+
+
+def _reservable_cards(game, player, kind):
+    if len(player["reserved"]) < 3:
+        if kind == "reserve":
+            yield from _market_cards(game)
+        else:
+            for level in ("1", "2", "3"):
+                if game["decks"][level]:
+                    yield int(level)
+
+
+def _can_pass(game, player):
+    return (
+        game["phase"] == "action"
+        and not any(game["bank"][color] for color in COLORS)
+        and next(_reservable_cards(game, player, "reserve"), None) is None
+        and next(_reservable_cards(game, player, "reserve_deck"), None) is None
+        and next(_buyable_cards(game, player), None) is None
+    )
 
 
 def legal_actions(game):
@@ -116,22 +183,64 @@ def legal_actions(game):
         return result
     player = game["players"][game["current_player"]]
     result["take"] = legal_takes(game["bank"])
-    face_up = [c for level in ("1", "2", "3") for c in game["market"][level]]
-    owned = _card_totals(tuple(player["cards"]))[0]
-    resources = tuple(owned[i] + player["tokens"][color] for i, color in enumerate(COLORS))
-    gold = player["tokens"]["gold"]
-    result["buy"] = [card for card in face_up + player["reserved"]
-                     if sum(max(0, cost - available) for cost, available in zip(_CARD_COSTS[card], resources)) <= gold]
-    if len(player["reserved"]) < 3:
-        result["reserve"] = face_up
-        result["reserve_deck"] = [int(level) for level in ("1", "2", "3") if game["decks"][level]]
+    result["buy"] = list(_buyable_cards(game, player))
+    result["reserve"] = list(_reservable_cards(game, player, "reserve"))
+    result["reserve_deck"] = list(_reservable_cards(game, player, "reserve_deck"))
     result["pass"] = not any(result[key] for key in ("take", "buy", "reserve", "reserve_deck"))
     return result
 
 
-def _log(game, message, player_id="current"):
-    if player_id == "current":
-        player_id = game["current_player"]
+def _token_text(tokens, *, gold_name="黄金"):
+    return "、".join(
+        f"{gold_name if color == 'gold' else COLOR_NAMES[color]} x{tokens[color]}"
+        for color in TOKEN_COLORS
+        if tokens.get(color)
+    )
+
+
+def _card_face(card):
+    return f"{card['level']} 级{COLOR_NAMES[card['bonus']]}卡牌，{card['points']} 点声望"
+
+
+def card_description(card):
+    cost = _token_text(card["cost"]) or "0 枚宝石"
+    return f"{card['id']}（{_card_face(card)}，费用：{cost}）"
+
+
+def describe_action(move, *, gold=False):
+    kind = move["action"]
+    cid = move.get("card_id")
+    if kind in ("buy", "reserve") and cid is not None:
+        card = CARDS[cid]
+        if kind == "buy":
+            color, points = COLOR_NAMES[card["bonus"]], card["points"]
+            paid = _token_text(move.get("payment") or {}) or "0 枚宝石"
+            face = _card_face(card)
+            return f"购买 {cid}（{face}，支付：{paid}）；获得 1 个{color}永久加成和 {points} 点声望"
+        detail = f"预留 {card_description(card)}"
+    elif kind == "reserve":
+        detail = f"从 {move['level']} 级牌堆盲抽并预留一张卡牌"
+    elif kind in ("take", "return_tokens"):
+        verb = "拿取" if kind == "take" else "归还"
+        tokens = _token_text(move["tokens"], gold_name="金币" if kind == "return_tokens" else "黄金")
+        detail = f"{verb} {tokens}"
+    elif kind == "choose_noble":
+        return f"选择贵族 {move['noble_id']} 来访"
+    else:
+        return "跳过回合"
+    if kind == "reserve" and gold:
+        detail += "，获得黄金 ×1"
+    returned = move.get("return_tokens") or next(
+        (step["tokens"] for step in move.get("followups", ()) if step["action"] == "return_tokens"), None
+    )
+    returned_text = _token_text(returned, gold_name="金币") if returned else ""
+    if returned_text:
+        detail += f"，归还 {returned_text}"
+    return detail
+
+
+def _log(game, message, *, with_player=True):
+    player_id = game["current_player"] if with_player else None
     game["log"].append({"turn": game["turn"], "player_id": player_id, "message": message})
 
 
@@ -141,10 +250,6 @@ def _token_map(values):
     if any(type(n) is not int or n < 0 for n in values.values()):
         raise RuleError("宝石数量必须是非负整数。")
     return {c: values.get(c, 0) for c in TOKEN_COLORS}
-
-
-def _token_text(values):
-    return "、".join(f"{COLOR_NAMES[c]} ×{n}" for c, n in values.items() if n)
 
 
 def _combined_return(game, values):
@@ -185,20 +290,22 @@ def _claim_noble(game, noble_id, record_log=True):
     game["nobles"].remove(noble_id)
     player["nobles"].append(noble_id)
     if record_log:
-        _log(game, f"{NOBLES[noble_id]['name']} 来访，获得 3 点声望。")
+        _log(game, f"{NOBLES[noble_id]['name']} 来访，获得 3 点声望")
 
 
 def _finish_turn(game, record_log=True):
     player = game["players"][game["current_player"]]
     player["turns"] += 1
-    if score(player) >= 15:
+    if score(player) >= TARGET_SCORE:
         game["final_round"] = True
     if game["final_round"] and game["current_player"] == 1:
         ranking = [(score(p), -len(p["cards"])) for p in game["players"]]
         game["winners"] = [i for i, rank in enumerate(ranking) if rank == max(ranking)]
         game["phase"] = "finished"
         if record_log:
-            _log(game, "对局结束：" + "、".join(game["players"][i]["name"] for i in game["winners"]) + "获胜。", player_id=None)
+            _log(
+                game, "对局结束：" + "、".join(game["players"][i]["name"] for i in game["winners"]) + "获胜", with_player=False
+            )
     else:
         game["current_player"] = 1 - game["current_player"]
         game["turn"] += 1
@@ -225,16 +332,41 @@ def _simulation_copy(original, action):
     Search never consumes earlier log entries. Real actions retain the full
     deepcopy path; both paths execute exactly the same validation and rules.
     """
-    if action.get("action") in ("take", "return_tokens", "pass"):
-        # Search nodes are immutable once built. Quiet moves leave cards and
-        # decks untouched; a later buy/reserve copies them before mutating.
-        # Noble visits can still happen here, including in artificial fixtures.
-        return dict(original,
-                    players=[dict(player, tokens=player["tokens"].copy(), nobles=player["nobles"].copy())
-                             for player in original["players"]],
-                    bank=original["bank"].copy(), nobles=original["nobles"].copy(),
-                    winners=original["winners"].copy(), log=[])
-    return dict(original, players=[_merge_maps(player, {'tokens': player['tokens'].copy()}, {key: player.get(key, []).copy() for key in ('cards', 'reserved', 'public_reserved', 'nobles')}) for player in original['players']], bank=original['bank'].copy(), decks={level: deck.copy() for (level, deck) in original['decks'].items()}, market={level: row.copy() for (level, row) in original['market'].items()}, nobles=original['nobles'].copy(), winners=original['winners'].copy(), log=[])
+    actor = original["current_player"]
+    players = original["players"].copy()
+    player = players[actor]
+    changed = dict(player, tokens=player["tokens"].copy(), nobles=player["nobles"].copy())
+    players[actor] = changed
+    game = original.copy()
+    game.update(
+        players=players,
+        bank=original["bank"].copy(),
+        nobles=original["nobles"].copy(),
+        log=[],
+    )
+    kind = action.get("action")
+    if kind in ("buy", "reserve"):
+        cid = action.get("card_id")
+        reserved = kind == "buy" and cid in player["reserved"]
+        if kind == "buy":
+            changed["cards"] = player["cards"].copy()
+        if reserved or kind == "reserve":
+            changed["reserved"] = player["reserved"].copy()
+            changed["public_reserved"] = player.get("public_reserved", []).copy()
+        if not reserved:
+            level = (
+                next((tier for tier, row in original["market"].items() if cid in row), None)
+                if cid
+                else str(action.get("level"))
+            )
+            if level in original["decks"]:
+                if cid:
+                    game["market"] = dict(original["market"])
+                    game["market"][level] = original["market"][level].copy()
+                if original["decks"][level]:
+                    game["decks"] = dict(original["decks"])
+                    game["decks"][level] = original["decks"][level].copy()
+    return game
 
 
 def apply_action(original, action, *, simulate=False, record_log=True):
@@ -244,14 +376,6 @@ def apply_action(original, action, *, simulate=False, record_log=True):
     normal play and replay still record every operation and payment.
     """
     game = _simulation_copy(original, action) if simulate else deepcopy(original)
-    # Search keys belong to one immutable simulated node. A child must build
-    # its own keys after the normal rules have applied the entire operation.
-    game.pop("_ai_keys", None)
-    # Quiet simulations share unchanged decks and their immutable search
-    # descriptor. Copies that can consume cards must rebuild that descriptor.
-    if ("_ai_decks" in game or "_ai_material" in game) and game["decks"] is not original["decks"]:
-        game.pop("_ai_decks", None)
-        game.pop("_ai_material", None)
     if game["phase"] == "finished":
         raise RuleError("对局已经结束，请开始新对局。")
     if action.get("player_id") != game["current_player"]:
@@ -272,7 +396,7 @@ def apply_action(original, action, *, simulate=False, record_log=True):
             player["tokens"][c] -= returned[c]
             game["bank"][c] += returned[c]
         if record_log:
-            _log(game, "归还 " + _token_text(returned) + "。")
+            _log(game, describe_action(dict(action, tokens=returned)))
         _resolve_turn(game, record_log)
     elif game["phase"] == "choose_noble":
         if kind != "choose_noble" or action.get("noble_id") not in eligible_nobles(game):
@@ -282,9 +406,14 @@ def apply_action(original, action, *, simulate=False, record_log=True):
     elif kind == "take":
         taken = _token_map(action.get("tokens"))
         nonzero = {c: n for c, n in taken.items() if n}
-        if (game["phase"] != "action" or taken["gold"]
-                or tuple(taken[c] for c in COLORS) not in _legal_take_counts(tuple(game["bank"][c] for c in COLORS))):
-            raise RuleError("异色拿取时：至少三种普通颜色可取三枚；只剩两种时各取一枚，共两枚；只剩一种时可取一枚。同色两枚仍要求该色库存至少四枚，黄金不能直接拿取。")
+        if (
+            game["phase"] != "action"
+            or taken["gold"]
+            or tuple(taken[c] for c in COLORS) not in _legal_take_counts(tuple(game["bank"][c] for c in COLORS))
+        ):
+            raise RuleError(
+                "异色拿取时：至少三种普通颜色可取三枚；只剩两种时各取一枚，共两枚；只剩一种时可取一枚。同色两枚仍要求该色库存至少四枚，黄金不能直接拿取。"
+            )
         for c in TOKEN_COLORS:
             player["tokens"][c] += taken[c]
             game["bank"][c] -= taken[c]
@@ -292,10 +421,7 @@ def apply_action(original, action, *, simulate=False, record_log=True):
         if returned is not None:
             returned = _combined_return(game, returned)
         if record_log:
-            description = "拿取 " + _token_text(nonzero)
-            if returned and any(returned.values()):
-                description += "；归还 " + _token_text(returned)
-            _log(game, description + "。")
+            _log(game, describe_action(dict(action, tokens=nonzero, return_tokens=returned)))
         _resolve_turn(game, record_log)
     elif kind == "reserve":
         if len(player["reserved"]) >= 3:
@@ -319,24 +445,15 @@ def apply_action(original, action, *, simulate=False, record_log=True):
         if returned is not None:
             returned = _combined_return(game, returned)
         if record_log:
-            card = CARDS[card_id]
-            if level:
-                description = f"从 {level} 级牌堆盲抽并预留一张卡牌"
-            else:
-                cost_text = _token_text(card['cost'])
-                description = f"预留 {card_id}（{card['level']} 级{COLOR_NAMES[card['bonus']]}，{card['points']} 点声望，费用：{cost_text}）"
-            description += "，获得黄金 ×1" if gold else "，黄金库存已空"
-            if returned and any(returned.values()):
-                description += "；归还 " + _token_text(returned)
-            _log(game, description + "。")
+            _log(game, describe_action(dict(action, return_tokens=returned), gold=bool(gold)))
         _resolve_turn(game, record_log)
     elif kind == "buy":
         card_id = action.get("card_id")
         available = [c for level in ("1", "2", "3") for c in game["market"][level]] + player["reserved"]
         if card_id not in available:
             raise RuleError("请选择公共市场或自己预留的卡牌。")
-        payment = _token_map(action["payment"]) if action.get("payment") is not None else default_payment(player, card_id)
         cost = price(player, card_id)
+        payment = _token_map(action["payment"]) if action.get("payment") is not None else _payment_for_cost(player, cost)
         if any(payment[c] > player["tokens"][c] for c in TOKEN_COLORS):
             raise RuleError("你持有的宝石不足以支付。")
         if any(payment[c] > cost[c] for c in COLORS) or payment["gold"] != sum(cost[c] - payment[c] for c in COLORS):
@@ -347,13 +464,11 @@ def apply_action(original, action, *, simulate=False, record_log=True):
             game["bank"][c] += payment[c]
         player["cards"].append(card_id)
         if record_log:
-            card = CARDS[card_id]
-            spent = f"{sum(payment.values())} 枚宝石（{_token_text(payment)}）" if any(payment.values()) else "0 枚宝石（永久加成免费购入）"
-            _log(game, f"购买 {card_id}（{card['level']} 级{COLOR_NAMES[card['bonus']]}卡牌），支付 {spent}；获得 1 个{COLOR_NAMES[card['bonus']]}永久加成和 {card['points']} 点声望。")
+            _log(game, describe_action(dict(action, payment=payment)))
         _resolve_turn(game, record_log)
-    elif kind == "pass" and legal_actions(game)["pass"]:
+    elif kind == "pass" and _can_pass(game, player):
         if record_log:
-            _log(game, "没有可执行的行动，跳过本回合。")
+            _log(game, "没有可执行的行动，跳过本回合")
         _resolve_turn(game, record_log)
     else:
         raise RuleError("当前不能执行这项操作。")
@@ -366,10 +481,59 @@ def snapshot(game, viewer=None):
     viewer = game["current_player"] if viewer is None else viewer
     perspective = game["players"][viewer]
 
+    def card_info(card_id):
+        card = CARDS[card_id]
+        return dict(deepcopy(card), description=card_description(card))
+
     def card_view(card_id):
-        return dict(deepcopy(CARDS[card_id]), discounted_cost=price(perspective, card_id), affordable=affordable(perspective, card_id), suggested_payment=default_payment(perspective, card_id))
+        return dict(
+            card_info(card_id),
+            discounted_cost=price(perspective, card_id),
+            affordable=affordable(perspective, card_id),
+            suggested_payment=default_payment(perspective, card_id),
+        )
 
     players = []
     for player in game["players"]:
-        players.append(dict({k: deepcopy(player[k]) for k in ('id', 'name', 'tokens', 'turns')}, score=score(player), bonuses=bonuses(player), card_count=len(player['cards']), cards=[deepcopy(CARDS[c]) for c in player['cards']], reserved=[card_view(c) if viewer == player['id'] else {'hidden': True, 'level': CARDS[c]['level']} for c in player['reserved']], public_reserved=[deepcopy(CARDS[c]) for c in player.get('public_reserved', [])], nobles=[deepcopy(NOBLES[n]) for n in player['nobles']]))
-    return dict({k: deepcopy(game[k]) for k in ('id', 'revision', 'bank', 'current_player', 'turn', 'phase', 'final_round', 'winners', 'log')}, round=(game['turn'] + 1) // 2, viewer=viewer, players=players, market={level: [card_view(c) for c in row] for (level, row) in game['market'].items()}, deck_counts={level: len(deck) for (level, deck) in game['decks'].items()}, nobles=[deepcopy(NOBLES[n]) for n in game['nobles']], eligible_nobles=eligible_nobles(game) if game['phase'] != 'finished' else [], tokens_to_return=max(0, sum(game['players'][game['current_player']]['tokens'].values()) - 10), legal_actions=legal_actions(game) if viewer == game['current_player'] else {'take': [], 'buy': [], 'reserve': [], 'reserve_deck': [], 'pass': False})
+        public = player.get("public_reserved", [])
+        reserved = [
+            card_view(c) if viewer == player["id"] or c in public else {"hidden": True, "level": CARDS[c]["level"]}
+            for c in player["reserved"]
+        ]
+        players.append(
+            {
+                "id": player["id"],
+                "name": player["name"],
+                "tokens": deepcopy(player["tokens"]),
+                "turns": player["turns"],
+                "score": score(player),
+                "bonuses": bonuses(player),
+                "card_count": len(player["cards"]),
+                "cards": [card_info(c) for c in player["cards"]],
+                "reserved": reserved,
+                "public_reserved": [card_info(c) for c in public],
+                "nobles": [deepcopy(NOBLES[n]) for n in player["nobles"]],
+            }
+        )
+    return {
+        "id": game["id"],
+        "revision": game["revision"],
+        "bank": deepcopy(game["bank"]),
+        "current_player": game["current_player"],
+        "turn": game["turn"],
+        "phase": game["phase"],
+        "final_round": game["final_round"],
+        "winners": deepcopy(game["winners"]),
+        "log": deepcopy(game["log"]),
+        "round": (game["turn"] + 1) // 2,
+        "viewer": viewer,
+        "players": players,
+        "market": {level: [card_view(c) for c in row] for level, row in game["market"].items()},
+        "deck_counts": {level: len(deck) for level, deck in game["decks"].items()},
+        "nobles": [deepcopy(NOBLES[n]) for n in game["nobles"]],
+        "eligible_nobles": eligible_nobles(game) if game["phase"] != "finished" else [],
+        "tokens_to_return": max(0, sum(game["players"][game["current_player"]]["tokens"].values()) - 10),
+        "legal_actions": legal_actions(game)
+        if viewer == game["current_player"]
+        else {"take": [], "buy": [], "reserve": [], "reserve_deck": [], "pass": False},
+    }

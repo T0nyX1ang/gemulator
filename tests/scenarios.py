@@ -1,4 +1,5 @@
 """Shared valid game positions for regression checks and manual profilers."""
+
 from gemulator.catalog import CARDS, COLORS, TOKEN_COLORS
 from gemulator.engine import affordable, apply_action, new_game
 
@@ -52,30 +53,6 @@ def grant(game, player_id, card_id):
     game["players"][player_id]["cards"].append(card_id)
 
 
-def expose(game, card_id):
-    level = str(CARDS[card_id]["level"])
-    if card_id not in game["market"][level]:
-        game["decks"][level].remove(card_id)
-        game["decks"][level].append(game["market"][level][0])
-        game["market"][level][0] = card_id
-
-
-def recorded_operation(action, *followups):
-    return {"step": 1, "through_step": 1 + len(followups), "action": action,
-            "followups": list(followups), "complete": True}
-
-
-def threat_position(actor):
-    game = new_game(seed=42)
-    game["nobles"] = []
-    for card in [c for c, data in CARDS.items() if data["level"] == 1 and data["bonus"] == "blue"][:6]:
-        grant(game, actor, card)
-    for card in ("c072", "c080", "c084"):
-        grant(game, actor, card)
-    expose(game, "c052")  # Three points, discounted to zero by six blue bonuses.
-    return game
-
-
 def scarce_position(bank, actor):
     game = new_game(seed=42)
     game["current_player"] = actor
@@ -106,27 +83,10 @@ def mixed_reservation_position(owner=1):
     return apply_action(game, {"action": "reserve", "level": 1, "player_id": owner})
 
 
-def narrow_search_position(actor):
-    """A conserved 90-card position with small but nontrivial search width."""
-    game = scarce_position({"blue": 1}, actor)
-    other = game["players"][1 - actor]
-    used = set(game["players"][actor]["reserved"])
-    reserved = [card for card in CARDS if CARDS[card]["level"] == 3 and card not in used and not affordable(other, card)][:3]
-    for card in reserved:
-        row, deck = game["market"]["3"], game["decks"]["3"]
-        if card in row:
-            row[row.index(card)] = deck.pop()
-        else:
-            deck.remove(card)
-    other["reserved"] = reserved
-    other["public_reserved"] = reserved.copy()
-    return game
-
-
 def crowded_game(actor, nobles=True):
     game = new_game(seed=42)
     game["current_player"] = actor
-    game["nobles"] = ["n01", "n02"] if nobles else []
+    game["nobles"] = ["n04", "n02"] if nobles else []
     for color in COLORS:
         game["players"][actor]["tokens"][color] = 2
         game["bank"][color] -= 2
