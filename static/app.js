@@ -228,7 +228,7 @@ function actionWinRate(item) {
     : "";
 }
 
-function ratingMarkup(id, deck = false) {
+function replayRating(id, deck = false) {
   if (
     !replay ||
     replay.loading ||
@@ -236,18 +236,29 @@ function ratingMarkup(id, deck = false) {
     !showReplayScores ||
     replay.analysisStatus !== "ready"
   )
-    return "";
+    return null;
   const item = (deck ? replay.analysis.decks : replay.analysis.cards)?.[id];
-  if (!item || item.score === null || item.kind !== "action") return "";
+  return item?.kind === "action" ? item : null;
+}
+
+function cardRatingOptions(item) {
+  return Object.entries(item.alternatives || {}).sort(
+    ([a], [b]) => Number(b === item.best_action) - Number(a === item.best_action),
+  );
+}
+
+function ratingMarkup(id, deck = false) {
+  const item = replayRating(id, deck);
+  if (!item || item.score === null) return "";
   const label = deck
     ? "盲抽期望"
-    : `AI · ${item.best_action === "buy" ? "购入" : "预留"}`;
+    : item.best_action === "buy" ? "购买" : "预留";
   const ratedAction = item.alternatives?.[item.best_action] ?? item;
   const summary = `${label} ${formatActionScore(ratedAction)}`;
-  const choices = Object.entries(item.alternatives || {})
+  const choices = cardRatingOptions(item)
     .map(
       ([action, alternative]) =>
-        `${action === "buy" ? "购买" : "预留"} ${formatActionScore(alternative)}`,
+        `${action === "buy" ? "购买评分" : "预留评分"} ${formatActionScore(alternative)}`,
     )
     .join("；");
   const description =
@@ -260,6 +271,13 @@ function ratingMarkup(id, deck = false) {
     ? `<small class="ai-card-visits">${ratedAction.visits}次</small>`
     : "";
   return `<span class="ai-card-rating" title="${escapeHTML(`${summary}；${description}`)}" aria-label="${escapeHTML(summary)}"><span>${label}</span><strong>${displayScore}</strong>${visits}</span>`;
+}
+
+function purchaseCostMarkup(cost, recommended) {
+  if (!cost) return "";
+  const title = recommended ? "购买方案" : "永久加成抵扣后的费用";
+  const contents = total(cost) ? costChips(cost) : '<span class="detail-caption">无需支付宝石</span>';
+  return `<div class="detail-section-label">${title}</div><div class="detail-costs">${contents}</div>`;
 }
 
 function refreshRatingBadges() {
@@ -284,15 +302,17 @@ function refreshRatingBadges() {
     );
   $("#card-ai-details")?.remove();
   const preview = $("#card-detail .gem-card[data-card-id]");
-  const item =
-    replay?.analysisStatus === "ready" && showReplayScores && preview
-      ? replay.analysis.cards[preview.dataset.cardId]
-      : null;
-  if (item?.kind === "action") {
-    const choices = Object.entries(item.alternatives || {})
+  const item = preview ? replayRating(preview.dataset.cardId) : null;
+  const purchaseCost = $("#card-purchase-cost");
+  if (purchaseCost) {
+    const recommended = item?.alternatives?.buy?.action.payment;
+    purchaseCost.innerHTML = purchaseCostMarkup(recommended ?? focusedCard?.discounted_cost, Boolean(recommended));
+  }
+  if (item) {
+    const choices = cardRatingOptions(item)
       .map(
         ([action, value]) =>
-          `<div class="card-ai-option"><span>${action === "buy" ? "购买" : "预留"}评分：${formatActionScore(value)}</span></div>`,
+          `<div class="card-ai-option"><span>${action === "buy" ? "购买评分" : "预留评分"}：${formatActionScore(value)}</span></div>`,
       )
       .join("");
     $("#card-detail").insertAdjacentHTML(
@@ -1593,7 +1613,7 @@ function openPublicCard(cardId) {
   payment = {};
   $("#card-dialog .dialog-feedback")?.remove();
   $("#card-detail").innerHTML =
-    `<p class="eyebrow">RESERVED CARD</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><p class="detail-caption">${escapeHTML(card.description)}</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><p class="detail-caption">由${escapeHTML(owner.name)}公开预留，仅预留者可以购买。</p>`;
+    `<p class="eyebrow">RESERVED CARD</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><p class="detail-caption">${escapeHTML(card.description)}</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div id="card-purchase-cost"></div><p class="detail-caption">由${escapeHTML(owner.name)}公开预留，仅预留者可以购买。</p>`;
   showDialog("#card-dialog");
 }
 
@@ -1611,7 +1631,7 @@ function openCard(cardId) {
   const isReserved = player.reserved.some((item) => item.id === card.id);
   const hasGold = player.tokens.gold > 0;
   $("#card-detail").innerHTML =
-    `<p class="eyebrow">${isReserved ? "YOUR RESERVED CARD" : "A NEW OPPORTUNITY"}</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><p class="detail-caption">${escapeHTML(card.description)}</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div class="detail-section-label">永久加成抵扣后的费用</div><div class="detail-costs">${total(card.discounted_cost) ? costChips(card.discounted_cost) : '<span class="detail-caption">已有足够加成，可免费购入</span>'}</div>
+    `<p class="eyebrow">${isReserved ? "YOUR RESERVED CARD" : "A NEW OPPORTUNITY"}</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><p class="detail-caption">${escapeHTML(card.description)}</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div id="card-purchase-cost"></div>
     ${canBuy ? `<div class="detail-section-label">本次支付${hasGold ? " · 可调整黄金的使用方式" : ""}</div><div class="payment-grid">${TOKEN_COLORS.map((c) => `<label class="payment-control" style="${gemStyle(c)}"><span class="coin">${gemIcon(c)}</span><span>${GEMS[c].name}</span><input type="number" data-payment="${c}" aria-label="支付${GEMS[c].name}数量" min="0" max="${c === "gold" ? player.tokens.gold : Math.min(card.discounted_cost[c], player.tokens[c])}" value="${payment[c]}" ${c === "gold" || !hasGold ? "readonly" : ""}></label>`).join("")}</div><p id="payment-note" class="payment-note">${hasGold ? "减少某色支付数量，系统会用等量黄金补足。" : "费用已自动扣除永久加成。"}</p>` : '<p class="detail-caption">目前宝石不足。先收集宝石，或预留这张卡牌。</p>'}
     <div class="detail-actions"><button id="card-reserve" class="button outline" ${canReserve ? "" : "disabled"}>${isReserved ? "已经预留" : player.reserved.length >= 3 ? "预留已满" : "预留卡牌"}</button><button id="card-buy" class="button primary" ${canBuy ? "" : "disabled"}>${canBuy ? "确认购买" : "暂不可购买"}${icon("arrow")}</button></div>`;
   if (replay) {

@@ -30,7 +30,7 @@ from gemulator.ai.mcts.board import (
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, binary_model_bytes, deployment_bytes, read_state
 from gemulator.ai.mcts.model import ModelWeights
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, SearchStopped
-from gemulator.ai.runtime import LEVELS
+from gemulator.ai.runtime import LEVELS, _ratings
 from gemulator.ai.training.arena import arena
 from gemulator.ai.training.data import _collect_games, _Focus, collect, example_counts, iter_examples
 from gemulator.ai.training.evolve import _play, _promoted
@@ -135,6 +135,39 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         self.assertEqual(played["q"], report["decks"]["2"]["q"])
         self.assertAlmostEqual(played["win_probability"], (1 + played["q"]) / 2)
         self.assertEqual(sum(item["visits"] for item in report["actions"]), 14)
+
+    def test_replay_card_prefers_the_most_visited_payment_and_action(self):
+        game = engine.new_game(seed=42)
+        card = game["market"]["1"][0]
+        give_tokens(game, 0, dict(CARDS[card]["cost"], gold=1))
+
+        def rate_payments(tree, known):
+            ratings = _ratings(tree, known)
+            for item in ratings.values():
+                move = item["action"]
+                if move.get("card_id") != card:
+                    continue
+                if move["action"] == "reserve":
+                    item.update(visits=reserve_visits, q=0.4)
+                elif "payment" in move:
+                    item.update(visits=1, q=0.3)
+                else:
+                    item.update(visits=5, q=-0.2)
+            return ratings
+
+        with patch.dict(LEVELS, standard=16), patch("gemulator.ai.runtime._ratings", side_effect=rate_payments):
+            for reserve_visits, best in ((2, "buy"), (5, "reserve"), (8, "reserve")):
+                with self.subTest(reserve_visits=reserve_visits):
+                    report = analyze_position(engine.snapshot(game), "standard", model=_FixedModel())
+                    rating = report["cards"][card]
+                    purchase = rating["alternatives"]["buy"]
+                    self.assertEqual((purchase["visits"], purchase["score"]), (5, -20.0))
+                    self.assertEqual(purchase["action"]["payment"], engine.default_payment(game["players"][0], card))
+                    self.assertEqual(rating["best_action"], best)
+                    self.assertEqual(rating["score"], rating["alternatives"][best]["score"])
+                    self.assertTrue(
+                        any(item["action"].get("card_id") == card and item["score"] == 30.0 for item in report["actions"])
+                    )
 
     def test_cancelled_batch_releases_virtual_visits_before_tree_reuse(self):
         model = _BatchModel()
