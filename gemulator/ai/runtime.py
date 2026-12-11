@@ -6,6 +6,7 @@ from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.search import Decision, MCTSSearch, SearchSettings, check_cancelled
 from gemulator.catalog import COLORS
 from gemulator.compat import lru_cache, perf_counter, zip
+from gemulator.engine import default_payment
 from gemulator.rules import describe, legal_moves, public_view, reservations, reserve_needs_return
 
 LEVELS = {"standard": 400, "strong": 800, "extreme": 1600}
@@ -204,6 +205,10 @@ def _entry_probability(item):
     return -1.0 if value is None else float(value)
 
 
+def _card_action_rank(item):
+    return item["visits"], _entry_probability(item)
+
+
 def _actual(actual, known, board, ratings, view, checkmate_depths):
     if actual is None:
         return None
@@ -332,14 +337,21 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
         if cid is not None:
             card = result["cards"].setdefault(cid, {"kind": "action", "best_action": kind, "alternatives": {}})
             alternatives = card["alternatives"]
-            if kind not in alternatives or _entry_probability(item) > _entry_probability(alternatives[kind]):
+            if kind not in alternatives or _card_action_rank(item) > _card_action_rank(alternatives[kind]):
                 alternatives[kind] = item
-            top = max(alternatives, key=lambda option: _entry_probability(alternatives[option]))
-            card.update(score=alternatives[top]["score"], best_action=top)
         elif tier is not None:
             current = result["decks"].get(str(tier))
             if current is None or _entry_probability(item) > _entry_probability(current):
                 result["decks"][str(tier)] = dict(item, kind="action", expected=True, samples=stats["samples"])
+
+    for cid, card in result["cards"].items():
+        alternatives = card["alternatives"]
+        purchase = alternatives.get("buy")
+        if purchase is not None and "payment" not in purchase["action"]:
+            action = dict(purchase["action"], payment=default_payment(board["players"][actor], cid))
+            alternatives["buy"] = dict(purchase, action=action)
+        top = max(alternatives, key=lambda option: _card_action_rank(alternatives[option]))
+        card.update(score=alternatives[top]["score"], best_action=top)
 
     # A human can pick a different take/return sequence that has the exact
     # same successor. Use its representative value and keep the chosen pickup.
