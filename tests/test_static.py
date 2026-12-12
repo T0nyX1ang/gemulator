@@ -78,7 +78,25 @@ def _check_game(page, address):
     assert actual["actual_operation"]["status"] == "scored"
     assert actual["actual_operation"]["visits"] >= actual["stats"]["played_visit_floor"] == 50
     assert actual["win_rate"]["method"] == "mcts"
-    assert "胜率" in page.locator("#replay-actual-win-rate").inner_text()
+    player_row = page.locator("#replay-actual")
+    best_row = page.locator("#replay-score-best")
+    assert player_row.inner_text().startswith(page.evaluate("state.players[0].name") + "：")
+    assert best_row.inner_text().startswith("AI 建议：")
+    assert best_row.locator("xpath=preceding-sibling::*[1]").get_attribute("id") == "replay-actual"
+    for row in (player_row, best_row):
+        assert row.locator(".replay-move-score").inner_text().startswith("评分 ")
+        assert row.locator(".replay-move-win-rate").inner_text().startswith("胜率 ")
+        assert row.locator(".replay-move-visits").inner_text().startswith("访问 ")
+        assert row.evaluate("""element => {
+            const body = getComputedStyle(element);
+            return Array.from(element.querySelectorAll('.replay-move-metric')).every(metric => {
+                const style = getComputedStyle(metric);
+                const weightMatches = metric.classList.contains('replay-move-visits')
+                    ? style.fontWeight === body.fontWeight
+                    : Number(style.fontWeight) > Number(body.fontWeight);
+                return style.fontFamily === body.fontFamily && style.fontSize === body.fontSize && weightMatches;
+            });
+        }""")
     assert len(actual["decks"]) == 3 and len(actual["cards"]) == 12 and actual["take_options"]
     assert abs(sum(actual["win_rate"]["probabilities"]) - 1.0) < 1e-12
     assert "当前胜率" in page.locator("#win-rate-result").inner_text()
