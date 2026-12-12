@@ -369,9 +369,6 @@ class Application:
                 "controllers": store._controllers.copy(),
                 "ai_levels": store._ai_levels.copy(),
             }
-            if store._ai_decisions:
-                result["ai_method"] = "mcts"
-                result["ai_decisions"] = deepcopy(store._ai_decisions)
             if resume:
                 result["resume"] = {
                     "session_id": store._session_id,
@@ -386,7 +383,7 @@ class Application:
         initial.setdefault("id", uuid4().hex)
         initial.setdefault("revision", 1)
         _saved_board(initial)
-        # Retired preferences affect future moves only, not recorded searches.
+        # Translate the retired strength when restoring player preferences.
         levels = value["ai_levels"]
         if isinstance(levels, list):
             levels = ["standard" if level == "fast" else level for level in levels]
@@ -404,18 +401,7 @@ class Application:
         prepared._controllers = settings["controllers"]
         prepared._ai_levels = settings["ai_levels"]
         prepared._start_history()
-        decisions = {}
-        if value.get("ai_method") == "mcts":
-            decisions = {int(key): deepcopy(item) for key, item in value.get("ai_decisions", {}).items()}
-        if any(
-            not 1 <= key <= len(actions)
-            or not isinstance(item, dict)
-            or (item.get("level") != "fast" and item.get("level") not in LEVELS)
-            or (item.get("evaluation_source") != "turn_plan" and "score" not in item)
-            for key, item in decisions.items()
-        ):
-            raise ValueError("Invalid AI decision history")
-        for step, command in enumerate(actions, 1):
+        for command in actions:
             if not isinstance(command, dict):
                 raise ValueError("Invalid recorded action")
             command = dict(command)
@@ -424,15 +410,8 @@ class Application:
             command = validate_action(command)
             before = prepared._game
             after = apply_action(before, command)
-            prepared._record(before, after, command, ai_decision=decisions.get(step))
+            prepared._record(before, after, command)
             prepared._game = after
-        # Portable records retain compact decision metrics. Descriptions and
-        # followups come from the reconstructed rule log, never saved messages.
-        if decisions:
-            for step in range(len(prepared._turn_ends) - 1, 0, -1):
-                actor = prepared._entries[prepared._turn_ends[step]]["player_id"]
-                if prepared._last_ai.get(actor) is None:
-                    prepared._last_ai[actor] = prepared._recent_decision(step)
         resume = value.get("resume", {})
         if not isinstance(resume, dict):
             raise ValueError("Invalid session continuation")
@@ -480,7 +459,7 @@ class Application:
                 prepared._ai_running = False
             if store._analysis_job is not None:
                 store._analysis_job["event"].set()
-            for name in names + ("_ai_decisions",):
+            for name in names:
                 setattr(store, name, getattr(prepared, name))
             store._ai_job = store._analysis_job = None
             store._analysis_cache.clear()

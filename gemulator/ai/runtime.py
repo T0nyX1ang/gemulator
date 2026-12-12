@@ -209,20 +209,11 @@ def _card_action_rank(item):
     return item["visits"], _entry_probability(item)
 
 
-def _actual(actual, known, board, ratings, view, checkmate_depths):
+def _actual(actual, known, board, ratings, checkmate_depths):
     if actual is None:
         return None
     action = actual["action"].copy()
     followups = list(actual["followups"])
-    decision = actual.get("decision")
-    if decision is not None and view["viewer"] != board["current_player"]:
-        actor = view["players"][board["current_player"]]
-        if any(cid is None for _, cid in reservations(actor)):
-            decision = dict(decision, score=None, private=True)
-            decision.pop("mcts_score", None)
-            decision.pop("forced_win", None)
-            decision.pop("checkmate_depth", None)
-            decision.pop("conditional_checkmate", None)
     result = {
         "step": actual["step"],
         "through_step": actual["through_step"],
@@ -231,7 +222,6 @@ def _actual(actual, known, board, ratings, view, checkmate_depths):
         "score": None,
         "q": None,
         "win_probability": None,
-        "decision": decision,
         "status": "pending",
         "expected": action["action"] == "reserve" and "level" in action,
     }
@@ -367,7 +357,7 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
         ):
             take_options[key] = item
     result["take_options"] = list(take_options.values())
-    result["actual_operation"] = _actual(actual_operation, known, board, ratings, view, checkmate_depths)
+    result["actual_operation"] = _actual(actual_operation, known, board, ratings, checkmate_depths)
     preferred_opening = attack.pop("preferred_opening", None)
     if preferred_opening is not None and result["actual_operation"] is not None:
         result["actual_operation"]["checkmate"] = preferred_opening
