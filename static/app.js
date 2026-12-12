@@ -799,78 +799,28 @@ function usesPublicAnalysis(analysis) {
   );
 }
 
-function setReplayActualEvaluation(item) {
-  const score = $("#replay-actual-score");
-  const visits = $("#replay-actual-visits");
-  const winRate = $("#replay-actual-win-rate");
-  score.hidden = !Number.isFinite(item?.score);
-  score.textContent = score.hidden ? "" : formatReplayScore(item);
-  winRate.textContent = actionWinRate(item);
-  winRate.hidden = !winRate.textContent;
-  visits.textContent = item ? formatAIVisits(item) : "";
-  visits.hidden = !visits.textContent;
+function renderReplayMove(row, label, description, item) {
+  const score = Number.isFinite(item?.score) ? formatReplayScore(item) : "";
+  const winRate = actionWinRate(item);
+  const visits = item ? formatAIVisits(item) : "";
+  const metrics = [
+    score && `<span class="replay-move-metric replay-move-score">评分 ${escapeHTML(score)}</span>`,
+    winRate && `<span class="replay-move-metric replay-move-win-rate">${escapeHTML(winRate)}</span>`,
+    visits && `<span class="replay-move-metric replay-move-visits">${escapeHTML(visits)}</span>`,
+  ].filter(Boolean).join(" ");
+  row.innerHTML = `<strong>${escapeHTML(label)}：</strong>${escapeHTML(description)} ${metrics}`;
 }
 
-function renderActualOperation() {
-  renderWinRate();
-  const box = $("#replay-actual");
-  const entry = replay && liveState.log[replay.step + 1];
-  box.hidden = !replay || !showReplayScores || replay.loading ||
-    (!entry && (state.phase === "finished" || !replay.analysis?.win_rate));
-  setReplayActualEvaluation();
-  $("#replay-actual-note").textContent = "";
-  $("#replay-decision-context").textContent = "";
-  if (box.hidden) return;
-  if (!entry) {
-    $("#replay-actual-title").textContent = "当前局面";
-    $("#replay-actual-description").textContent = "";
-    $("#replay-actual-label").textContent = "复盘重算评分";
-    setReplayActualEvaluation(replay.analysis?.recommendation);
-    return;
-  }
-  $("#replay-actual-title").textContent = `实际下一步 · 操作 ${entry.step}`;
-  $("#replay-actual-description").textContent =
-    `${liveState.players[entry.player_id].name} · ${entry.message}`;
-  const label = $("#replay-actual-label");
-  if (replay.playing) {
-    label.textContent = "暂停回放后评估实际操作。";
-    return;
-  }
-  if (replay.analysisStatus === "error") {
-    label.textContent = "评估失败，请重新评估。";
-    return;
-  }
-  if (replay.analysisStatus !== "ready") {
-    label.textContent = `${AI_LEVEL_NAMES[replayAILevel]}正在评估实际操作…`;
-    return;
-  }
-  const actual = replay.analysis.actual_operation;
-  if (!actual || actual.step !== entry.step) {
-    label.textContent = "等待实际操作信息更新…";
-    return;
-  }
-  if (usesPublicAnalysis(replay.analysis))
-    $("#replay-decision-context").textContent = "按双方公开信息重算，未使用行动方未公开的预留手牌";
+function replayActualNote(actual, best) {
+  if (!actual) return "等待实际操作信息更新…";
   if (actual.status === "hidden") {
-    label.textContent =
-      "涉及该局面尚未公开的预留牌，无法按已知信息给出具体操作评分。";
-    return;
+    return "涉及该局面尚未公开的预留牌，无法按已知信息给出具体操作评分。";
   }
   if (actual.status === "pending") {
-    label.textContent = "等待本回合的归还或贵族选择完成后评分。";
-    return;
+    return "等待本回合的归还或贵族选择完成后评分。";
   }
-  if (actual.status === "unvisited") {
-    label.textContent = "搜索尚未访问此操作";
-    setReplayActualEvaluation(actual);
-    return;
-  }
-  if (!Number.isFinite(actual.score)) {
-    label.textContent = "当前无法评估此操作。";
-    return;
-  }
-  label.textContent = actual.expected ? "复盘重算期望评分" : "复盘重算评分";
-  setReplayActualEvaluation(actual);
+  if (actual.status === "unvisited") return "搜索尚未访问此操作";
+  if (!Number.isFinite(actual.score)) return "当前无法评估此操作。";
   const notes = [];
   if (actual.checkmate?.status === "no_checkmate") {
     notes.push(`已优先验证实战操作：${actual.checkmate.depth} 手内无必胜策略`);
@@ -879,7 +829,6 @@ function renderActualOperation() {
   }
   if (actual.expected)
     notes.push("盲抽按当时信息计算期望，不使用后来抽到的卡牌");
-  const best = replay.analysis.recommendation?.score;
   if (Number.isFinite(best)) {
     const difference = best - actual.score;
     notes.push(
@@ -888,7 +837,39 @@ function renderActualOperation() {
         : `本次行动比 AI 建议${difference > 0 ? "低" : "高"} ${Math.abs(difference).toFixed(1)} 分`,
     );
   }
-  $("#replay-actual-note").textContent = notes.join("；");
+  return notes.join(" · ");
+}
+
+function renderReplayMoves() {
+  renderWinRate();
+  const box = $("#replay-moves");
+  const available = replay && showReplayScores && !replay.loading && state.phase !== "finished";
+  const entry = available && liveState.log[replay.step + 1];
+  const analysis = available && !replay.playing && replay.analysisStatus === "ready" ? replay.analysis : null;
+  box.hidden = !entry && !analysis;
+  if (box.hidden) return;
+
+  const playerRow = $("#replay-actual");
+  const bestRow = $("#replay-score-best");
+  const recommendation = analysis?.recommendation;
+  const notes = [];
+  playerRow.hidden = !entry;
+  if (entry) {
+    const actual = analysis?.actual_operation?.step === entry.step ? analysis.actual_operation : null;
+    renderReplayMove(playerRow, liveState.players[entry.player_id].name, entry.message, actual);
+    if (analysis) notes.push(replayActualNote(actual, recommendation?.score));
+    else if (replay.playing) notes.push("暂停回放后评估实际操作。");
+    else if (replay.analysisStatus === "error") notes.push("评估失败，请重新评估。");
+    else notes.push(`${AI_LEVEL_NAMES[replayAILevel]}正在评估实际操作…`);
+  }
+  bestRow.hidden = !analysis;
+  if (analysis) {
+    renderReplayMove(bestRow, "AI 建议", recommendation?.explanation ?? "当前没有可按公开信息比较的具体行动。", recommendation);
+    if (usesPublicAnalysis(analysis)) notes.push("按双方公开信息重算，未使用行动方未公开的预留手牌");
+  }
+  const note = $("#replay-move-note");
+  note.textContent = notes.filter(Boolean).join(" · ");
+  note.hidden = !note.textContent;
 }
 
 function checkmateStepText({ action, explanation, reveal }) {
@@ -944,7 +925,7 @@ function renderCheckmateAnalysis(checkmate) {
 function renderReplayAnalysis() {
   if (!replay) return;
   renderReplayTakeValue();
-  renderActualOperation();
+  renderReplayMoves();
   $("#replay-scores-toggle").checked = showReplayScores;
   $("#replay-ai-level").value = replayAILevel;
   $("#replay-scores-retry").hidden = replay.analysisStatus !== "error";
@@ -981,9 +962,6 @@ function renderReplayAnalysis() {
     : "";
   status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · ${analysis.stats.simulations} 次模拟${publicSearch} · 已访问 ${visited}/${analysis.actions.length} 个候选 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
   $("#replay-score-result").hidden = false;
-  $("#replay-score-best").textContent = analysis.recommendation
-    ? `AI 建议：${analysis.recommendation.explanation} · 评分 ${formatActionScore(analysis.recommendation)}`
-    : "当前没有可按公开信息比较的具体行动。";
   renderCheckmateAnalysis(analysis.checkmate);
 }
 
@@ -1007,7 +985,7 @@ function invalidateReplayAnalysis() {
   }
   refreshRatingBadges();
   renderReplayTakeValue();
-  renderActualOperation();
+  renderReplayMoves();
 }
 
 function scheduleReplayAnalysis() {
