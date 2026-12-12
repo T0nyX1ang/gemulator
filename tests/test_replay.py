@@ -317,7 +317,6 @@ class GameRecordTests(unittest.TestCase):
             lambda r: r["actions"][0].update(tokens={"gold": 1}),
             lambda r: r["initial"].update(revision=True),
             lambda r: r.update(controllers=["human"]),
-            lambda r: r.update(ai_method="mcts", ai_decisions={"999": {}}),
             lambda r: r.update(ai_levels=["wrong", "standard"]),
         ):
             record = deepcopy(self.record)
@@ -368,7 +367,7 @@ class GameRecordTests(unittest.TestCase):
         self.assertEqual(response.json()["history_length"], 0)
         self.assertEqual(self.client.get("/api/replay?step=0").status_code, 200)
 
-    def test_strength_changes_keep_historical_decisions_and_compact_roundtrips(self):
+    def test_strength_changes_keep_live_summaries_and_export_current_settings(self):
         source = self.source
         state = source.request(
             "/api/new-game",
@@ -382,27 +381,24 @@ class GameRecordTests(unittest.TestCase):
         )
         for _ in range(2):
             state = source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
-        decisions = {step: source.store._ai_decisions[step] for step in (1, 2)}
+        recent = state["last_ai"]
         for levels in (["strong", "standard"], ["standard", "extreme"]):
             state = source.request("/api/ai-control", "POST", body={"revision": state["revision"], "ai_levels": levels})
-            for step, metadata in decisions.items():
-                self.assertEqual(source.store._ai_decisions[step], metadata)
+            self.assertEqual(state["last_ai"], recent)
             if levels[0] == "strong":
                 state = source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
-                decisions[3] = source.store._ai_decisions[3]
-                self.assertEqual(decisions[3]["level"], "strong")
+                recent = state["last_ai"]
+                self.assertEqual(recent[0]["level"], "strong")
         for resume in (False, True):
             record = json.loads(json.dumps(source.export_session(resume=resume)))
             self.assertEqual(record["ai_levels"], ["standard", "extreme"])
-            self.assertEqual(record["ai_decisions"]["1"]["level"], "standard")
-            self.assertEqual(record["ai_decisions"]["2"]["level"], "standard")
-            self.assertEqual(record["ai_decisions"]["3"]["level"], "strong")
+            self.assertNotIn("ai_method", record)
+            self.assertNotIn("ai_decisions", record)
             restored = Application()
             after = restored.restore_session(record)
             self.assertEqual(after["ai_levels"], state["ai_levels"])
             self.assertEqual(after["history_length"], 3)
-            for step, metadata in decisions.items():
-                self.assertEqual(restored.store._ai_decisions[step], metadata)
+            self.assertEqual(after["log"], state["log"])
 
     def test_ai_controls_between_operations_and_after_last_move_preserve_import(self):
         source = Application()
@@ -424,7 +420,7 @@ class GameRecordTests(unittest.TestCase):
         original = deepcopy(record)
         self.assertGreater(record["resume"]["revision"], record["initial"]["revision"] + len(record["actions"]))
         restored = Application()
-        self.assertEqual(restored.restore_session(record), state)
+        self.assertEqual(restored.restore_session(record), dict(state, last_ai=[None, None]))
         response = self.upload(record)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["history_length"], 2)
@@ -457,7 +453,7 @@ class GameRecordTests(unittest.TestCase):
                 self.assertEqual(self.upload(record).status_code, 422)
                 self.assertEqual(self.server.application.export_session(), before)
 
-    def test_ai_decision_metadata_survives_import_and_actual_reanalysis(self):
+    def test_ai_action_survives_import_and_actual_reanalysis(self):
         source = self.source
         state = source.request(
             "/api/new-game",
@@ -469,15 +465,14 @@ class GameRecordTests(unittest.TestCase):
                 "ai_levels": ["standard", "standard"],
             },
         )
-        source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
+        state = source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
         record = source.export_session()
         self.assertEqual(self.upload(record).status_code, 200)
-        self.assertEqual(self.server.store._ai_decisions, record["ai_decisions"])
         result = self.client.get("/api/replay-analysis?step=0&level=standard").json()
         actual = result["actual_operation"]
         self.assertEqual(actual["status"], "scored")
-        self.assertEqual(actual["decision"]["simulations"], 400)
-        self.assertEqual(actual["decision"]["score"], record["ai_decisions"][1]["score"])
+        self.assertNotIn("decision", actual)
+        self.assertEqual(actual["action"], state["log"][1]["action"])
         self.assertGreaterEqual(actual["visits"], 50)
         self.assertEqual(actual["score"], round(100 * actual["q"], 2))
 
@@ -512,7 +507,6 @@ class GameRecordTests(unittest.TestCase):
             lambda r: r["actions"][1].update(player_id=0),
             lambda r: r["actions"].append({"action": "pass"}),
             lambda r: r["initial"]["bank"].update(white=99),
-            lambda r: r.update(ai_method="mcts", ai_decisions={"999": {}}),
             lambda r: r.update(resume={"revision": 0}),
             lambda r: r.update(resume={"ai_running": []}),
             lambda r: r.update(actions={}),
@@ -523,7 +517,7 @@ class GameRecordTests(unittest.TestCase):
             self.assertEqual(response.status_code, 422, response.text)
             self.assertEqual(self.server.application.export_session(), before)
 
-    def test_incremental_autosave_preserves_live_control_revision_and_full_ai_metadata(self):
+    def test_incremental_autosave_preserves_live_control_and_revision(self):
         source = Application()
         state = source.request(
             "/api/new-game",
@@ -536,21 +530,11 @@ class GameRecordTests(unittest.TestCase):
         state = source.request("/api/ai-control", "POST", body={"revision": state["revision"], "running": False})
         saved = json.loads(json.dumps(source.export_session()))
         self.assertEqual(saved["schema"], 3)
-        self.assertEqual(saved["ai_method"], "mcts")
         self.assertNotIn("last_ai", saved["resume"])
         restored = Application()
-        self.assertEqual(restored.restore_session(saved), state)
-        self.assertEqual(restored.store._ai_decisions, source.store._ai_decisions)
-        portable = source.request("/api/record/export")
-        imported = Application()
-        imported.request("/api/record/import", "POST", body={"revision": 1, "record": portable})
-        self.assertEqual(imported.store._ai_decisions, source.store._ai_decisions)
-        recent = state["last_ai"]
-        if not isinstance(recent, list) or recent[1] is None:
-            self.fail("The state must include the second player's latest AI decision.")
-        self.assertEqual(imported.store._last_ai[1]["stats"]["value"], recent[1]["stats"]["value"])
+        self.assertEqual(restored.restore_session(saved), dict(state, last_ai=[None, None]))
 
-    def test_retired_ai_strength_is_migrated_without_changing_the_recorded_budget(self):
+    def test_retired_ai_strength_is_migrated_and_historical_scores_are_skipped(self):
         record = deepcopy(self.record)
         decision = {"level": "fast", "simulations": 100, "score": 13.2}
         record.update(
@@ -561,17 +545,16 @@ class GameRecordTests(unittest.TestCase):
         state = response.json()
         self.assertEqual(state["ai_levels"], ["standard", "strong"])
         self.assertEqual(state["history_length"], 3)
-        self.assertEqual(state["last_ai"][0]["stats"]["simulations"], 100)
+        self.assertEqual(state["last_ai"], [None, None])
         saved = self.client.get("/api/record/export").json()
-        self.assertEqual(saved["ai_decisions"]["1"], decision)
+        self.assertNotIn("ai_decisions", saved)
 
-    def test_import_rebuilds_the_board_and_discards_non_mcts_scores(self):
+    def test_import_rebuilds_the_board_and_ignores_invalid_legacy_ai_fields(self):
         record = deepcopy(self.record)
-        record["ai_decisions"] = {"1": {"score": 2401}}
+        record.update(ai_method="mcts", ai_decisions={"999": {"score": 2401}})
         after = self.upload(record)
         self.assertEqual(after.status_code, 200)
         self.assertEqual(after.json()["history_length"], 3)
-        self.assertFalse(self.server.store._ai_decisions)
         self.assertEqual(self.client.get("/api/record/export").json(), self.record)
 
 

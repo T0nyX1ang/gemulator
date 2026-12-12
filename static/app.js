@@ -849,32 +849,8 @@ function renderActualOperation() {
     label.textContent = "等待实际操作信息更新…";
     return;
   }
-  const recorded = actual.decision;
-  const context = [];
-  if (recorded) {
-    const parts = [AI_LEVEL_NAMES[recorded.level] || "旧版思考"];
-    if (recorded.conditional_checkmate) parts.push("当时判断为乐观胜势（略过对手购买盲订牌的应手）");
-    if (Number.isFinite(recorded.simulations))
-      parts.push(`${recorded.simulations} 次模拟`);
-    if (Number.isFinite(recorded.score))
-      parts.push(`当时估值 ${formatAIScore(recorded.score)}`);
-    if (recorded.private) parts.push("当时估值涉及未公开手牌，仅向行动方展示");
-    context.push(`实战搜索记录：${parts.join(" · ")}`);
-    if (
-      recorded.level !== replay.analysis.level ||
-      (Number.isFinite(recorded.simulations) &&
-        recorded.simulations !== replay.analysis.stats.simulations)
-    ) {
-      context.push(
-        `本次复盘：${AI_LEVEL_NAMES[replay.analysis.level]} · ${replay.analysis.stats.simulations} 次模拟`,
-      );
-    }
-  } else if (liveState.controllers?.[entry.player_id] === "ai") {
-    context.push("此操作未保存实战搜索明细，当前评分为复盘重新计算");
-  }
   if (usesPublicAnalysis(replay.analysis))
-    context.push("按双方公开信息重算，未使用行动方未公开的预留手牌");
-  $("#replay-decision-context").textContent = context.join("；");
+    $("#replay-decision-context").textContent = "按双方公开信息重算，未使用行动方未公开的预留手牌";
   if (actual.status === "hidden") {
     label.textContent =
       "涉及该局面尚未公开的预留牌，无法按已知信息给出具体操作评分。";
@@ -908,8 +884,8 @@ function renderActualOperation() {
     const difference = best - actual.score;
     notes.push(
       Math.abs(difference) < 0.05
-        ? "本次复盘中与 AI 建议评分一致"
-        : `本次复盘中比 AI 建议${difference > 0 ? "低" : "高"} ${Math.abs(difference).toFixed(1)}`,
+        ? "本次行动与 AI 建议一致"
+        : `本次行动比 AI 建议${difference > 0 ? "低" : "高"} ${Math.abs(difference).toFixed(1)} 分`,
     );
   }
   $("#replay-actual-note").textContent = notes.join("；");

@@ -54,9 +54,8 @@ class GameStore:
         self._history = [self._board(self._game)]
         self._entries = [{"step": 0, "turn": 1, "player_id": None, "action": None, "message": self._game["log"][0]["message"]}]
         self._turn_ends = [0]
-        self._ai_decisions = {}
 
-    def _record(self, before, after, command, *, ai_decision=None):
+    def _record(self, before, after, command):
         action = deepcopy(
             {
                 key: value
@@ -87,8 +86,6 @@ class GameStore:
             self._turn_ends[-1] = raw_step
         else:
             self._turn_ends.append(raw_step)
-        if ai_decision is not None:
-            self._ai_decisions[raw_step] = deepcopy(ai_decision)
         # The last position may already be cached without a subsequent action.
         # A recorded return/noble also completes earlier operations in this turn.
         affected = (len(self._turn_ends) - 2, len(self._turn_ends) - 1)
@@ -199,31 +196,26 @@ class GameStore:
             "through_step": step + 1,
             "action": deepcopy(self._entries[first]["action"]),
             "followups": [deepcopy(self._entries[i]["action"]) for i in range(first + 1, through + 1)],
-            "decision": deepcopy(self._ai_decisions.get(first)),
             "complete": after["phase"] == "finished" or after["current_player"] != before["current_player"],
         }
 
-    def _recent_decision(self, step):
+    def _recent_decision(self, step, level, stats, previous):
         actual = self._actual_operation(step - 1)
         if actual is None:
             return None
         action = actual["action"]
         if actual["followups"]:
             action = dict(action, followups=actual["followups"])
-        first, end = self._turn_ends[step - 1] + 1, self._turn_ends[step]
-        stats = actual["decision"] or deepcopy(self._ai_decisions.get(end))
-        if stats is None or stats.get("evaluation_source") == "turn_plan":
-            return None
-        if actual["decision"] is not None:
-            for index in range(first + 1, end + 1):
-                followup = self._ai_decisions.get(index, {})
-                for key in ("nodes", "simulations", "elapsed_ms"):
-                    value = followup.get(key)
-                    if type(value) is int:
-                        prior = stats.get(key)
-                        stats[key] = (prior if type(prior) is int else 0) + value
-        level = stats.pop("level")
-        stats.update(method=stats.get("method", "mcts"), value=stats.pop("score"))
+        if previous is not None:
+            level = previous["level"]
+            combined = previous["stats"].copy()
+            for key in ("nodes", "simulations", "elapsed_ms"):
+                value = stats.get(key)
+                if type(value) is int:
+                    prior = combined.get(key)
+                    combined[key] = (prior if type(prior) is int else 0) + value
+            stats = combined
+        first = self._turn_ends[step - 1] + 1
         explanation = explain_action(
             action,
             self._history[first - 1],
@@ -426,16 +418,14 @@ class GameStore:
                 "conditional_checkmate",
                 "mcts_score",
             )
-            metadata = {key: stats[key] for key in keys if key in stats}
-            if stats.get("method") == "checkmate":
-                metadata["method"] = "checkmate"
-            metadata.update(level=level, score=stats.get("value"))
-            for step, (before, after, command) in enumerate(transitions):
-                if step:
-                    metadata = {"level": level, "evaluation_source": "turn_plan"}
-                self._record(before, after, command, ai_decision=metadata)
+            summary = {key: stats[key] for key in keys if key in stats}
+            summary.update(method=stats.get("method", "mcts"), value=stats.get("value"))
+            continuing = self._game["phase"] in ("return_tokens", "choose_noble")
+            previous = self._last_ai.get(actor) if continuing else None
+            for before, after, command in transitions:
+                self._record(before, after, command)
             self._game = transitions[-1][1]
-            self._last_ai[actor] = self._recent_decision(len(self._turn_ends) - 1)
+            self._last_ai[actor] = self._recent_decision(len(self._turn_ends) - 1, level, summary, previous)
             self._ai_job = None
             return self._view()
 
