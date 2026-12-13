@@ -13,7 +13,7 @@ from threading import Thread
 from urllib.parse import urlsplit
 
 from build_static import ROOT, build
-from gemulator.ai.backend.browser import _policy_request
+from gemulator.ai.backend.browser import _CARD_TABLE, _entity_request, _policy_request
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.board import encode_entity_board, entity_inputs, noble_entities
 from gemulator.catalog import COLORS
@@ -61,13 +61,23 @@ def _check_batched_predictions(page):
         slots = noble_slots(game)
         actions = action_indices(game, legal_moves(game), slots)
         nobles = noble_entities(game, slots)
-        entities = json.dumps(entity_inputs(encode_entity_board(game)))
-        inputs.append((_policy_request(actions, nobles), entities))
+        state = encode_entity_board(game)
+        entities = json.dumps(entity_inputs(state))
+        compact = _entity_request(state)
+        inputs.append((_policy_request(actions, nobles), entities, compact))
     # Same board, different legal actions.
-    inputs.append((_policy_request(actions[:1], nobles), entities))
+    inputs.append((_policy_request(actions[:1], nobles), entities, compact))
     assert page.evaluate(
-        """async inputs => {
-        const {createPredictor, loadSimd} = await import('./inference.mjs');
+        """async ([inputs, table]) => {
+        const {createPredictor, expandEntities, loadSimd} = await import('./inference.mjs');
+        const identical = (a, b) => Array.isArray(a)
+            ? a.length === b.length && a.every((x, i) => identical(x, b[i]))
+            : Object.is(a, b);
+        for (const [, full, compact] of inputs) {
+            if (!identical(JSON.parse(full), expandEntities(JSON.parse(compact), table))) {
+                throw Error('Compact input changed a feature');
+            }
+        }
         const weights = await fetch('./model.bin.gz');
         const buffer = await new Response(weights.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
         const single = createPredictor(buffer);
@@ -83,7 +93,7 @@ def _check_batched_predictions(page):
             // Vary board boundaries and order, then exercise duplicate and cached inputs.
             return [[0,1,2,3,4,5,6,7], [7,8,8,0], [6], [7,6,0,8,1]].every((indices, batch) => {
                 const suffix = batch === 3 ? ' ' : '';
-                const results = batched.batch(indices.map(i => inputs[i][0]), indices.map(i => inputs[i][1] + suffix));
+                const results = batched.batch(indices.map(i => inputs[i][0]), indices.map(i => inputs[i][2] + suffix), table);
                 return results.length === indices.length && results.every((result, i) => result === expected[indices[i]]);
             });
         };
@@ -100,7 +110,7 @@ def _check_batched_predictions(page):
         }
         return true;
     }""",
-        inputs,
+        [inputs, _CARD_TABLE],
     )
 
 

@@ -267,6 +267,18 @@ function attention(qkv, query, result, ratings) {
   return result;
 }
 
+// Restore the same rows as entity_inputs using only lookup and transposition.
+export function expandEntities([ids, nobles, base, levels, gaps, decks, summary], cardTable) {
+  const cards = ids.map(id => cardTable[id]);
+  const costs = cards.map(row => row[0]);
+  const bonuses = cards.map(row => row[1]);
+  const features = cards.map(row => row[2]);
+  const requirements = nobles.map(row => row.slice(1));
+  const columns = [...base, ...costs, ...bonuses, ...requirements, ...levels, ...gaps];
+  const colors = [0, 1, 2, 3, 4].map(i => columns.map(row => row[i]));
+  return [colors, features, costs, bonuses, nobles, requirements, decks, [summary]];
+}
+
 function createEntityContext(read, affine, simd) {
   const [colorEncoder, cardEncoder, nobleEncoder, deckEncoder, globalEncoder] =
     Array.from({ length: 5 }, () => [affine(), affine()]);
@@ -340,10 +352,11 @@ function createEntityContext(read, affine, simd) {
     return { entities, slots };
   }
 
-  return (batch) => {
+  return (batch, cardTable) => {
     const rows = [], ranges = [], outputs = [];
     for (const { entities, needed } of batch) {
-      const board = embed(JSON.parse(entities));
+      const input = JSON.parse(entities);
+      const board = embed(cardTable ? expandEntities(input, cardTable) : input);
       const start = rows.length;
       rows.push(...board.entities);
       board.slots.forEach((slot, i) => {
@@ -506,7 +519,7 @@ export function createPredictor(buffer, simdModule = null) {
   function predict(request, entities) {
     return predict.batch([request], [entities])[0];
   }
-  predict.batch = (requests, entities) => {
+  predict.batch = (requests, entities, cardTable) => {
     if (requests.length !== entities.length || requests.length > 8) throw new RangeError("Invalid prediction batch");
     const pending = [];
     const entries = requests.map((request, i) => {
@@ -520,7 +533,7 @@ export function createPredictor(buffer, simdModule = null) {
       return job;
     });
     if (pending.length) {
-      const contexts = encode(pending);
+      const contexts = encode(pending, cardTable);
       pending.forEach((job, i) => {
         const { request, entities } = job;
         job.result = score(job.policy, contexts[i]);

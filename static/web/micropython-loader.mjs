@@ -15,8 +15,11 @@ async function preparePredictor() {
   predict = createPredictor(buffer, simd);
 }
 
-globalThis.gemulatorPredictBatch = (requests, entities) =>
-  "[" + predict.batch(requests.split("\n"), entities.split("\n")).join(",") + "]";
+let cardTable;
+globalThis.gemulatorPredictBatch = (requests, entities, cards) => {
+  if (cards) cardTable = JSON.parse(cards);
+  return "[" + predict.batch(requests.split("\n"), entities.split("\n"), cardTable).join(",") + "]";
+};
 
 export async function loadMicroPython(options) {
   if (new URL(import.meta.url).searchParams.has("inference") && !predict) await preparePredictor();
