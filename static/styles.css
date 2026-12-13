@@ -13,6 +13,7 @@
   --black: #535b60;
   --emerald: #5a8e71;
   --radius: 12px;
+  --control-height: 40px;
   --card-ratio: 8 / 9;
   font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
   color: var(--ink);
@@ -222,13 +223,31 @@ svg use {
   display: inline;
 }
 
+.ai-toolbar,
+.replay-toolbar {
+  --control-height: 35px;
+}
+
+select,
+.new-game-modal input,
+.new-game-modal .primary,
+.ai-toolbar .button,
+.replay-toolbar .button {
+  height: var(--control-height);
+}
+
 select {
+  -webkit-appearance: none;
+  appearance: none;
   min-width: 0;
-  min-height: 35px;
-  padding: 7px;
+  margin: 0;
+  padding: 0 26px 0 8px;
   border: 1px solid var(--border-color, #d7ddcc);
   border-radius: 6px;
-  background: var(--surface-elevated, #f8f9f0);
+  background:
+    linear-gradient(45deg, transparent 50%, currentColor 50%) right 13px center / 4px 4px no-repeat,
+    linear-gradient(135deg, currentColor 50%, transparent 50%) right 9px center / 4px 4px no-repeat,
+    var(--surface-elevated, #f8f9f0);
   color: var(--text-strong, #4d6745);
   font: inherit;
   font-size: 10px;
@@ -291,7 +310,7 @@ select:focus-visible {
   padding: 11px 16px;
   font-size: 12px;
   font-weight: 500;
-  min-height: 40px;
+  min-height: var(--control-height);
   transition:
     background 0.18s,
     transform 0.18s;
@@ -2688,8 +2707,7 @@ select:focus-visible {
 
 .ai-toolbar .button {
   font-size: 11px;
-  min-height: 35px;
-  padding: 8px 13px;
+  padding: 0 13px;
   white-space: nowrap;
 }
 
@@ -2875,8 +2893,7 @@ select:focus-visible {
 
 .replay-toolbar .button {
   font-size: 11px;
-  padding: 8px 12px;
-  min-height: 34px;
+  padding: 0 12px;
 }
 
 .replay-navigation {
@@ -3594,7 +3611,7 @@ select:focus-visible {
 
   .replay-toolbar .button {
     font-size: 10px;
-    padding: 7px 8px;
+    padding: 0 8px;
   }
 
   .replay-navigation {
@@ -3701,18 +3718,17 @@ select:focus-visible {
   padding: 0;
   border-radius: 50%;
   font-size: clamp(9px, 12cqw, 17px);
-  font-variant-numeric: lining-nums tabular-nums;
   text-align: center;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
 
-@supports (text-box: trim-both cap alphabetic) {
-  .gem-card .card-cost .cost-chip[data-color] {
-    display: block;
-    align-content: center;
-    text-box: trim-both cap alphabetic;
-  }
+.gem-card .card-cost .cost-chip svg {
+  width: 100%;
+  height: 100%;
+  color: inherit;
+  fill: currentColor;
+  overflow: visible;
 }
 
 .market .gem-card .card-center {
