@@ -40,6 +40,8 @@ uv run --no-dev python serve_static.py
 
 发布 `dist/static/` 的内容即可，或使用 `dist/static.zip`。静态版在浏览器工作线程里用 MicroPython 执行规则和搜索，用 JavaScript 执行模型推理。可用 `build_static.py --ai-model 路径` 更换打包权重。
 
+打包时自动生成 `simd.wasm`，无需额外安装编译器。静态版优先使用 WebAssembly SIMD 加速 FP64 批量矩阵乘法、单向量投影和注意力计算。浏览器不支持 SIMD 或内核加载失败时，自动回退到 JavaScript FP64。两条路径都支持每批最多 8 个局面。静态版仍需要浏览器支持基础 WebAssembly 才能运行 MicroPython。
+
 ## AI 对战与复盘
 
 ### MCTS

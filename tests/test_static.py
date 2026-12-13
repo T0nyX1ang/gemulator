@@ -63,20 +63,42 @@ def _check_batched_predictions(page):
         nobles = noble_entities(game, slots)
         entities = json.dumps(entity_inputs(encode_entity_board(game)))
         inputs.append((_policy_request(actions, nobles), entities))
-    # Same board, different legal actions. Mix cache hits and duplicates into both batches.
+    # Same board, different legal actions.
     inputs.append((_policy_request(actions[:1], nobles), entities))
     assert page.evaluate(
         """async inputs => {
-        const {createPredictor} = await import('./inference.mjs');
+        const {createPredictor, loadSimd} = await import('./inference.mjs');
         const weights = await fetch('./model.bin.gz');
         const buffer = await new Response(weights.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
         const single = createPredictor(buffer);
-        const batched = createPredictor(buffer);
         const expected = inputs.map(([request, entities]) => single(request, entities));
-        return [[0, 6, 7, 1, 0, 8, 2, 3], [7, 4, 6, 5]].every(indices => {
-            const results = batched.batch(indices.map(i => inputs[i][0]), indices.map(i => inputs[i][1]));
-            return results.length === indices.length && results.every((result, i) => result === expected[indices[i]]);
-        });
+        const simd = await loadSimd();
+        if (!simd) throw Error('Missing SIMD kernel in generated site');
+        const exports = new Set(WebAssembly.Module.exports(simd).map(item => item.name));
+        for (const name of ['m96_288', 's96_96', 's96_32', 'scores', 'values']) {
+            if (!exports.has(name)) throw Error('Missing SIMD export ' + name);
+        }
+        const check = module => {
+            const batched = createPredictor(buffer, module);
+            // Vary board boundaries and order, then exercise duplicate and cached inputs.
+            return [[0,1,2,3,4,5,6,7], [7,8,8,0], [6], [7,6,0,8,1]].every((indices, batch) => {
+                const suffix = batch === 3 ? ' ' : '';
+                const results = batched.batch(indices.map(i => inputs[i][0]), indices.map(i => inputs[i][1] + suffix));
+                return results.length === indices.length && results.every((result, i) => result === expected[indices[i]]);
+            });
+        };
+        if (!check(simd)) throw Error('SIMD differs from scalar FP64');
+        const originalFetch = globalThis.fetch;
+        try {
+            for (const response of [new Response(null, {status: 404}), new Response('invalid wasm')]) {
+                globalThis.fetch = async () => response;
+                const fallback = await loadSimd();
+                if (fallback !== null || !check(fallback)) throw Error('FP64 fallback failed');
+            }
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
+        return true;
     }""",
         inputs,
     )

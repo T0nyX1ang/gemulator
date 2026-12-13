@@ -87,10 +87,160 @@ def checked_output(output):
     return output
 
 
+# Assemble the FP64 SIMD kernel at build time without a WebAssembly toolchain.
+SIMD_BATCH = ((96, 96), (96, 288), (288, 96))
+SIMD_SINGLE = ((50, 96), (29, 96), (11, 96), (96, 96), (96, 48), (96, 32), (134, 32), (102, 32))
+F64 = 8
+HEAD_WIDTH = 24
+QKV_STRIDE = 3 * 96 * F64
+
+
+def _leb(value, signed=False):
+    """Wasm indices use unsigned LEB128, i32.const uses signed LEB128."""
+    if value < (64 if signed else 128):
+        return bytes([value])
+    return bytes([128 | (value & 127)]) + _leb(value >> 7, signed)
+
+
+def _sized(data):
+    return _leb(len(data)) + data
+
+
+def _section(tag, data):
+    return bytes([tag]) + _sized(data)
+
+
+def _get(index):
+    return b"\x20" + _leb(index)
+
+
+def _set(index):
+    return b"\x21" + _leb(index)
+
+
+def _const(value):
+    return b"\x41" + _leb(value, signed=True)
+
+
+def _advance(index, count):
+    return _get(index) + _const(count) + ADD + _set(index)
+
+
+def _load(index, pair):
+    return _get(index) + b"\xfd\x00\x04" + _leb(16 * pair)  # v128.load
+
+
+ADD, MUL = b"\x6a", b"\x6c"
+LOOP = b"\x03\x40"
+REPEAT_IF_LESS = b"\x49\x0d\x00\x0b"  # i32.lt_u, br_if 0, end
+F64X2_MUL, F64X2_ADD = b"\xfd\xf2\x01", b"\xfd\xf0\x01"
+
+
+def _projection(inputs, outputs, rows, pairs):
+    # Three i32 arguments followed by six i32 locals. All offsets are bytes.
+    weights, count, output, column, src, dst, cursor, tile_end, src_end = range(9)
+    first_acc = 9
+    tile_bytes = pairs * 2 * F64
+    scalar = first_acc + rows * pairs
+    vector = scalar + 1
+    code = bytearray(b"\x02\x06\x7f" + _leb(rows * pairs + 1 + pairs) + b"\x7b")
+
+    def acc(row, pair):
+        return first_acc + row * pairs + pair
+
+    # Each packed tile starts with its biases.
+    code += _get(count) + _const(inputs * F64) + MUL + _set(src_end)
+    code += LOOP
+    code += _get(weights) + _const((inputs + 1) * tile_bytes) + ADD + _set(tile_end)
+    code += _const(0) + _set(src) + _get(output) + _get(column) + ADD + _set(dst)
+
+    # The caller reserves space for a partial last tile.
+    code += LOOP
+    for pair in range(pairs):
+        for row in range(rows):
+            code += _load(weights, pair) + _set(acc(row, pair))
+    code += _get(weights) + _const(tile_bytes) + ADD + _set(cursor)
+
+    # Keep the JS dot product order in both lanes, with separate mul and add.
+    code += LOOP
+    for pair in range(pairs):
+        code += _load(cursor, pair) + _set(vector + pair)
+    for row in range(rows):
+        code += _get(src) + b"\xfd\x0a\x03" + _leb(row * inputs * F64) + _set(scalar)  # v128.load64_splat
+        for pair in range(pairs):
+            index = acc(row, pair)
+            code += _get(index) + _get(vector + pair) + _get(scalar) + F64X2_MUL + F64X2_ADD + _set(index)
+    code += _advance(src, F64) + _advance(cursor, tile_bytes) + _get(cursor) + _get(tile_end) + REPEAT_IF_LESS
+
+    for row in range(rows):
+        for pair in range(pairs):
+            offset = (row * outputs + 2 * pair) * F64
+            code += _get(dst) + _get(acc(row, pair)) + b"\xfd\x0b\x04" + _leb(offset)  # v128.store
+    code += _advance(dst, rows * outputs * F64) + _advance(src, (rows - 1) * inputs * F64)
+    code += _get(src) + _get(src_end) + REPEAT_IF_LESS
+    code += _get(tile_end) + _set(weights) + _advance(column, tile_bytes)
+    code += _get(column) + _const(outputs * F64) + REPEAT_IF_LESS
+    return _sized(code + b"\x0b")
+
+
+def _attention_scores():
+    """Dot one query with two keys at a time, writing scores at byte zero."""
+    key, end, query, dst, second, acc = range(6)
+    code = bytearray(b"\x02\x02\x7f\x01\x7b")  # two i32 locals and one v128
+    code += LOOP
+    # Duplicate an odd final key rather than reading a key from the next board.
+    code += _get(key) + _const(QKV_STRIDE) + ADD + _set(second)
+    code += _get(second) + _get(key) + _get(second) + _get(end) + b"\x49\x1b" + _set(second)  # lt_u, select
+    code += b"\xfd\x0c" + bytes(16) + _set(acc)  # v128.const zero
+    for offset in range(0, HEAD_WIDTH * F64, F64):
+        code += _get(acc) + _get(query) + b"\xfd\x0a\x03" + _leb(offset)
+        code += _get(second) + _get(key) + b"\xfd\x0a\x03" + _leb(offset)
+        code += b"\xfd\x57\x03" + _leb(offset) + b"\x01"  # v128.load64_lane 1
+        code += F64X2_MUL + F64X2_ADD + _set(acc)
+    code += _get(dst) + _get(acc) + b"\xfd\x0b\x04\x00"
+    code += _advance(dst, 16) + _advance(key, 2 * QKV_STRIDE) + _get(key) + _get(end) + REPEAT_IF_LESS
+    return _sized(code + b"\x0b")
+
+
+def _attention_values():
+    """Sum values in board order using the probabilities at byte zero."""
+    value, end, dst, probability, scalar = range(5)
+    pairs = HEAD_WIDTH // 2
+    code = bytearray(b"\x02\x01\x7f" + _leb(1 + pairs) + b"\x7b")
+    code += LOOP + _get(probability) + b"\xfd\x0a\x03\x00" + _set(scalar)
+    for pair in range(pairs):
+        acc = 5 + pair  # Wasm locals start at zero.
+        code += _get(acc) + _get(scalar) + _load(value, pair) + F64X2_MUL + F64X2_ADD + _set(acc)
+    code += _advance(probability, F64) + _advance(value, QKV_STRIDE) + _get(value) + _get(end) + REPEAT_IF_LESS
+    for pair in range(pairs):
+        code += _get(dst) + _get(5 + pair) + b"\xfd\x0b\x04" + _leb(16 * pair)
+    return _sized(code + b"\x0b")
+
+
+def build_simd():
+    """All kernels take three i32 parameters and write to shared scratch memory."""
+    functions = {f"m{i}_{o}": _projection(i, o, 3, 3) for i, o in SIMD_BATCH}
+    functions.update({f"s{i}_{o}": _projection(i, o, 1, 4) for i, o in SIMD_SINGLE})
+    functions.update(scores=_attention_scores(), values=_attention_values())
+    count = len(functions)
+    exports = _sized(b"memory") + b"\x02\x00"
+    for index, name in enumerate(functions):
+        exports += _sized(name.encode()) + b"\x00" + _leb(index)
+    return (
+        b"\0asm\x01\0\0\0"
+        + _section(1, b"\x01\x60\x03\x7f\x7f\x7f\x00")
+        + _section(3, _leb(count) + bytes(count))
+        + _section(5, b"\x01\x00" + _leb(80))  # 5 MiB for inputs, outputs and packed weights
+        + _section(7, _leb(count + 1) + exports)
+        + _section(10, _leb(count) + b"".join(functions.values()))
+    )
+
+
 def render(output, model_path):
     if not output.is_dir():
         output.mkdir(parents=True)
     (output / "model.bin.gz").write_bytes(deployment_bytes(model_path))
+    (output / "simd.wasm").write_bytes(build_simd())
     files = {}
     # Only the browser runtime is needed; model packing happens on the host.
     names = (

@@ -12,7 +12,9 @@ function linearRow({ inputs, weights, bias }, row, source) {
   return sum;
 }
 
-function linear({ inputs, outputs, weights, bias }, source, result = new Float64Array(outputs)) {
+function linear(matrix, source, result = new Float64Array(matrix.outputs)) {
+  const { inputs, outputs, weights, bias, simd } = matrix;
+  if (simd && simd.project(matrix, source, result, true)) return result;
   let row = 0;
   for (; row + 3 < outputs; row += 4) {
     const offset0 = row * inputs;
@@ -44,7 +46,113 @@ function linear({ inputs, outputs, weights, bias }, source, result = new Float64
   return result;
 }
 
+// Only inference workers need the optional kernel. ArrayBuffer also works on
+// static hosts that don't serve .wasm with the WebAssembly MIME type.
+export async function loadSimd() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(new URL("./simd.wasm", import.meta.url), { signal: controller.signal });
+    if (!response.ok) return null;
+    return await WebAssembly.compile(await response.arrayBuffer());
+  } catch {
+    // Missing asset, blocked compilation or a browser without f64x2.
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function createSimd(module) {
+  if (!module) return null;
+  let kernel, heap;
+  try {
+    kernel = new WebAssembly.Instance(module).exports;
+    heap = new Float64Array(kernel.memory.buffer);
+  } catch {
+    return null;
+  }
+
+  // One scratch input and output region per predictor. The kernel rounds up
+  // to three rows, so even a partial tile fits in the 8 * 30 reserved rows.
+  const maxRows = 8 * 30;
+  const stride = 3 * WIDTH;
+  const output = maxRows * stride;
+  const bytes = heap.BYTES_PER_ELEMENT;
+  let next = 2 * output;
+  const singleTiles = new WeakMap(), batchTiles = new WeakMap();
+  const views = new Map();
+  let disabled = false;
+  let lastBatch = null;
+
+  function project(matrix, sources, results, single = false) {
+    lastBatch = null;
+    const count = single ? 1 : sources.length;
+    if (disabled || count > maxRows) return false;
+    const { inputs, outputs, weights, bias } = matrix;
+    const packed = single ? singleTiles : batchTiles;
+    let projection = packed.get(matrix);
+    if (!projection) {
+      const columns = single ? 8 : 6;
+      const run = kernel[`${single ? "s" : "m"}${inputs}_${outputs}`];
+      if (!run || next + (inputs + 1) * outputs > heap.length) return false;
+      if (!views.has(outputs)) views.set(outputs, []);
+      projection = { run, base: next * bytes, rows: views.get(outputs) };
+      // Each tile starts with its biases, followed by weights in input order.
+      for (let j = 0; j < outputs; j += columns) {
+        for (let c = 0; c < columns; c++) heap[next++] = bias[j + c];
+        for (let k = 0; k < inputs; k++) {
+          for (let c = 0; c < columns; c++) heap[next++] = weights[(j + c) * inputs + k];
+        }
+      }
+      packed.set(matrix, projection);
+    }
+    if (single) heap.set(sources);
+    else for (let i = 0; i < count; i++) heap.set(sources[i], i * inputs);
+    try {
+      projection.run(projection.base, count, output * bytes);
+    } catch (error) {
+      if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+      disabled = true;
+      return false;
+    }
+    for (let i = 0; i < count; i++) {
+      const start = output + i * outputs;
+      const target = single ? results : results[i];
+      target.set(projection.rows[i] ??= heap.subarray(start, start + outputs));
+    }
+    if (!single) lastBatch = results;
+    return true;
+  }
+
+  // The QKV projection is still in the output region. Reuse its input
+  // region for up to 30 scores and one 96-element attention result.
+  const vector = heap.subarray(32, 32 + WIDTH);
+  function attend(qkv, start, end, index, result) {
+    if (disabled || lastBatch !== qkv || !kernel.scores || !kernel.values) return false;
+    const length = end - start;
+    try {
+      for (let h = 0; h < WIDTH; h += HEAD_WIDTH) {
+        const key = output + start * stride + h + WIDTH;
+        const query = output + index * stride + h;
+        const stop = key + length * stride;
+        kernel.scores(key * bytes, stop * bytes, query * bytes);
+        attentionProbabilities(heap, length);
+        kernel.values((key + WIDTH) * bytes, (stop + WIDTH) * bytes, (32 + h) * bytes);
+      }
+    } catch (error) {
+      if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+      disabled = true;
+      return false;
+    }
+    result.set(vector);
+    return true;
+  }
+  return { project, attend };
+}
+
 function linearMany(matrix, sources) {
+  if (!sources.length) return [];
   const { inputs, outputs, weights, bias } = matrix;
   const grouped = sources.length - sources.length % 4;
   // Two outputs share four inputs. Preserve the summation order of linear().
@@ -53,6 +161,7 @@ function linearMany(matrix, sources) {
   const rows = matrix.rows ??= [];
   while (rows.length < sources.length) rows.push(new Float64Array(outputs));
   const results = rows.slice(0, sources.length);
+  if (matrix.simd && matrix.simd.project(matrix, sources, results)) return results;
   for (let row = 0; row < outputs; row += 2) {
     const offset = row * inputs;
     for (let first = 0; first < grouped; first += 4) {
@@ -127,30 +236,38 @@ function colorSum(weights, colors) {
   return mixed;
 }
 
+function attentionProbabilities(ratings, length) {
+  let highest = -Infinity;
+  for (let j = 0; j < length; j++) {
+    ratings[j] /= HEAD_SCALE;
+    highest = Math.max(highest, ratings[j]);
+  }
+  let mass = 0;
+  for (let j = 0; j < length; j++) {
+    ratings[j] = Math.exp(ratings[j] - highest);
+    mass += ratings[j];
+  }
+  for (let j = 0; j < length; j++) ratings[j] /= mass;
+}
+
 function attention(qkv, query, result, ratings) {
   result.fill(0);
   for (let start = 0; start < WIDTH; start += HEAD_WIDTH) {
-    let highest = -Infinity;
     for (let j = 0; j < qkv.length; j++) {
       let similarity = 0;
       for (let i = start; i < start + HEAD_WIDTH; i++) similarity += query[i] * qkv[j][WIDTH + i];
-      ratings[j] = similarity / HEAD_SCALE;
-      highest = Math.max(highest, ratings[j]);
+      ratings[j] = similarity;
     }
-    let mass = 0;
-    for (let j = 0; j < ratings.length; j++) {
-      ratings[j] = Math.exp(ratings[j] - highest);
-      mass += ratings[j];
-    }
+    attentionProbabilities(ratings, qkv.length);
     for (let j = 0; j < qkv.length; j++) {
-      const probability = ratings[j] / mass;
+      const probability = ratings[j];
       for (let i = start; i < start + HEAD_WIDTH; i++) result[i] += probability * qkv[j][2 * WIDTH + i];
     }
   }
   return result;
 }
 
-function createEntityContext(read, affine) {
+function createEntityContext(read, affine, simd) {
   const [colorEncoder, cardEncoder, nobleEncoder, deckEncoder, globalEncoder] =
     Array.from({ length: 5 }, () => [affine(), affine()]);
   const [cardCost, cardBonus, nobleRequirement] = Array.from({ length: 3 }, affine);
@@ -242,10 +359,14 @@ function createEntityContext(read, affine) {
       // Projections span all boards, but each query sees only its own keys and values.
       const queries = [];
       for (const { start, end, ratings } of ranges) {
-        const local = qkv.slice(start, end);
+        let local;
         while (queries.length < active.length && active[queries.length] < end) {
           const i = active[queries.length];
-          queries.push(attention(local, qkv[i], scratch[i], ratings));
+          if (!simd?.attend(qkv, start, end, i, scratch[i])) {
+            local ??= qkv.slice(start, end);
+            attention(local, qkv[i], scratch[i], ratings);
+          }
+          queries.push(scratch[i]);
         }
       }
       const attended = linearMany(block.project, queries);
@@ -305,7 +426,7 @@ function probabilities(scores, indices) {
   return weights.map((weight) => weight / sum);
 }
 
-export function createPredictor(buffer) {
+export function createPredictor(buffer, simdModule = null) {
   // Widen the stored FP32 weights once. All JS dot products already use doubles.
   const data = new Float64Array(new Float32Array(buffer));
   if (data[0] !== -3) throw new Error("Expected an entity-v3 model");
@@ -315,11 +436,12 @@ export function createPredictor(buffer) {
     offset += size;
     return data.subarray(start, offset);
   };
+  const simd = createSimd(simdModule);
   function affine() {
     const [inputs, outputs] = read(2);
-    return { inputs, outputs, weights: read(inputs * outputs), bias: read(outputs) };
+    return { inputs, outputs, weights: read(inputs * outputs), bias: read(outputs), simd };
   }
-  const encode = createEntityContext(read, affine);
+  const encode = createEntityContext(read, affine, simd);
   const [typeOut, targetOut] = Array.from({ length: 2 }, affine);
   const variants = Array.from({ length: 3 }, () => [affine(), affine(), affine()]);
   if (offset !== data.length) throw new Error("Invalid bundled model");

@@ -1,9 +1,9 @@
 import { loadMicroPython as load } from "./vendor/micropython/micropython.mjs";
-import { createPredictor } from "./inference.mjs";
+import { createPredictor, loadSimd } from "./inference.mjs";
 
 let predict;
 async function preparePredictor() {
-  const weights = await fetch(new URL("./model.bin.gz", import.meta.url));
+  const [weights, simd] = await Promise.all([fetch(new URL("./model.bin.gz", import.meta.url)), loadSimd()]);
   if (!weights.ok) throw new Error("无法加载 AI 模型权重。");
   let buffer = await weights.arrayBuffer();
   const header = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 2));
@@ -12,7 +12,7 @@ async function preparePredictor() {
     const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream("gzip"));
     buffer = await new Response(stream).arrayBuffer();
   }
-  predict = createPredictor(buffer);
+  predict = createPredictor(buffer, simd);
 }
 
 globalThis.gemulatorPredictBatch = (requests, entities) =>
