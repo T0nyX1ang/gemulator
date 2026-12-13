@@ -24,7 +24,7 @@ _DEFENSE_REASONS = {
 def load_model(path=None, backend="auto"):
     from gemulator.ai.backend import load_model as load_backend
 
-    return load_backend(path, backend)
+    return load_backend(path, backend, cache_batches=True)
 
 
 def _search(model, level):

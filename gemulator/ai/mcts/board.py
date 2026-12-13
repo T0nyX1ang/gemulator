@@ -9,6 +9,8 @@ LEVELS = ("1", "2", "3")
 LEVEL_SIZES = (40, 30, 20)
 LEVEL_STARTS = (195, 237, 279)
 CARD_STARTS = tuple(range(18, 42, 8)) + tuple(range(54, 78, 8)) + tuple(range(78, 174, 8))
+COLOR_STARTS = (0, 6, 12, 42, 48)
+GLOBAL_INPUTS = (17, 53, 11, 47, 174, 175, 176, 5, 321, 322, 323)
 GLOBAL_ENTITY = 0
 COLOR_ENTITY = 1
 RESERVED_ENTITY = 6
@@ -226,7 +228,7 @@ def entity_inputs(state):
     requirements = tuple(noble[1:] for noble in nobles)
     color_rows = zip(zip(*costs, strict=True), zip(*card_bonuses, strict=True), zip(*requirements, strict=True), strict=True)
     color_features = tuple(
-        (state[i], state[6 + i], state[12 + i], state[42 + i], state[48 + i])
+        tuple(state[start + i] for start in COLOR_STARTS)
         + costs_for_color
         + bonuses_for_color
         + requirements_for_color
@@ -234,6 +236,11 @@ def entity_inputs(state):
         + tuple(state[start + 20 + i] - state[start + 35 + i] for start in LEVEL_STARTS)
         for i, (costs_for_color, bonuses_for_color, requirements_for_color) in enumerate(color_rows)
     )
+    global_features = tuple(state[i] for i in GLOBAL_INPUTS)
+    return color_features, card_features, costs, card_bonuses, nobles, requirements, deck_inputs(state), (global_features,)
+
+
+def deck_inputs(state):
     decks = []
     for level, start in enumerate(LEVEL_STARTS):
         pool = state[start : start + 42]
@@ -243,8 +250,7 @@ def entity_inputs(state):
         decks.append(
             ((count + hidden * 3) / denominator, hidden, count / denominator) + pool[6:20] + pool[25:35] + pool[40:42]
         )
-    global_features = (state[17], state[53], state[11], state[47]) + state[174:177] + (state[5],) + state[321:324]
-    return color_features, card_features, costs, card_bonuses, nobles, requirements, tuple(decks), (global_features,)
+    return tuple(decks)
 
 
 # Partition the card IDs to preserve the seeded draw order within each tier.

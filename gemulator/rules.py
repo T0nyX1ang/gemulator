@@ -102,19 +102,44 @@ def _tokens(counts):
     return {c: n for c, n in zip(TOKEN_COLORS, counts, strict=True) if n}
 
 
+def token_vector_code(counts):
+    # Net changes range from -3 to +2. Three bits per color keep all
+    # differences distinct, including cases with a gold return.
+    return sum(n << (3 * i) for i, n in enumerate(counts))
+
+
+@lru_cache(maxsize=128)
+def _token_option(counts):
+    return _tokens(counts), token_vector_code(counts)
+
+
+@lru_cache(maxsize=4)
+def _return_options(count):
+    """Enumerate only once per excess, in the original color/count order."""
+    options = []
+
+    def visit(recurse, remaining, counts):
+        if len(counts) == len(TOKEN_COLORS) - 1:
+            amounts = counts + (remaining,)
+            required = tuple((i, n) for i, n in enumerate(amounts) if n)
+            options.append((required, _token_option(amounts)))
+            return
+        for n in range(remaining + 1):
+            recurse(recurse, remaining - n, counts + (n,))
+
+    visit(visit, count, ())
+    return tuple(options)
+
+
 @lru_cache(maxsize=2048)
 def _returns(holdings):
     result = []
-
-    def visit(recurse, index, remaining, counts):
-        if index == len(holdings) - 1:
-            if remaining <= holdings[index]:
-                result.append(counts + (remaining,))
-            return
-        for count in range(min(remaining, holdings[index]) + 1):
-            recurse(recurse, index + 1, remaining - count, counts + (count,))
-
-    visit(visit, 0, sum(holdings) - 10, ())
+    for required, option in _return_options(sum(holdings) - 10):
+        for i, n in required:
+            if n > holdings[i]:
+                break
+        else:
+            result.append(option)
     return tuple(result)
 
 
@@ -140,23 +165,22 @@ def _take_patterns(selections, holdings, distinct):
     total = sum(holdings)
     for selection in selections:
         taken = selection + (0,)
-        tokens = _tokens(taken)
+        tokens, gain = _token_option(taken)
         if total + sum(taken) <= 10:
             if distinct and total >= 8:
-                key = bytes(n + gain for n, gain in zip(holdings, taken, strict=True))
-                if key in seen:
+                if gain in seen:
                     continue
-                seen.add(key)
-            yield tokens, None
+                seen.add(gain)
+            yield tokens, None, gain
             continue
         held = tuple(n + gained for n, gained in zip(holdings, taken, strict=True))
-        for returned in _returns(held):
+        for returned, paid in _returns(held):
+            delta = gain - paid
             if distinct:
-                key = bytes(n - paid for n, paid in zip(held, returned, strict=True))
-                if key in seen:
+                if delta in seen:
                     continue
-                seen.add(key)
-            yield tokens, _tokens(returned)
+                seen.add(delta)
+            yield tokens, returned, delta
 
 
 @lru_cache(maxsize=64 if IS_MICROPYTHON else 512)
@@ -164,20 +188,19 @@ def _distinct_takes(selections, holdings):
     return tuple(_take_patterns(selections, holdings, True))
 
 
-def _takes(actor, bank, holdings, distinct, resource_variants):
+def _take_options(bank, holdings, distinct=True, resource_variants=True):
     selections = _legal_take_counts(_token_counts(bank)[:5])
     if distinct and resource_variants:
         # With seven or fewer tokens the hand cannot affect any pickup.
-        patterns = _distinct_takes(selections, holdings if sum(holdings) >= 8 else ())
-    else:
-        patterns = _take_patterns(selections, holdings, distinct)
-    for taken, returned in patterns:
-        action = {"action": "take", "player_id": actor, "tokens": taken.copy()}
-        if returned:
-            action["return_tokens"] = returned.copy()
-        yield action
-        if not resource_variants:
-            return
+        return _distinct_takes(selections, holdings if sum(holdings) >= 8 else ())
+    return _take_patterns(selections, holdings, distinct)
+
+
+def _take_move(actor, taken, returned):
+    action = {"action": "take", "player_id": actor, "tokens": taken.copy()}
+    if returned:
+        action["return_tokens"] = returned.copy()
+    return action
 
 
 _MOVE_ORDER = ("take", "buy", "reserve", "reserve_deck", "pass")
@@ -208,7 +231,10 @@ def _purchase_plans(actor, cards, owned, holdings, resource_variants=True):
 def _move_plans(game, actor, player, owned, holdings, order, distinct, buy_cards, resource_variants):
     for kind in order:
         if kind == "take":
-            yield from _takes(actor, game["bank"], holdings, distinct, resource_variants)
+            for taken, returned, _ in _take_options(game["bank"], holdings, distinct, resource_variants):
+                yield _take_move(actor, taken, returned)
+                if not resource_variants:
+                    break
         elif kind == "buy":
             cards = _buyable_cards(game, player, buy_cards)
             yield from _purchase_plans(actor, cards, owned, holdings, resource_variants)
@@ -271,7 +297,7 @@ def iter_legal_moves(game, *, distinct=True, order=_MOVE_ORDER, buy_cards=None, 
         payments = _returns(holdings)
         if not resource_variants:
             payments = payments[:1]
-        moves = ({"action": phase, "player_id": actor, "tokens": _tokens(paid)} for paid in payments)
+        moves = ({"action": phase, "player_id": actor, "tokens": paid.copy()} for paid, _ in payments)
     else:
         moves = _move_plans(game, actor, player, owned, holdings, order, distinct, buy_cards, resource_variants)
     yield from _with_noble_choices(moves, actor, owned, nobles, deferred=reserve_needs_return(game))

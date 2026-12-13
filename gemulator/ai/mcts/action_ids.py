@@ -2,7 +2,8 @@
 
 from gemulator.catalog import COLORS, TOKEN_COLORS
 from gemulator.compat import combinations, zip
-from gemulator.engine import default_payment
+from gemulator.engine import _token_counts, default_payment, eligible_nobles
+from gemulator.rules import _MOVE_ORDER, _take_options, iter_legal_moves, legal_moves, token_vector_code
 
 
 def _counts(indices, size):
@@ -52,13 +53,8 @@ def _token_code(tokens):
     return code
 
 
-def _vector_ids(vectors):
-    return {sum(n << (3 * i) for i, n in enumerate(vector)): index for index, vector in enumerate(vectors)}
-
-
-_EXCHANGE_ID = _vector_ids(_EXCHANGES)
 _RETURNS = tuple(vector for batch in _RETURNS_BY_COUNT[1:] for vector in batch)
-_RETURN_ID = _vector_ids(_RETURNS)
+_RETURN_ID = {token_vector_code(vector): index for index, vector in enumerate(_RETURNS)}
 
 _RESERVE = len(_BUY_SLOTS) * _PAYMENT_COUNT
 _TAKE = _RESERVE + 15 * _RESERVE_VARIANTS
@@ -66,7 +62,9 @@ _RETURN = _TAKE + len(_EXCHANGES)
 _PASS = _RETURN + len(_RETURNS)
 _CHOOSE_NOBLE = (_PASS + 1) * _NOBLE_CHOICES
 # All unchanged take/return combinations share the zero-delta action ID.
-IDLE_TAKE = (_TAKE + _EXCHANGE_ID[0]) * _NOBLE_CHOICES
+_TAKE_IDS = {token_vector_code(vector): (_TAKE + index) * _NOBLE_CHOICES for index, vector in enumerate(_EXCHANGES)}
+IDLE_TAKE = _TAKE_IDS[0]
+_OTHER_MOVES = tuple(kind for kind in _MOVE_ORDER if kind != "take")
 INDEXED_ACTIONS = _CHOOSE_NOBLE + 3
 ACTION_ENCODING = "gemulator-turns-v1"
 # Order of the checkpoint's noble rows, expressed in BGA IDs.
@@ -78,6 +76,19 @@ def noble_slots(game, order=None):
         active = list(game["nobles"]) + [n for player in game["players"] for n in player["nobles"]]
         order = sorted(active, key=_NOBLE_ORDER.__getitem__)
     return {noble: slot for slot, noble in enumerate(order)}
+
+
+def indexed_moves(game, nobles):
+    """Keep the take prefix compact until the search actually follows an edge."""
+    player = game["players"][game["current_player"]]
+    if game["phase"] != "action" or len(eligible_nobles(game)) > 1:
+        # A choice of noble can add followups even to a pickup.
+        moves = legal_moves(game)
+        return (), moves, action_indices(game, moves, nobles)
+    takes = _take_options(game["bank"], _token_counts(player["tokens"]))
+    moves = tuple(iter_legal_moves(game, order=_OTHER_MOVES))
+    actions = tuple(_TAKE_IDS[delta] for _, _, delta in takes) + action_indices(game, moves, nobles)
+    return takes, moves, actions
 
 
 def action_indices(game, moves, nobles):
@@ -119,7 +130,8 @@ def action_indices(game, moves, nobles):
             delta = _token_code(move["tokens"])
             if "return_tokens" in move:
                 delta -= _token_code(move["return_tokens"])
-            base = _TAKE + _EXCHANGE_ID[delta]
+            result.append(_TAKE_IDS[delta] + noble)
+            continue
         elif kind == "return_tokens":
             base = _RETURN + _RETURN_ID[_token_code(move["tokens"])]
         elif kind == "pass":

@@ -3,11 +3,11 @@
 import math
 from collections import namedtuple
 
-from gemulator.ai.mcts.action_ids import IDLE_TAKE, action_indices, noble_slots
+from gemulator.ai.mcts.action_ids import IDLE_TAKE, action_indices, indexed_moves, noble_slots
 from gemulator.ai.mcts.board import position_key, prepare_draw
 from gemulator.compat import dataclass, perf_counter, random, zip
 from gemulator.engine import RuleError, score
-from gemulator.rules import advance, describe, legal_moves, public_view, reservations, sample_position
+from gemulator.rules import _take_move, advance, describe, public_view, reservations, sample_position
 
 WORLD_SEEDS = (31416, 1, 14142, 42, 27183, 2, 16180, 7, 22361, 13, 17321, 17)
 
@@ -186,7 +186,8 @@ class _Node:
     __slots__ = (
         "board",
         "actor",
-        "moves",
+        "takes",
+        "other_moves",
         "actions",
         "priors",
         "q",
@@ -199,17 +200,28 @@ class _Node:
     )
 
     def __init__(self, board, moves, actions, priors, values):
-        if len(priors) != len(moves):
+        if len(priors) != len(actions):
             raise ValueError("Expected one prior per legal move.")
         self.board = board
         self.actor = board["current_player"]
-        self.moves, self.actions, self.priors, self.q = moves, actions, priors, values
-        self.visits = [0] * len(moves)
-        self.edge_q = [0.0] * len(moves)
+        self.takes, self.other_moves = moves
+        self.actions, self.priors, self.q = actions, priors, values
+        self.visits = [0] * len(actions)
+        self.edge_q = [0.0] * len(actions)
         self.children = {}
         self.n = 0
         self.virtual = None
         self.in_flight = 0
+
+    def move(self, index):
+        if index < len(self.takes):
+            taken, returned, _ = self.takes[index]
+            return _take_move(self.actor, taken, returned)
+        return self.other_moves[index - len(self.takes)]
+
+    @property
+    def moves(self):
+        return tuple(_take_move(self.actor, taken, returned) for taken, returned, _ in self.takes) + self.other_moves
 
     def reserve(self, index):
         if self.virtual is None:
@@ -238,12 +250,21 @@ class _Node:
         best, highest = 0, -math.inf
         counts, values, virtual = self.visits, self.edge_q, self.virtual
         entries = enumerate(self.priors) if choices is None else choices
+        best_unvisited = -math.inf
         for i, prior in entries:
-            count, estimate = counts[i], values[i]
+            count = counts[i]
             if virtual is not None and i in virtual:
                 pending = virtual[i]
-                estimate = (estimate if count else fpu) - pending / (count + pending)
+                estimate = (values[i] if count else fpu) - pending / (count + pending)
                 count += pending
+            elif count:
+                estimate = values[i]
+            elif not force:
+                # Unvisited edges share the same FPU and positive exploration
+                # scale. A lower or equal prior cannot beat an earlier one.
+                if prior <= best_unvisited:
+                    continue
+                best_unvisited = prior
             if force and count < int(math.sqrt(prior * forced)):
                 urgency = 1e6 + prior
             elif count:
@@ -258,7 +279,9 @@ class _Node:
         count = self.visits[index]
         self.edge_q[index] += (values[0] - self.edge_q[index]) / (count + 1)
         self.visits[index] = count + 1
-        self.q = tuple(q + (v - q) / (self.n + 2) for q, v in zip(self.q, values, strict=True))
+        first, second = self.q
+        total = self.n + 2
+        self.q = first + (values[0] - first) / total, second + (values[1] - second) / total
         self.n += 1
 
     def counts(self, settings, prune):
@@ -309,12 +332,12 @@ class MCTSSearch:
         return self._store_node(key, board, moves, actions, priors, values), True
 
     def _move_specs(self, board):
-        moves = legal_moves(board)
         slots = noble_slots(board, self.noble_order)
-        return moves, action_indices(board, moves, slots), slots
+        takes, moves, actions = indexed_moves(board, slots)
+        return (takes, moves), actions, slots
 
     def _terminal_node(self, key, board, winners):
-        return self._store_node(key, board, (), (), (), outcome(winners, board["current_player"]))
+        return self._store_node(key, board, ((), ()), (), (), outcome(winners, board["current_player"]))
 
     def _store_node(self, key, board, moves, actions, priors, values):
         if self.zero_sum_values:
@@ -329,14 +352,14 @@ class MCTSSearch:
         if not alpha:
             return
         if alpha < 0:
-            alpha = 10 / len(root.moves)
-        noise = tuple(self.rng.gammavariate(alpha, 1) for _ in root.moves)
+            alpha = 10 / len(root.actions)
+        noise = tuple(self.rng.gammavariate(alpha, 1) for _ in root.actions)
         priors = _distribution(root.priors, self.settings.prior_temperature)
         root.priors = tuple(0.75 * prior + 0.25 * weight for prior, weight in zip(priors, _distribution(noise), strict=True))
 
     def _simulate(self, root, universe, forced, iteration, cancelled, root_choices, opening, pending):
         path, node, expanded = [], root, False
-        while node.moves and not expanded:
+        while node.actions and not expanded:
             check_cancelled(cancelled)
             index = (
                 opening
@@ -344,15 +367,18 @@ class MCTSSearch:
                 else node.pick(self.settings, forced and not path, not path, iteration, root_choices if not path else None)
             )
             path.append((node, index))
-            move = node.moves[index]
-            kind = move["action"]
-            draws = kind == "reserve" or (
-                kind == "buy" and move["card_id"] not in node.board["players"][node.actor]["reserved"]
-            )
-            seed = universe if draws else 0
+            seed = 0
+            if index >= len(node.takes):
+                move = node.other_moves[index - len(node.takes)]
+                kind = move["action"]
+                if kind == "reserve" or (
+                    kind == "buy" and move["card_id"] not in node.board["players"][node.actor]["reserved"]
+                ):
+                    seed = universe
             key = (index, seed)
             child = node.children.get(key)
             if child is None:
+                move = node.move(index)
                 board = advance(prepare_draw(node.board, move, seed), move)
                 if pending is None:
                     child, expanded = self._node(board)
@@ -476,7 +502,7 @@ class MCTSSearch:
                 if slot == len(worlds):
                     position = sample_position(view, random.Random(seed)) if hidden else common
                     root, expanded = self._node(position)
-                    if full and self.selfplay and expanded and root.moves:
+                    if full and self.selfplay and expanded and root.actions:
                         self._noise(root)
                     choices, opening = None, None
                     allowed = root_choices
@@ -516,7 +542,7 @@ class MCTSSearch:
         world_roots = [root for root, _, _ in worlds]
         self.roots = list(zip(seeds, world_roots, strict=True))
         first = world_roots[0]
-        if not first.moves:
+        if not first.actions:
             raise RuleError("没有合法行动。")
         # The actor's hidden hand can differ only in a spectator analysis.
         # Its public recommendations are assembled from the sampled roots separately.
@@ -529,7 +555,7 @@ class MCTSSearch:
         policy = _distribution(counts)
         if choices is not None:
             probabilities = {index: policy[i] for i, index in enumerate(candidates)}
-            policy = tuple(probabilities.get(i, 0.0) for i in range(len(first.moves)))
+            policy = tuple(probabilities.get(i, 0.0) for i in range(len(first.actions)))
         q = tuple(sum(values) / len(world_roots) for values in zip(*(root.q for root in world_roots), strict=True))
         if avoid_idle or temperature <= 0.02:
             top = max(counts)
@@ -543,7 +569,7 @@ class MCTSSearch:
                 else self.rng.choices(range(len(choices)), choices)[0]
             )
         chosen = candidates[chosen]
-        plan = first.moves[chosen]
+        plan = first.move(chosen)
         nodes = len(self.nodes) - initial_nodes
         if self.settings.trim_tree and turn > self.last_cleaning + 20:
             self.nodes = {key: node for key, node in self.nodes.items() if node.board["turn"] >= turn - 5}
@@ -555,7 +581,7 @@ class MCTSSearch:
             "backend": getattr(self.model, "backend", "custom"),
             "value": value,
             "nodes": nodes,
-            "root_candidates": len(candidates) if avoid_idle else len(first.moves),
+            "root_candidates": len(candidates) if avoid_idle else len(first.actions),
             "simulations": budget,
             "samples": len(seeds),
             "elapsed_ms": round((perf_counter() - start) * 1000),

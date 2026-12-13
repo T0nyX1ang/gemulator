@@ -239,6 +239,29 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         indices = action_indices(game, moves, noble_slots(game))
         self.assertEqual(len(set(indices)), len(moves))
         self.assertTrue(all(0 <= index < INDEXED_ACTIONS for index in indices))
+        tree = MCTSSearch(_FixedModel(), settings=SearchSettings(simulations=1))
+        tree.search(snapshot(game))
+        root = tree.roots[0][1]
+        self.assertEqual(root.actions, indices)
+        self.assertEqual(root.moves, moves)
+        self.assertEqual(tuple(root.move(i) for i in range(len(indices))), moves)
+        # Exported moves must never expose the cached token dictionaries.
+        root.move(0)["tokens"].clear()
+        root.move(0)["return_tokens"].clear()
+        self.assertEqual(root.moves, moves)
+
+    def test_unvisited_prior_shortcut_respects_ties_pending_and_visited_edges(self):
+        settings = SearchSettings(simulations=1)
+        tree = MCTSSearch(_FixedModel(), settings=settings)
+        tree.search(snapshot(new_game(seed=1)))
+        node = tree.roots[0][1]
+        choices = ((2, 0.4), (0, 0.4), (1, 0.2))
+        self.assertEqual(node.pick(settings, False, True, 1, choices), 2)
+        node.reserve(2)
+        self.assertEqual(node.pick(settings, False, True, 1, choices), 0)
+        node.release(2)
+        node.backup(1, (1.0, -1.0))
+        self.assertEqual(node.pick(settings, False, True, 2, choices), 1)
 
     def test_both_seats_must_idle_before_a_fresh_search_excludes_unchanged_returns(self):
         class PreferIdle(_BatchModel):
@@ -719,7 +742,7 @@ class EntityTests(unittest.TestCase):
 
     @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
     def test_batched_numpy_inference_matches_individual_positions(self):
-        from gemulator.ai.backend.numpy.inference import NumPyModel, forward_entities, load_numpy
+        from gemulator.ai.backend.numpy.inference import NumPyModel, _batch_inputs, forward_entities, load_numpy
 
         model = load_model(DEFAULT_MODEL)
         if not isinstance(model, NumPyModel):
@@ -737,6 +760,11 @@ class EntityTests(unittest.TestCase):
         np = load_numpy()
         matrices = zip(*(entity_inputs(encode_entity_board(board)) for board, _, _ in positions), strict=True)
         inputs = tuple(np.asarray(matrix, dtype=np.float32) for matrix in matrices)
+        encoded = tuple(
+            (encode_entity_board(board), noble_entities(board, slots), actions) for board, actions, slots in positions
+        )
+        for actual, expected in zip(_batch_inputs(encoded, np), inputs, strict=True):
+            np.testing.assert_array_equal(actual, expected)
         context, dense_values, dense_vectors = forward_entities(inputs, model._entity_arrays, np)
         for index, ((priors, values), position) in enumerate(zip(predictions, positions, strict=True)):
             expected_priors, expected_values = model.predict_position(*position)
@@ -758,6 +786,26 @@ class EntityTests(unittest.TestCase):
             )
             for actual, expected in zip(priors + values, dense_priors + tuple(dense_values[index]), strict=True):
                 self.assertAlmostEqual(actual, expected, delta=1e-6)
+
+    @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
+    def test_cached_inference_requires_the_same_ordered_batch_and_legal_actions(self):
+        from gemulator.ai.backend.numpy.inference import NumPyModel
+
+        model = load_model(DEFAULT_MODEL)
+        if not isinstance(model, NumPyModel):
+            self.fail("This test compares NumPy inference paths.")
+        board = new_game(seed=17)
+        slots = noble_slots(board)
+        ids = action_indices(board, legal_moves(board), slots)
+        first, second = (board, ids, slots), (board, ids[::-1], slots)
+        batches = ((first, second), (second, first), (first,))
+        expected = [model.predict_batch(batch) for batch in batches]
+        with patch.object(model, "_predict_encoded_batch", wraps=model._predict_encoded_batch) as predict:
+            model.enable_batch_cache()
+            for batch, result in zip(batches, expected, strict=True):
+                self.assertEqual(model.predict_batch(batch), result)
+                self.assertEqual(model.predict_batch(batch), result)
+            self.assertEqual(predict.call_count, len(batches))
 
     @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
     def test_attended_entities_change_target_and_noble_probabilities(self):

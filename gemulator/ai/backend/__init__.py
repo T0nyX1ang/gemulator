@@ -3,7 +3,7 @@
 from gemulator.compat import IS_MICROPYTHON
 
 
-def load_model(path=None, backend="auto"):
+def load_model(path=None, backend="auto", *, cache_batches=False):
     if IS_MICROPYTHON:
         from gemulator.ai.backend.browser import BrowserModel
 
@@ -15,4 +15,7 @@ def load_model(path=None, backend="auto"):
     from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, read_state
 
     load_numpy()
-    return NumPyModel.from_dict(read_state(DEFAULT_MODEL if path is None else path))
+    model = NumPyModel.from_dict(read_state(DEFAULT_MODEL if path is None else path))
+    if cache_batches:
+        model.enable_batch_cache()
+    return model
