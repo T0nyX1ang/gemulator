@@ -183,7 +183,7 @@ function createEntityContext(read, affine) {
   };
 
   return ([colorInput, cards, costs, bonuses, nobles, requirements, decks, principal], needed) => {
-    const global = encode(globalEncoder, principal[0]).map((value, i) => value + globalBias[i]);
+    const global = addResidual(encode(globalEncoder, principal[0]), globalBias);
     const colors = colorInput.map((row) => layerNorm(encode(colorEncoder, row), colorNorm));
     let entities = [global, ...colors];
     const slots = [0, 1, 2, 3, 4, 5];
@@ -201,18 +201,20 @@ function createEntityContext(read, affine) {
         cardBonuses.set(key, bonus);
       }
       const zone = zones[index < 3 ? 0 : index < 6 ? 1 : 2];
-      entities.push(layerNorm(intrinsic.map((value, i) => value + cost[i] + bonus[i] + zone[i]), cardNorm));
+      // Reuse the per-card projection. Intrinsic encodings and bonuses are shared.
+      for (let i = 0; i < WIDTH; i++) cost[i] = intrinsic[i] + cost[i] + bonus[i] + zone[i];
+      entities.push(layerNorm(cost, cardNorm));
       slots.push(6 + index);
     });
     nobles.forEach((row, index) => {
       if (!row[0]) return;
       const requirement = linear(nobleRequirement, colorSum(requirements[index], colors));
       const intrinsic = encodeFixed(nobleEncoder, nobleEncodings, row);
-      entities.push(layerNorm(intrinsic.map((value, i) => value + requirement[i]), nobleNorm));
+      entities.push(layerNorm(addResidual(requirement, intrinsic), nobleNorm));
       slots.push(24 + index);
     });
     decks.forEach((row, level) => {
-      entities.push(encode(deckEncoder, row).map((value, i) => value + levels[level][i]));
+      entities.push(addResidual(encode(deckEncoder, row), levels[level]));
       slots.push(27 + level);
     });
     const indices = entities.map((_, index) => index);
@@ -250,7 +252,7 @@ function createEntityContext(read, affine) {
       return {
         target([reference, delta]) {
           const entity = reference < 0 ? empty : vectors[reference];
-          return [...mix(delta).map((value, i) => value + entity[i]), ...delta];
+          return [...addResidual(mix(delta), entity), ...delta];
         },
         variant([reference, delta]) {
           const noble = reference < 0 ? empty : vectors[reference];
@@ -271,7 +273,8 @@ function probabilities(scores, indices) {
 }
 
 export function createPredictor(buffer) {
-  const data = new Float32Array(buffer);
+  // Widen the stored FP32 weights once. All JS dot products already use doubles.
+  const data = new Float64Array(new Float32Array(buffer));
   if (data[0] !== -3) throw new Error("Expected an entity-v3 model");
   let offset = 1;
   const read = (size) => {
@@ -288,7 +291,7 @@ export function createPredictor(buffer) {
   const variants = Array.from({ length: 3 }, () => [affine(), affine(), affine()]);
   if (offset !== data.length) throw new Error("Invalid bundled model");
 
-  return (request, entities) => {
+  function predict(request, entities) {
     const [count, groups, features, routes] = JSON.parse(request);
     const needed = new Uint8Array(30);
     needed[0] = 1;
@@ -331,5 +334,17 @@ export function createPredictor(buffer) {
       });
     });
     return JSON.stringify([priors, values]);
+  }
+
+  // Different hidden draws can give the acting seat exactly the same inputs.
+  // Cache only network outputs, never tree visits or sampled positions.
+  const predictions = new Map();
+  return (request, entities) => {
+    const previous = predictions.get(entities);
+    if (previous && previous.request === request) return previous.result;
+    const result = predict(request, entities);
+    if (predictions.size >= 2048) predictions.delete(predictions.keys().next().value);
+    predictions.set(entities, { request, result });
+    return result;
   };
 }

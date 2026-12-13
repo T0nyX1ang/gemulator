@@ -4,7 +4,17 @@ import os
 import sys
 from functools import cache, lru_cache
 
-from gemulator.ai.mcts.board import encode_entity_board, entity_inputs, noble_entities
+from gemulator.ai.mcts.board import (
+    _CARD_INPUTS,
+    CARD_STARTS,
+    COLOR_STARTS,
+    GLOBAL_INPUTS,
+    LEVEL_STARTS,
+    deck_inputs,
+    encode_entity_board,
+    entity_inputs,
+    noble_entities,
+)
 from gemulator.ai.mcts.features import _NOBLE_TARGET, _RESOURCE_ENTITIES, _layout, target_entity, variant_entity
 from gemulator.ai.mcts.model import _HEAD_WIDTH, BLOCKS, HEADS, WIDTH, ModelWeights
 from gemulator.ai.mcts.policy import _action_probabilities
@@ -25,6 +35,43 @@ def load_numpy(threads=None):
     except ImportError as error:
         raise ValueError("The NumPy backend requires NumPy. Run uv sync --extra speedup.") from error
     return numpy
+
+
+@cache
+def _input_tables():
+    np = load_numpy()
+    ids = {card: i for i, card in enumerate(_CARD_INPUTS)}
+    cards = tuple(np.asarray(rows, dtype=np.float32) for rows in zip(*_CARD_INPUTS.values(), strict=True))
+    starts = COLOR_STARTS + tuple(level + offset for offset in (1, 20, 35) for level in LEVEL_STARTS)
+    colors = np.arange(5)[:, None] + starts
+    return ids, cards, colors
+
+
+def _batch_inputs(positions, np):
+    """Gather the fixed card rows once per batch, preserving scalar feature rounding."""
+    states = [state for state, _, _ in positions]
+    if len(states) == 1:
+        # predict_encoded also accepts external, non-catalog features.
+        return tuple(np.asarray((rows,), dtype=np.float32) for rows in entity_inputs(states[0]))
+    ids, table, color_indices = _input_tables()
+    indices = np.asarray([[ids[state[i : i + 8]] for i in CARD_STARTS] for state in states])
+    costs, bonuses, cards = (rows[indices] for rows in table)
+    # Subtract the two players' deficits before converting to FP32, just as
+    # entity_inputs does in the scalar encoder.
+    raw = np.asarray(states, dtype=np.float64)
+    nobles = raw[:, 177:195].astype(np.float32).reshape(len(states), 3, 6)
+    requirements = np.ascontiguousarray(nobles[:, :, 1:])
+    resources = raw[:, color_indices]
+    colors = np.empty((len(states), 5, 50), dtype=np.float32)
+    colors[:, :, :5] = resources[:, :, :5]
+    colors[:, :, 5:23] = costs.swapaxes(1, 2)
+    colors[:, :, 23:41] = bonuses.swapaxes(1, 2)
+    colors[:, :, 41:44] = requirements.swapaxes(1, 2)
+    colors[:, :, 44:47] = resources[:, :, 5:8]
+    colors[:, :, 47:] = resources[:, :, 8:11] - resources[:, :, 11:14]
+    decks = np.asarray([deck_inputs(state) for state in states], dtype=np.float32)
+    principal = np.ascontiguousarray(raw[:, GLOBAL_INPUTS], dtype=np.float32)[:, None, :]
+    return colors, cards, costs, bonuses, nobles, requirements, decks, principal
 
 
 def affine(x, weights, name):
@@ -67,7 +114,7 @@ def _norm(x, weights, name, xp):
 
 
 def _gelu(x, xp):
-    # Reuse the buffer without changing the FP32 operation order.
+    # The input is a private affine result. Keep the FP32 operation order.
     gate = 0.044715 * x
     gate *= x
     gate *= x
@@ -75,14 +122,18 @@ def _gelu(x, xp):
     gate *= 0.7978845608028654
     xp.tanh(gate, out=gate)
     gate += 1.0
-    gate *= 0.5 * x
+    x *= 0.5
+    gate *= x
     return gate
 
 
 def attention_probabilities(q, k, mask, xp):
     probability = q @ k.swapaxes(-1, -2)
     probability *= _HEAD_WIDTH**-0.5
-    xp.copyto(probability, -float("inf"), where=~mask)
+    # A missing card or noble is masked for every attention head and query.
+    # Write those columns only instead of broadcasting a full boolean mask.
+    rows, columns = xp.nonzero(~mask[:, 0, 0, :])
+    probability[rows, :, :, columns] = -float("inf")
     probability -= probability.max(axis=-1, keepdims=True)
     xp.exp(probability, out=probability)
     probability /= probability.sum(axis=-1, keepdims=True)
@@ -125,15 +176,18 @@ def forward_entities(inputs, weights, xp, *, operations=None, output_mask=None):
     hues = norm(encode(color, "color"), "color.norm")
     zones = weights["card_zone"]
     card_vectors = encode(card, "card")
-    own = card_vectors[:, :3] + zones[0]
-    opponent = card_vectors[:, 3:6] + zones[1]
-    market = card_vectors[:, 6:] + zones[2]
-    cards = norm(
-        xp.concatenate((own, opponent, market), axis=1)
-        + linear(costs @ hues, "card_cost")
-        + linear(bonuses @ hues, "card_bonus"),
-        "card.norm",
-    )
+    if operations is None:
+        card_vectors[:, :3] += zones[0]
+        card_vectors[:, 3:6] += zones[1]
+        card_vectors[:, 6:] += zones[2]
+    else:
+        own = card_vectors[:, :3] + zones[0]
+        opponent = card_vectors[:, 3:6] + zones[1]
+        market = card_vectors[:, 6:] + zones[2]
+        card_vectors = xp.concatenate((own, opponent, market), axis=1)
+    card_vectors += linear(costs @ hues, "card_cost")
+    card_vectors += linear(bonuses @ hues, "card_bonus")
+    cards = norm(card_vectors, "card.norm")
     nobles = norm(
         encode(noble, "noble") + linear(requirements @ hues, "noble_requirement"),
         "noble.norm",
@@ -158,9 +212,9 @@ def forward_entities(inputs, weights, xp, *, operations=None, output_mask=None):
             selected = xp.nonzero(output_mask)
             x = x[selected]
             attended = attended[selected]
-        x = x + linear(attended, name + "project")
+        x += linear(attended, name + "project")
         z = norm(x, name + "norm2")
-        x = x + linear(activation(linear(z, name + "expand")), name + "contract")
+        x += linear(activation(linear(z, name + "expand")), name + "contract")
     normalized = norm(x, "attention.norm")
     action_vectors = linear(normalized, "policy_entities")
     if selected is None:
@@ -245,6 +299,12 @@ class NumPyModel(ModelWeights):
     def __init__(self, entity, state):
         super().__init__(entity, state)
         self._entity_arrays = self._policy_arrays = None
+        self._cached_batch = None
+
+    def enable_batch_cache(self):
+        # Runtime checkpoints are fixed. Keep the entire ordered batch as the
+        # key: changing the matrix shape can change FP32 rounding and visits.
+        self._cached_batch = lru_cache(maxsize=256)(self._predict_encoded_batch)
 
     def predict_position(self, board, actions, slots):
         return self.predict_encoded(encode_entity_board(board), noble_entities(board, slots), actions)
@@ -256,9 +316,12 @@ class NumPyModel(ModelWeights):
         return predictions[0]
 
     def predict_batch(self, positions):
-        return self._predict_encoded_batch(
-            tuple((encode_entity_board(board), noble_entities(board, slots), actions) for board, actions, slots in positions)
+        batch = tuple(
+            (encode_entity_board(board), noble_entities(board, slots), tuple(actions)) for board, actions, slots in positions
         )
+        if self._cached_batch is not None and len(batch) <= 8:
+            return self._cached_batch(batch)
+        return self._predict_encoded_batch(batch)
 
     def _predict_encoded_batch(self, positions):
         if not positions:
@@ -266,8 +329,7 @@ class NumPyModel(ModelWeights):
         np = load_numpy()
         if self._entity_arrays is None:
             self._entity_arrays = {key: np.asarray(value, dtype=np.float32) for key, value in self.entity.items()}
-        matrices = zip(*(entity_inputs(state) for state, _, _ in positions), strict=True)
-        inputs = tuple(np.asarray(matrix, dtype=np.float32) for matrix in matrices)
+        inputs = _batch_inputs(positions, np)
         dtype = inputs[0].dtype
         routing = tuple(
             None if len(actions) == 1 else _policy_routes(actions, tuple(context), dtype) for _, context, actions in positions
