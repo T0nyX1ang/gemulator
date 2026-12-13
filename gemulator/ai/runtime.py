@@ -289,8 +289,6 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
     decision = tree.search(belief, cancelled=cancelled, greedy=True, root_visit_floor=floor).decision
     stats = result["stats"] = decision.stats
     stats["nodes"] = stats["simulations"] + attack.get("nodes", 0)
-    if floor is not None:
-        stats["played_visit_floor"] = minimum
     root = tree.roots[0][1]
     board = root.board
     ratings = _ratings(tree, known)

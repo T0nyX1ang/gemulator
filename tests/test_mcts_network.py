@@ -18,7 +18,7 @@ from unittest.mock import patch
 from gemulator import engine
 from gemulator.ai import analyze_position
 from gemulator.ai.backend import load_model
-from gemulator.ai.mcts.action_ids import INDEXED_ACTIONS, action_indices, noble_slots
+from gemulator.ai.mcts.action_ids import IDLE_TAKE, INDEXED_ACTIONS, action_indices, noble_slots
 from gemulator.ai.mcts.board import (
     MARKET_ENTITY,
     encode_entity_board,
@@ -239,6 +239,43 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         indices = action_indices(game, moves, noble_slots(game))
         self.assertEqual(len(set(indices)), len(moves))
         self.assertTrue(all(0 <= index < INDEXED_ACTIONS for index in indices))
+
+    def test_both_seats_must_idle_before_a_fresh_search_excludes_unchanged_returns(self):
+        class PreferIdle(_BatchModel):
+            def predict_position(self, board, actions, slots):
+                if IDLE_TAKE in actions:
+                    return tuple(float(a == IDLE_TAKE) for a in actions), (0.0, 0.0)
+                return super().predict_position(board, actions, slots)
+
+        game = new_game(seed=42)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        give_tokens(game, 1, dict(dict.fromkeys(COLORS, 2), red=1, gold=1))
+        tree = MCTSSearch(PreferIdle(), settings=SearchSettings(simulations=24, forced_playouts=False))
+        for seat in (0, 1):
+            move = tree.search(snapshot(game), greedy=True).decision.action
+            self.assertEqual(move, {"action": "take", "player_id": seat, "tokens": {"red": 1}, "return_tokens": {"red": 1}})
+            game = advance(game, move)
+
+        # Preload the same root without restrictions, as can happen in a reused arena tree.
+        view = snapshot(game)
+        idle = tree.search(dict(view, idle_takes=0), greedy=True).decision.action
+        self.assertIn(IDLE_TAKE, tree.root_action_values())
+        result = tree.search(view, greedy=True)
+        values = tree.root_action_values()
+        self.assertNotIn(IDLE_TAKE, values)
+        self.assertEqual(result.policy_target[result.action_specs.index(IDLE_TAKE)], 0)
+        self.assertAlmostEqual(sum(result.policy_target), 1)
+        self.assertEqual(sum(n for n, _ in values.values()), 23)
+        (chosen,) = action_indices(game, (result.decision.action,), noble_slots(game))
+        self.assertEqual(values[chosen][0], max(n for n, _ in values.values()))
+        self.assertEqual(snapshot(advance(game, result.decision.action))["idle_takes"], 0)
+
+        actual = {"step": 3, "through_step": 3, "action": idle, "followups": [], "complete": True}
+        with patch.dict(LEVELS, standard=24):
+            report = analyze_position(view, "standard", model=PreferIdle(), actual_operation=actual)
+        self.assertEqual(report["actual_operation"]["visits"], 0)
+        self.assertNotIn("played_visit_floor", report["stats"])
+        self.assertNotEqual(report["recommendation"]["action"], idle)
 
     def test_indexed_noble_and_payment_choices_follow_the_card_slot(self):
         game = engine.new_game(seed=8)
