@@ -184,11 +184,28 @@ function scheduleAI() {
   }
 }
 
-function costChips(cost, all = false, bonus = false) {
-  return TOKEN_COLORS.filter((c) => all || cost[c] > 0)
+// Georgia's old-style digits have different descenders. Measure once in em
+// so the same baseline works at every card size, including on iPad.
+function measureCardDigits() {
+  const context = document.createElement("canvas").getContext("2d");
+  if (!context) return [];
+  const size = 100;
+  context.font = `600 ${size}px Georgia, serif`;
+  return Array.from("0123456789", (digit) => {
+    const { actualBoundingBoxAscent, actualBoundingBoxDescent } = context.measureText(digit);
+    const baseline = (actualBoundingBoxAscent - actualBoundingBoxDescent) / (2 * size);
+    if (!Number.isFinite(baseline)) return digit;
+    return `<svg aria-hidden="true"><text x="50%" y="50%" dy="${baseline}em" text-anchor="middle">${digit}</text></svg>`;
+  });
+}
+
+const cardDigits = measureCardDigits();
+
+function costChips(cost, { card = false, bonus = false } = {}) {
+  return TOKEN_COLORS.filter((c) => cost[c] > 0)
     .map(
       (c) =>
-        `<span class="cost-chip" data-color="${c}" style="${gemStyle(c)}" title="${GEMS[c].name}${bonus ? "永久加成" : ""} ×${cost[c] || 0}" aria-label="${GEMS[c].name}${bonus ? "永久加成" : ""} ${cost[c] || 0} ${bonus ? "个" : "枚"}">${cost[c] || 0}</span>`,
+        `<span class="cost-chip" data-color="${c}" style="${gemStyle(c)}" title="${GEMS[c].name}${bonus ? "永久加成" : ""} ×${cost[c]}" aria-label="${GEMS[c].name}${bonus ? "永久加成" : ""} ${cost[c]} ${bonus ? "个" : "枚"}">${card ? cardDigits[cost[c]] ?? cost[c] : cost[c]}</span>`,
     )
     .join("");
 }
@@ -338,7 +355,7 @@ function cardMarkup(
   return `<${tag} class="gem-card" data-card-id="${card.id}" data-bonus="${card.bonus}" style="${gemStyle(card.bonus)}" ${interactive ? `${publicView ? "data-public-card" : "data-card"}="${card.id}" aria-label="${description}"` : ""}>
     <span class="card-top"><span class="card-points"><strong>${card.points}</strong><small>声望</small></span><span class="card-bonus" title="${GEMS[card.bonus].name}永久加成">${gemIcon(card.bonus)}</span></span>
     <span class="card-center"><span class="card-level">LEVEL ${["", "Ⅰ", "Ⅱ", "Ⅲ"][card.level]}</span>${buyableMarker(card.id)}</span>
-    <span class="card-cost${costRows ? " two-rows" : ""}">${costChips(card.cost)}</span>
+    <span class="card-cost${costRows ? " two-rows" : ""}">${costChips(card.cost, { card: true })}</span>
     ${ratingMarkup(card.id)}
   </${tag}>`;
 }
@@ -355,7 +372,7 @@ function nobleMarkup(noble, choice = false) {
     .join("、");
   return `<${tag} class="noble${missing === 0 ? " eligible" : ""}${choice ? " noble-choice" : ""}" title="来访条件：${requirements}；获得 3 点声望。" ${choice ? `data-noble="${noble.id}"` : ""}>
     <div class="noble-header"><span class="noble-name">${icon("crown")}${escapeHTML(noble.name)}</span><span class="noble-points"><strong>3</strong><span>声望</span></span></div>
-    <div class="noble-cost">${costChips(noble.requirements, false, true)}</div>
+    <div class="noble-cost">${costChips(noble.requirements, { bonus: true })}</div>
     <div class="noble-progress">${missing === 0 ? "已满足来访条件" : `还需 ${missing} 个永久加成`}</div>
   </${tag}>`;
 }
