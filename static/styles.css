@@ -14,6 +14,7 @@
   --emerald: #5a8e71;
   --radius: 12px;
   --control-height: 40px;
+  --control-font-size: 12px;
   --card-ratio: 8 / 9;
   font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
   color: var(--ink);
@@ -226,6 +227,7 @@ svg use {
 .ai-toolbar,
 .replay-toolbar {
   --control-height: 35px;
+  --control-font-size: 11px;
 }
 
 select,
@@ -250,7 +252,7 @@ select {
     var(--surface-elevated, #f8f9f0);
   color: var(--text-strong, #4d6745);
   font: inherit;
-  font-size: 10px;
+  font-size: var(--control-font-size);
   font-weight: 400;
   line-height: normal;
   cursor: pointer;
@@ -308,7 +310,7 @@ select:focus-visible {
   gap: 9px;
   border-radius: 7px;
   padding: 11px 16px;
-  font-size: 12px;
+  font-size: var(--control-font-size);
   font-weight: 500;
   min-height: var(--control-height);
   transition:
@@ -1376,13 +1378,21 @@ select:focus-visible {
   color: var(--text-secondary, #7d8c71);
 }
 
+.new-game-modal select,
 .new-game-modal input {
-  padding: 11px;
+  margin: 0;
+  padding-block: 0;
+  padding-left: 11px;
+  font-size: var(--control-font-size);
+  line-height: normal;
+}
+
+.new-game-modal input {
+  padding-right: 11px;
   border: 1px solid var(--border-color, #d7ddcc);
   border-radius: 6px;
   background: var(--surface-elevated, #f8f9f0);
   color: var(--text-strong, #4d6745);
-  font-size: 13px;
   min-width: 0;
 }
 
@@ -2706,7 +2716,6 @@ select:focus-visible {
 }
 
 .ai-toolbar .button {
-  font-size: 11px;
   padding: 0 13px;
   white-space: nowrap;
 }
@@ -2892,7 +2901,6 @@ select:focus-visible {
 }
 
 .replay-toolbar .button {
-  font-size: 11px;
   padding: 0 12px;
 }
 
@@ -3602,6 +3610,7 @@ select:focus-visible {
 
 @media (max-width: 760px) {
   .replay-toolbar {
+    --control-font-size: 10px;
     padding: 13px 12px;
   }
 
@@ -3610,7 +3619,6 @@ select:focus-visible {
   }
 
   .replay-toolbar .button {
-    font-size: 10px;
     padding: 0 8px;
   }
 
@@ -3655,7 +3663,6 @@ select:focus-visible {
   .replay-level-control select {
     flex: 1;
     margin-left: 5px;
-    font-size: 10px;
   }
 }
 
