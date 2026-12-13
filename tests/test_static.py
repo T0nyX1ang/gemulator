@@ -36,6 +36,18 @@ def browser_executable():
     return None
 
 
+def _check_bank(page, stock, selected):
+    assert page.evaluate("state.bank") == stock
+    counts = page.locator("button.bank-token").evaluate_all("""buttons => Object.fromEntries(
+        buttons.map(button => [
+            button.dataset.color || button.dataset.replayColor,
+            [Number(button.querySelector('.bank-quantity').firstChild.textContent),
+             Number(button.querySelector('.selected-number')?.textContent || 0)],
+        ])
+    )""")
+    assert counts == {color: [count - selected.get(color, 0), selected.get(color, 0)] for color, count in stock.items()}
+
+
 def _check_game(page, address):
     page.goto(address)
     page.wait_for_function("Gemulator.engine === 'micropython' && typeof state !== 'undefined' && state !== null")
@@ -56,12 +68,19 @@ def _check_game(page, address):
         acceptState(await postGame('/api/new-game', {revision:s.revision, seed:42,
             controllers:['human','ai'], ai_levels:['standard','standard']}), {handoff:false});
     }""")
-    page.locator('.bank-token[data-color="blue"]').click(click_count=2)
+    stock = page.evaluate("state.bank")
+    blue = page.locator('.bank-token[data-color="blue"]')
+    blue.click()
+    _check_bank(page, stock, {"blue": 1})
+    blue.click()
+    _check_bank(page, stock, {"blue": 2})
     assert page.evaluate("selectedTokens") == {"blue": 2}
     page.locator('.bank-token[data-color="white"]').click()
+    _check_bank(page, stock, {"blue": 1, "white": 1})
     page.locator('.bank-token[data-color="green"]').click()
     page.locator(".take-button").click()
     page.wait_for_function("state.history_length === 1 && !busy")
+    assert page.evaluate("state.bank.blue") == stock["blue"] - 1
     assert not page.evaluate("state.ai_running || state.ai_thinking")
     page.locator("#ai-level-1").select_option("standard")
     page.locator("#ai-step-button").click()
@@ -73,6 +92,10 @@ def _check_game(page, address):
     page.locator("#replay-button").click()
     page.locator("#replay-ai-level").select_option("standard")
     page.wait_for_function("replay?.analysisStatus === 'ready'")
+    page.locator('.bank-token[data-replay-color="blue"]').click(click_count=2)
+    _check_bank(page, stock, {"blue": 2})
+    page.locator("#replay-take-clear").click()
+    _check_bank(page, stock, {})
     actual = page.evaluate("replay.analysis")
     assert actual["stats"]["simulations"] == 400
     assert actual["actual_operation"]["status"] == "scored"

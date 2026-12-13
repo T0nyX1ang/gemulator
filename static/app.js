@@ -585,27 +585,39 @@ function isValidReplayTake() {
   );
 }
 
+function takeBankMarkup(tokens, enabled = true) {
+  const pairSelected = Object.values(tokens).includes(2);
+  const attribute = replay ? "data-replay-color" : "data-color";
+  return TOKEN_COLORS.map((color) => {
+    const selected = tokens[color] || 0;
+    const stock = state.bank[color];
+    const remaining = stock - selected;
+    // Use the stock before selection for legality, including when the last gem is selected.
+    const disabled = !enabled || color === "gold" || stock === 0;
+    const canPair = color !== "gold" && (replay ? stock >= 4 : canTakePair(color));
+    const hint =
+      color === "gold"
+        ? "黄金只能通过预留卡牌获得"
+        : pairSelected && !selected
+          ? "点击后切回异色各一枚"
+          : canPair
+            ? "连续点击两次可选取同色 2 枚"
+            : "库存不足 4 枚，不能取同色 2 枚";
+    const label = `${replay ? "模拟选择" : ""}${GEMS[color].name}，剩余库存${remaining}，已选${selected}${canPair ? "，可取同色两枚" : ""}`;
+    return `<button class="bank-token${selected ? " is-selected" : ""}" ${attribute}="${color}" style="${gemStyle(color)}" ${disabled ? "disabled" : ""} title="${hint}" aria-label="${label}" aria-pressed="${Boolean(selected)}">
+      <span class="coin">${gemIcon(color)}</span>
+      ${selected ? `<span class="selected-number">${selected}</span>` : ""}
+      <span class="bank-name">${GEMS[color].name}</span>
+      <span class="bank-quantity">${remaining}${canPair ? '<small class="double-take-hint">可取2</small>' : ""}</span>
+    </button>`;
+  }).join("");
+}
+
 function renderReplayTakeSelector(body) {
   body.className = "action-body replay-take-panel";
   const enabled =
     state.phase === "action" && !replay.loading && !replay.playing;
-  const pairSelected = Object.values(replaySelectedTokens).includes(2);
-  body.innerHTML = `<div class="bank-grid">${TOKEN_COLORS.map((color) => {
-      const canPair = state.bank[color] >= 4;
-      const switchesToDifferent = pairSelected && !replaySelectedTokens[color];
-      const disabled = !enabled || color === "gold" || state.bank[color] === 0;
-      const hint =
-        color === "gold"
-          ? "黄金只能通过预留卡牌获得"
-          : switchesToDifferent
-            ? "点击后切回异色各一枚"
-            : canPair
-              ? "连续点击两次可模拟拿取同色 2 枚"
-              : "库存不足 4 枚，不能取同色 2 枚";
-      return `<button class="bank-token${replaySelectedTokens[color] ? " is-selected" : ""}" data-replay-color="${color}" style="${gemStyle(color)}" ${disabled ? "disabled" : ""} title="${hint}" aria-label="模拟选择${GEMS[color].name}，库存${state.bank[color]}，已选${replaySelectedTokens[color] || 0}" aria-pressed="${Boolean(replaySelectedTokens[color])}"><span class="coin">${gemIcon(color)}</span>${replaySelectedTokens[color] ? `<span class="selected-number">${replaySelectedTokens[color]}</span>` : ""}<span class="bank-name">${GEMS[color].name}</span><span class="bank-quantity">${state.bank[color]}${color !== "gold" && canPair ? '<small class="double-take-hint">可取2</small>' : ""}</span></button>`;
-    }).join(
-      "",
-    )}</div><div class="take-footer"><div class="selection-summary"><span>模拟选择 <strong>${total(replaySelectedTokens)}</strong> 枚</span><button id="replay-take-clear" class="clear-selection" ${enabled ? "" : "disabled"}>清空</button></div><span class="simulation-note">仅模拟，不落子</span></div><div id="replay-take-value" class="replay-take-value" role="status" aria-live="polite"></div>`;
+  body.innerHTML = `<div class="bank-grid">${takeBankMarkup(replaySelectedTokens, enabled)}</div><div class="take-footer"><div class="selection-summary"><span>模拟选择 <strong>${total(replaySelectedTokens)}</strong> 枚</span><button id="replay-take-clear" class="clear-selection" ${enabled ? "" : "disabled"}>清空</button></div><span class="simulation-note">仅模拟，不落子</span></div><div id="replay-take-value" class="replay-take-value" role="status" aria-live="polite"></div>`;
   renderReplayTakeValue();
 }
 
@@ -712,24 +724,8 @@ function renderAction() {
     return;
   }
   const chosen = total(selectedTokens);
-  const pairSelected = Object.values(selectedTokens).includes(2);
   body.className = "action-body take-action";
-  body.innerHTML = `<div class="bank-grid">${TOKEN_COLORS.map((c) => {
-      const pairAvailable = canTakePair(c);
-      const switchesToDifferent = pairSelected && !selectedTokens[c];
-      const disabled = c === "gold" || state.bank[c] === 0;
-      const hint =
-        c === "gold"
-          ? "黄金只能通过预留卡牌获得"
-          : switchesToDifferent
-            ? "点击后切回异色模式，两种颜色各选 1 枚"
-            : pairAvailable
-              ? "库存至少 4 枚，连续点击两次可选取同色 2 枚"
-              : "库存不足 4 枚，不能取同色 2 枚";
-      return `<button class="bank-token${selectedTokens[c] ? " is-selected" : ""}" data-color="${c}" style="${gemStyle(c)}" ${disabled ? "disabled" : ""} title="${hint}" aria-label="${GEMS[c].name}，库存${state.bank[c]}${pairAvailable ? "，可取同色两枚" : ""}${selectedTokens[c] ? `，已选${selectedTokens[c]}` : ""}" aria-pressed="${Boolean(selectedTokens[c])}"><span class="coin">${gemIcon(c)}</span>${selectedTokens[c] ? `<span class="selected-number">${selectedTokens[c]}</span>` : ""}<span class="bank-name">${GEMS[c].name}</span><span class="bank-quantity">${state.bank[c]}${pairAvailable ? '<small class="double-take-hint">可取2</small>' : ""}</span></button>`;
-    }).join(
-      "",
-    )}</div><div class="take-footer"><div class="selection-summary"><span>已选 <strong>${chosen}</strong> 枚</span><button id="clear-selection" class="clear-selection">清空</button></div><button id="take-confirm" class="button primary take-button" ${isValidTake() ? "" : "disabled"}>${isValidTake() ? `拿取 ${chosen} 枚` : "确认拿取"}${icon("arrow")}</button></div>${state.legal_actions.pass ? '<button id="pass-button" class="button subtle">跳过回合</button>' : ""}`;
+  body.innerHTML = `<div class="bank-grid">${takeBankMarkup(selectedTokens)}</div><div class="take-footer"><div class="selection-summary"><span>已选 <strong>${chosen}</strong> 枚</span><button id="clear-selection" class="clear-selection">清空</button></div><button id="take-confirm" class="button primary take-button" ${isValidTake() ? "" : "disabled"}>${isValidTake() ? `拿取 ${chosen} 枚` : "确认拿取"}${icon("arrow")}</button></div>${state.legal_actions.pass ? '<button id="pass-button" class="button subtle">跳过回合</button>' : ""}`;
 }
 
 function renderLog() {
