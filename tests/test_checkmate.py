@@ -87,6 +87,26 @@ def _two_turn_game():
 
 
 class CheckmateSolverTests(unittest.TestCase):
+    def test_final_purchase_mask_preserves_payment_and_noble_choices_in_order(self):
+        game = crowded_game(0)
+        game["players"][0]["cards"].remove("c03")
+        game["decks"]["1"].append("c03")
+        for cid in ("c79", "c83", "c80"):
+            grant(game, 0, cid)
+        give_tokens(game, 0, {"white": -2, "black": -1, "red": 2, "gold": 1})
+        _show(game, "c07")
+        view = engine.snapshot(game)
+        position = _proof_position(view, 0)
+        search = _Search(0, 0, None)
+        expected = [move for move in legal_moves(game) if move["action"] == "buy" and advance(game, move)["final_round"]]
+        # c07 can use gold or four red tokens and qualifies for either noble.
+        self.assertEqual(sum(move["card_id"] == "c07" for move in expected), 4)
+        self.assertEqual([move for _, move in search.plans(position, 1)], expected)
+        self.assertEqual(
+            [move for move in expected if search.after(position, move, 1)[0] == CHECKMATE],
+            list(winning_moves(view).values()),
+        )
+
     def test_payable_card_mask_matches_the_engine_with_shared_gold(self):
         rng = random.Random(27)
         for _ in range(128):
@@ -395,6 +415,16 @@ class CheckmateSolverTests(unittest.TestCase):
             self.assertNotIn(cid, visible.hidden)
             self.assertNotIn(cid, visible.pools["1"])
             self.assertIn(cid, visible.board["market"]["1"])
+            # A shared successor must match playing each possible deck from scratch.
+            deck = child.board["decks"]["1"].copy()
+            if cid in child.hidden:
+                assigned = child.swapped(search.defender, cid, deck[-1]).board
+            else:
+                index = deck.index(cid)
+                deck[index], deck[-1] = deck[-1], deck[index]
+                assigned = deepcopy(child.board)
+                assigned["decks"]["1"] = deck
+            self.assertEqual(visible.board, advance(assigned, refill))
 
     def test_each_blind_draw_can_require_a_different_return(self):
         game = engine.new_game(seed=42)
@@ -409,6 +439,10 @@ class CheckmateSolverTests(unittest.TestCase):
         search = _Search(1, 0, None)
         move = {"action": "reserve", "player_id": 1, "level": 3}
         for outcome, card in search.outcomes(position, move):
+            assigned = deepcopy(game)
+            if card != assigned["decks"]["3"][-1]:
+                assigned["decks"]["3"].reverse()
+            self.assertEqual(outcome.board, advance(assigned, move))
             preserving = [
                 repay["tokens"] for repay in legal_moves(outcome.board) if search.after(outcome, repay, 2)[0] == CHECKMATE
             ]

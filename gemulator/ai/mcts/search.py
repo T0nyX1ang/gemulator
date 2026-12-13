@@ -199,6 +199,8 @@ class _Node:
     )
 
     def __init__(self, board, moves, actions, priors, values):
+        if len(priors) != len(moves):
+            raise ValueError("Expected one prior per legal move.")
         self.board = board
         self.actor = board["current_player"]
         self.moves, self.actions, self.priors, self.q = moves, actions, priors, values
@@ -227,14 +229,6 @@ class _Node:
         else:
             virtual[index] -= 1
 
-    def _pending_entries(self, entries, fpu, virtual):
-        for index, (count, prior, estimate) in entries:
-            pending = virtual.get(index, 0)
-            if pending:
-                estimate = (estimate if count else fpu) - pending / (count + pending)
-                count += pending
-            yield index, (count, prior, estimate)
-
     def pick(self, settings, force, root, iteration, choices=None):
         fpu = self.q[0] - (settings.fpu_root if root else settings.fpu)
         visits = self.n + self.in_flight
@@ -242,13 +236,14 @@ class _Node:
         explore_fpu = settings.cpuct * math.sqrt(visits + 1e-8)
         forced = settings.forced_playouts_k * iteration
         best, highest = 0, -math.inf
-        if choices is None:
-            entries = enumerate(zip(self.visits, self.priors, self.edge_q, strict=True))
-        else:
-            entries = ((i, (self.visits[i], prior, self.edge_q[i])) for i, prior in choices)
-        if self.virtual is not None:
-            entries = self._pending_entries(entries, fpu, self.virtual)
-        for i, (count, prior, estimate) in entries:
+        counts, values, virtual = self.visits, self.edge_q, self.virtual
+        entries = enumerate(self.priors) if choices is None else choices
+        for i, prior in entries:
+            count, estimate = counts[i], values[i]
+            if virtual is not None and i in virtual:
+                pending = virtual[i]
+                estimate = (estimate if count else fpu) - pending / (count + pending)
+                count += pending
             if force and count < int(math.sqrt(prior * forced)):
                 urgency = 1e6 + prior
             elif count:

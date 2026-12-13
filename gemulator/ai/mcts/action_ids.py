@@ -41,9 +41,24 @@ _EXCHANGES = tuple(
         }
     )
 )
-_EXCHANGE_ID = {bytes(n + 3 for n in vector): index for index, vector in enumerate(_EXCHANGES)}
+# Each net component ranges from -3 to +2, so radix 8 keeps deltas distinct.
+_UNITS = {color: 1 << (3 * i) for i, color in enumerate(TOKEN_COLORS)}
+
+
+def _token_code(tokens):
+    code = 0
+    for color, amount in tokens.items():
+        code += amount * _UNITS[color]
+    return code
+
+
+def _vector_ids(vectors):
+    return {sum(n << (3 * i) for i, n in enumerate(vector)): index for index, vector in enumerate(vectors)}
+
+
+_EXCHANGE_ID = _vector_ids(_EXCHANGES)
 _RETURNS = tuple(vector for batch in _RETURNS_BY_COUNT[1:] for vector in batch)
-_RETURN_ID = {bytes(vector): index for index, vector in enumerate(_RETURNS)}
+_RETURN_ID = _vector_ids(_RETURNS)
 
 _RESERVE = len(_BUY_SLOTS) * _PAYMENT_COUNT
 _TAKE = _RESERVE + 15 * _RESERVE_VARIANTS
@@ -51,7 +66,7 @@ _RETURN = _TAKE + len(_EXCHANGES)
 _PASS = _RETURN + len(_RETURNS)
 _CHOOSE_NOBLE = (_PASS + 1) * _NOBLE_CHOICES
 # All unchanged take/return combinations share the zero-delta action ID.
-IDLE_TAKE = (_TAKE + _EXCHANGE_ID[bytes([3] * _TOKENS)]) * _NOBLE_CHOICES
+IDLE_TAKE = (_TAKE + _EXCHANGE_ID[0]) * _NOBLE_CHOICES
 INDEXED_ACTIONS = _CHOOSE_NOBLE + 3
 ACTION_ENCODING = "gemulator-turns-v1"
 # Order of the checkpoint's noble rows, expressed in BGA IDs.
@@ -79,8 +94,11 @@ def action_indices(game, moves, nobles):
         if kind == "choose_noble":
             result.append(_CHOOSE_NOBLE + nobles[move["noble_id"]])
             continue
-        explicit = next((step["noble_id"] for step in move.get("followups", ()) if step["action"] == "choose_noble"), None)
-        noble = 0 if explicit is None else 1 + nobles[explicit]
+        noble = 0
+        for step in move.get("followups", ()):
+            if step["action"] == "choose_noble":
+                noble = 1 + nobles[step["noble_id"]]
+                break
         if kind == "buy":
             card = move["card_id"]
             slot = reserved[card] if card in reserved else market[card]
@@ -94,16 +112,16 @@ def action_indices(game, moves, nobles):
             base = slot * _PAYMENT_COUNT + variant
         elif kind == "reserve":
             slot = 11 + move["level"] if "level" in move else market[move["card_id"]]
-            returned = move.get("return_tokens", {})
-            variant = next((i for i, color in enumerate(TOKEN_COLORS, 1) if returned.get(color)), 0)
+            returned = move.get("return_tokens")
+            variant = next((i for i, color in enumerate(TOKEN_COLORS, 1) if returned.get(color)), 0) if returned else 0
             base = _RESERVE + slot * _RESERVE_VARIANTS + variant
         elif kind == "take":
-            taken, returned = move["tokens"], move.get("return_tokens", {})
-            vector = bytes(3 + taken.get(color, 0) - returned.get(color, 0) for color in TOKEN_COLORS)
-            base = _TAKE + _EXCHANGE_ID[vector]
+            delta = _token_code(move["tokens"])
+            if "return_tokens" in move:
+                delta -= _token_code(move["return_tokens"])
+            base = _TAKE + _EXCHANGE_ID[delta]
         elif kind == "return_tokens":
-            vector = bytes(move["tokens"].get(color, 0) for color in TOKEN_COLORS)
-            base = _RETURN + _RETURN_ID[vector]
+            base = _RETURN + _RETURN_ID[_token_code(move["tokens"])]
         elif kind == "pass":
             base = _PASS
         else:

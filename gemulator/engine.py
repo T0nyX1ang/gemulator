@@ -1,13 +1,24 @@
 """Rules engine, independent of HTTP and storage. All state is JSON serializable."""
 
 from gemulator.catalog import CARDS, COLOR_NAMES, COLORS, NOBLES, TOKEN_COLORS, empty_tokens
-from gemulator.compat import combinations, deepcopy, lru_cache, random, uuid4, zip
+from gemulator.compat import IS_MICROPYTHON, combinations, deepcopy, lru_cache, random, uuid4, zip
 
 TARGET_SCORE = 15
 NOBLE_POINTS = 3
 
 _CARD_COSTS = {card_id: tuple(card["cost"][color] for color in COLORS) for card_id, card in CARDS.items()}
 _CARD_BONUSES = {card_id: COLORS.index(card["bonus"]) for card_id, card in CARDS.items()}
+
+if IS_MICROPYTHON:
+
+    def _micro_token_counts(tokens):
+        return tuple(tokens[color] for color in TOKEN_COLORS)
+
+    _token_counts = _micro_token_counts
+else:
+    from operator import itemgetter
+
+    _token_counts = itemgetter(*TOKEN_COLORS)
 
 
 class RuleError(ValueError):
@@ -73,18 +84,26 @@ def score(player):
     return _card_totals(tuple(player["cards"]))[1] + NOBLE_POINTS * len(player["nobles"])
 
 
+@lru_cache(maxsize=2048)
+def _discounted_cost(owned, card_id):
+    return tuple(max(0, cost - owned[i]) for i, cost in enumerate(_CARD_COSTS[card_id]))
+
+
 def price(player, card_id):
-    discount = bonuses(player)
-    return {color: max(0, CARDS[card_id]["cost"][color] - discount[color]) for color in COLORS}
+    owned = _card_totals(tuple(player["cards"]))[0]
+    costs = _discounted_cost(owned, card_id)
+    return {color: costs[i] for i, color in enumerate(COLORS)}
 
 
 def default_payment(player, card_id):
-    return _payment_for_cost(player, price(player, card_id))
+    owned = _card_totals(tuple(player["cards"]))[0]
+    return _payment_for_cost(_token_counts(player["tokens"]), _discounted_cost(owned, card_id)).copy()
 
 
-def _payment_for_cost(player, cost):
-    payment = {color: min(cost[color], player["tokens"][color]) for color in COLORS}
-    payment["gold"] = sum(cost[c] - payment[c] for c in COLORS)
+@lru_cache(maxsize=4096)
+def _payment_for_cost(held, cost):
+    payment = {color: min(cost[i], held[i]) for i, color in enumerate(COLORS)}
+    payment["gold"] = sum(cost) - sum(payment.values())
     return payment
 
 
@@ -454,15 +473,19 @@ def apply_action(original, action, *, simulate=False, record_log=True):
         _resolve_turn(game, record_log)
     elif kind == "buy":
         card_id = action.get("card_id")
-        available = [c for level in ("1", "2", "3") for c in game["market"][level]] + player["reserved"]
-        if card_id not in available:
+        if card_id not in player["reserved"] and not any(card_id in row for row in game["market"].values()):
             raise RuleError("请选择公共市场或自己预留的卡牌。")
-        cost = price(player, card_id)
-        payment = _token_map(action["payment"]) if action.get("payment") is not None else _payment_for_cost(player, cost)
-        if any(payment[c] > player["tokens"][c] for c in TOKEN_COLORS):
-            raise RuleError("你持有的宝石不足以支付。")
-        if any(payment[c] > cost[c] for c in COLORS) or payment["gold"] != sum(cost[c] - payment[c] for c in COLORS):
-            raise RuleError("支付数量与折扣后的费用不符。黄金可替代任意颜色。")
+        cost = _discounted_cost(_card_totals(tuple(player["cards"]))[0], card_id)
+        if action.get("payment") is None:
+            payment = _payment_for_cost(_token_counts(player["tokens"]), cost)
+            if payment["gold"] > player["tokens"]["gold"]:
+                raise RuleError("你持有的宝石不足以支付。")
+        else:
+            payment = _token_map(action["payment"])
+            if any(payment[c] > player["tokens"][c] for c in TOKEN_COLORS):
+                raise RuleError("你持有的宝石不足以支付。")
+            if any(payment[c] > cost[i] for i, c in enumerate(COLORS)) or sum(payment.values()) != sum(cost):
+                raise RuleError("支付数量与折扣后的费用不符。黄金可替代任意颜色。")
         _remove_card(game, card_id, allow_reserved=True)
         for c in TOKEN_COLORS:
             player["tokens"][c] -= payment[c]
