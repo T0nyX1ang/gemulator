@@ -18,6 +18,24 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class EngineTests(unittest.TestCase):
+    def test_payments_and_token_exchanges_do_not_share_mutable_cache_entries(self):
+        from gemulator.engine import default_payment
+        from gemulator.rules import legal_moves
+        from tests.scenarios import crowded_game
+
+        game = crowded_game(0, nobles=False)
+        original = deepcopy(legal_moves(game))
+        moves = legal_moves(game)
+        take = next(move for move in moves if move["action"] == "take")
+        take["tokens"].clear()
+        take["return_tokens"].clear()
+        self.assertEqual(legal_moves(game), original)
+        player = game["players"][0]
+        cid = game["market"]["1"][0]
+        payment = default_payment(player, cid).copy()
+        default_payment(player, cid).clear()
+        self.assertEqual(default_payment(player, cid), payment)
+
     def test_quiet_simulations_isolate_parents_through_later_purchases_and_noble_visits(self):
         from tests.scenarios import crowded_game, scarce_position
 

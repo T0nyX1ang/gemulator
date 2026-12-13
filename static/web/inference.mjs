@@ -2,6 +2,13 @@
 
 const relu = (x) => Math.max(x, 0);
 
+function linearRow({ inputs, weights, bias }, row, source) {
+  const start = row * inputs;
+  let sum = bias[row];
+  for (let i = 0; i < inputs; i++) sum += weights[start + i] * source[i];
+  return sum;
+}
+
 function linear({ inputs, outputs, weights, bias }, source) {
   const result = new Float64Array(outputs);
   let row = 0;
@@ -39,8 +46,8 @@ function linearMany(matrix, sources) {
   const { inputs, outputs, weights, bias } = matrix;
   const results = [];
   let first = 0;
-  // Four entities share each weight load. Each dot product still sums its
-  // inputs in the same order as linear().
+  // Two outputs share four inputs. Preserve the summation order of linear().
+  if (outputs % 2) return sources.map((source) => linear(matrix, source));
   for (; first + 3 < sources.length; first += 4) {
     const source0 = sources[first];
     const source1 = sources[first + 1];
@@ -50,23 +57,31 @@ function linearMany(matrix, sources) {
     const result1 = new Float64Array(outputs);
     const result2 = new Float64Array(outputs);
     const result3 = new Float64Array(outputs);
-    for (let row = 0; row < outputs; row++) {
+    for (let row = 0; row < outputs; row += 2) {
       const offset = row * inputs;
-      let sum0 = bias[row];
-      let sum1 = bias[row];
-      let sum2 = bias[row];
-      let sum3 = bias[row];
+      let s00 = bias[row], s01 = bias[row], s02 = bias[row], s03 = bias[row];
+      let s10 = bias[row + 1], s11 = bias[row + 1], s12 = bias[row + 1], s13 = bias[row + 1];
       for (let i = 0; i < inputs; i++) {
-        const weight = weights[offset + i];
-        sum0 += weight * source0[i];
-        sum1 += weight * source1[i];
-        sum2 += weight * source2[i];
-        sum3 += weight * source3[i];
+        const x0 = source0[i], x1 = source1[i], x2 = source2[i], x3 = source3[i];
+        const w0 = weights[offset + i];
+        s00 += w0 * x0;
+        s01 += w0 * x1;
+        s02 += w0 * x2;
+        s03 += w0 * x3;
+        const w1 = weights[offset + inputs + i];
+        s10 += w1 * x0;
+        s11 += w1 * x1;
+        s12 += w1 * x2;
+        s13 += w1 * x3;
       }
-      result0[row] = sum0;
-      result1[row] = sum1;
-      result2[row] = sum2;
-      result3[row] = sum3;
+      result0[row] = s00;
+      result1[row] = s01;
+      result2[row] = s02;
+      result3[row] = s03;
+      result0[row + 1] = s10;
+      result1[row + 1] = s11;
+      result2[row + 1] = s12;
+      result3[row + 1] = s13;
     }
     results.push(result0, result1, result2, result3);
   }
@@ -173,10 +188,12 @@ function createEntityContext(read, affine) {
     let entities = [global, ...colors];
     const slots = [0, 1, 2, 3, 4, 5];
     const cardBonuses = new Map();
+    const projectedCosts = linearMany(cardCost, costs.filter((_, i) => cards[i][0]).map((row) => colorSum(row, colors)));
+    let activeCard = 0;
     cards.forEach((row, index) => {
       if (!row[0]) return;
       const intrinsic = encodeFixed(cardEncoder, cardEncodings, row);
-      const cost = linear(cardCost, colorSum(costs[index], colors));
+      const cost = projectedCosts[activeCard++];
       const key = bonuses[index].join(",");
       let bonus = cardBonuses.get(key);
       if (bonus === undefined) {
@@ -239,7 +256,7 @@ function createEntityContext(read, affine) {
           const noble = reference < 0 ? empty : vectors[reference];
           return [...noble, ...mix(delta), ...delta];
         },
-        scores: (features) => linear(targetScorer, features),
+        score: (kind, features) => linearRow(targetScorer, kind, features),
       };
     }];
   };
@@ -284,7 +301,7 @@ export function createPredictor(buffer) {
     }
     const [context, values, makeActionContext] = encode(JSON.parse(entities), needed);
     if (count === 1) return JSON.stringify([[1], values]);
-    const targets = linear(targetOut, context);
+    const targets = new Float64Array(targetOut.outputs);
     const typeProbabilities = probabilities(linear(typeOut, context), groups.map(([kind]) => kind));
     const scores = new Float64Array(count);
     const actionContext = makeActionContext();
@@ -292,7 +309,8 @@ export function createPredictor(buffer) {
     for (const [kind, target, route] of routes) {
       const input = actionContext.target(route);
       targetFeatures[target] = input;
-      if (kind < 3) targets[target] += actionContext.scores(input)[kind];
+      // Mandatory choices share one target and only need the variant head.
+      if (kind < 3) targets[target] = linearRow(targetOut, target, context) + actionContext.score(kind, input);
     }
     for (const [kind, target, options] of features) {
       const [conditioning, hidden, out] = variants[kind];

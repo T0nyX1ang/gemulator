@@ -1,6 +1,5 @@
 """Full-width AND/OR proofs using only the proving player's information."""
 
-from gemulator.ai.checkmate import _SecondSeatReplies
 from gemulator.catalog import CARDS, COLORS, NOBLES, TOKEN_COLORS
 from gemulator.compat import IS_MICROPYTHON, lru_cache, perf_counter
 from gemulator.engine import (
@@ -10,12 +9,16 @@ from gemulator.engine import (
     TARGET_SCORE,
     _card_totals,
     _eligible_noble_ids,
-    affordable,
+    _token_counts,
     default_payment,
     describe_action,
     score,
 )
 from gemulator.rules import (
+    _nobles_by_bonus,
+    _purchase_plans,
+    _with_bonus,
+    _with_noble_choices,
     advance,
     iter_legal_moves,
     position_from_decks,
@@ -55,32 +58,26 @@ _MAX_MEMO_STATES = 32768 if IS_MICROPYTHON else 65536
 _MAX_MOVE_HINTS = 1024
 _BROWSER_SLICE_NODES = 4096 if IS_MICROPYTHON else 0
 
-if IS_MICROPYTHON:
-
-    def _micro_token_counts(tokens):
-        return tuple(tokens[color] for color in TOKEN_COLORS)
-
-    _token_counts = _micro_token_counts
-else:
-    from operator import itemgetter
-
-    _token_counts = itemgetter(*TOKEN_COLORS)
-
 
 @lru_cache(maxsize=1024)
 def _pack_cards(cards):
-    return bytes(sorted(_CARD_ID[cid] for cid in cards))
+    return bytes(sorted(_CARD_ID[cid] for cid in cards)) + b"\xff"
+
+
+@lru_cache(maxsize=1024)
+def _pack_row(deck_size, cards):
+    return bytes((deck_size,)) + _pack_cards(cards)
 
 
 @lru_cache(maxsize=32)
 def _pack_nobles(nobles):
-    return bytes(sorted(_NOBLE_ID[nid] for nid in nobles))
+    return bytes(sorted(_NOBLE_ID[nid] for nid in nobles)) + b"\xff"
 
 
 @lru_cache(maxsize=1024)
-def _pack_rank(cards, noble_count):
+def _pack_player(tokens, cards, noble_count, visible):
     owned, points = _card_totals(cards)
-    return bytes(owned + (points + NOBLE_POINTS * noble_count, len(cards)))
+    return bytes(tokens + owned + (points + NOBLE_POINTS * noble_count, len(cards))) + _pack_cards(visible)
 
 
 @lru_cache(maxsize=2048)
@@ -119,6 +116,7 @@ def _payable_mask(resources, gold):
     return payable[gold]
 
 
+@lru_cache(maxsize=4096)
 def _payable_with(owned, held):
     return _payable_mask(tuple(count + held[i] for i, count in enumerate(owned)), held[-1])
 
@@ -234,22 +232,6 @@ class _Position:
             self.blanks,
         )
 
-    def with_draw(self, defender, tier, card):
-        deck = self.board["decks"][tier]
-        if card == deck[-1]:
-            return self
-        if card in self.hidden:
-            return self.swapped(defender, card, deck[-1])
-        decks = dict(self.board["decks"])
-        if card in deck:
-            arranged = deck.copy()
-            arranged[arranged.index(card)] = deck[-1]
-            arranged[-1] = card
-        else:
-            arranged = deck[:-1] + [card]
-        decks[tier] = arranged
-        return _Position(dict(self.board, decks=decks), self.pools, self.hidden, self.pool_mask, self.blanks)
-
     def show_blank(self, defender, index, tier, card, blank_counts):
         """Expose one possible identity of a blank so the defender can play it."""
         assigned = self
@@ -274,21 +256,15 @@ class _Position:
 
     def key(self, remaining):
         board = self.board
-        data = bytearray((remaining, board["current_player"], _PHASES.index(board["phase"]), board["final_round"]))
-        data.extend(bytes(_token_counts(board["bank"])))
+        header = (remaining, board["current_player"], _PHASES.index(board["phase"]), board["final_round"])
+        data = bytearray(header + _token_counts(board["bank"]))
         data.extend(_pack_nobles(tuple(board["nobles"])))
-        data.append(255)
         for tier in TIERS:
-            data.append(len(board["decks"][tier]))
-            data.extend(_pack_cards(tuple(board["market"][tier])))
-            data.append(255)
+            data.extend(_pack_row(len(board["decks"][tier]), tuple(board["market"][tier])))
         for player in board["players"]:
-            data.extend(bytes(_token_counts(player["tokens"])))
-            data.extend(_pack_rank(tuple(player["cards"]), len(player["nobles"])))
             reserved = player["reserved"]
             visible = tuple(cid for cid in reserved if cid not in self.hidden) if self.hidden else tuple(reserved)
-            data.extend(_pack_cards(visible))
-            data.append(255)
+            data.extend(_pack_player(_token_counts(player["tokens"]), tuple(player["cards"]), len(player["nobles"]), visible))
         data.extend(self.pool_mask.to_bytes(_POOL_BYTES, "little"))
         if self.blanks is not None:
             data.extend(bytes(self.blanks))
@@ -354,15 +330,6 @@ def _could_score_in_one_turn(position, seat, required):
     return bool(stock & buys)
 
 
-def _with_bonus(owned, bonus):
-    return tuple(count + (i == bonus) for i, count in enumerate(owned))
-
-
-@lru_cache(maxsize=2048)
-def _nobles_by_bonus(owned, nobles):
-    return tuple(_eligible_noble_ids(_with_bonus(owned, i), nobles) for i in range(len(COLORS)))
-
-
 @lru_cache(maxsize=2048)
 def _noble_counts_after_buy(owned, nobles):
     return tuple(map(len, _nobles_by_bonus(owned, nobles)))
@@ -378,9 +345,93 @@ def _scoring_purchases(owned, needed, nobles, noble_limit):
     return possible
 
 
+@lru_cache(maxsize=4096)
 def _final_purchase_mask(owned, held, needed, nobles):
     scoring = _scoring_purchases(owned, needed, nobles, 1)
     return (scoring & _payable_with(owned, held)) if scoring else 0
+
+
+class _SecondSeatReplies:
+    """Compare the second seat's replies against all first-seat finishes on this board."""
+
+    def __init__(self, game, unseen, *, blank=False, ignore_defender_blind=False):
+        opponent = game["players"][1]
+        self.ignore_defender_blind = ignore_defender_blind
+        self.owned, points = _card_totals(tuple(opponent["cards"]))
+        self.points = points + NOBLE_POINTS * len(opponent["nobles"])
+        self.card_count = len(opponent["cards"])
+        self.buyable = _payable_with(self.owned, _token_counts(opponent["tokens"]))
+        self.game = game
+        self.unseen = unseen
+        self.pools = []
+        self.blank = blank
+
+    def _prepare_stock(self):
+        game = self.game
+        self.visible = _card_mask(tuple(game["players"][1]["public_reserved"]))
+        for tier, cards in self.unseen.items():
+            row = _card_mask(tuple(game["market"][tier]))
+            self.visible |= row
+            size = len(game["decks"][tier])
+            hidden = 0 if self.ignore_defender_blind else len(cards) - size
+            self.pools.append((row if size else 0, hidden, _card_mask(tuple(cards))))
+
+    def _available(self, targets, removed, *, guaranteed=False):
+        if not targets:
+            return False
+        if not self.pools:
+            self._prepare_stock()
+        if targets & self.visible & ~removed:
+            return True
+        for row, hidden, pool in self.pools:
+            slots = hidden + bool(removed & row)
+            if not slots or not pool & targets:
+                continue
+            if not guaranteed:
+                return True
+            # Hidden reservations and the refill must be distinct cards.
+            # A purchase is forced only if there are too few harmless cards.
+            harmless = pool & ~targets
+            for _ in range(slots):
+                if not harmless:
+                    return True
+                harmless &= harmless - 1
+        return False
+
+    def can_prevent_win(self, game, removed, *, purchase=None):
+        first = game["players"][0]
+        first_score = score(first)
+        first_cards = len(first["cards"])
+        nobles = tuple(game["nobles"])
+        if purchase is not None:
+            # The second seat's buying power is independent of the payment.
+            # Only a quiet reply may need the actual post-payment bank.
+            first_score += _CARD_POINTS[removed]
+            first_cards += 1
+            owned = _card_totals(tuple(first["cards"]))[0]
+            eligible = _nobles_by_bonus(owned, nobles)[_CARD_BONUSES[removed]]
+            if eligible:
+                claimed = eligible[0] if len(eligible) == 1 else purchase["followups"][0]["noble_id"]
+                nobles = tuple(nid for nid in nobles if nid != claimed)
+                first_score += NOBLE_POINTS
+            if first_score < TARGET_SCORE and not game["final_round"]:
+                return True
+        required = first_score + (self.card_count + 1 > first_cards)
+        removed = _CARD_BIT.get(removed, 0)
+        targets = self.buyable & _scoring_purchases(self.owned, required - self.points, nobles, 1)
+        if self._available(targets, removed):
+            return True
+        quiet_score = self.points + NOBLE_POINTS * bool(_eligible_noble_ids(self.owned, nobles))
+        if (quiet_score, -self.card_count) < (first_score, -first_cards):
+            return False
+        # A pass is legal only when no other action is available.
+        if purchase is not None:
+            game = advance(game, purchase)
+        can_take = any(game["bank"][color] for color in COLORS)
+        can_reserve = len(game["players"][1]["reserved"]) < 3 and (
+            self.blank or any(game["market"].values()) or any(game["decks"].values())
+        )
+        return can_take or can_reserve or not self._available(self.buyable, removed, guaranteed=True)
 
 
 def _second_seat_finish_mask(board):
@@ -574,33 +625,31 @@ def _two_turn_buys(position, attacker, required):
 def _could_reach(position, attacker, remaining):
     board = position.board
     required = _required(board, attacker)
+    if remaining == 1:
+        return _could_score_in_one_turn(position, attacker, required)
     ceiling = score(board["players"][attacker]) + _MAX_CARD_POINTS * remaining
     ceiling += NOBLE_POINTS * min(remaining, len(board["nobles"]))
     if ceiling < required:
         return False
     if remaining == 2:
         return position.two_turn_buys(attacker, required) != ()
-    return remaining > 2 or _could_score_in_one_turn(position, attacker, required)
+    return remaining > 2
 
 
 def _final_plans(board, attacker):
     player = board["players"][attacker]
-    owned, _ = _card_totals(tuple(player["cards"]))
-    nobles, points, need = tuple(board["nobles"]), score(player), _required(board, attacker)
+    owned, points = _card_totals(tuple(player["cards"]))
+    points += NOBLE_POINTS * len(player["nobles"])
+    nobles, need = tuple(board["nobles"]), _required(board, attacker)
     if points + NOBLE_POINTS * bool(_eligible_noble_ids(owned, nobles)) >= need:
         return iter_legal_moves(board, order=_ORDER)
     if board["phase"] != "action":
         return ()
-    eligible = {
-        color: NOBLE_POINTS * bool(_eligible_noble_ids(tuple(count + (i == index) for i, count in enumerate(owned)), nobles))
-        for index, color in enumerate(COLORS)
-    }
-    cards = {
-        cid
-        for cid in _visible(board) + player["reserved"]
-        if points + _CARD_POINTS[cid] + eligible[CARDS[cid]["bonus"]] >= need
-    }
-    return iter_legal_moves(board, order=("buy",), buy_cards=cards) if cards else ()
+    held = _token_counts(player["tokens"])
+    mask = _final_purchase_mask(owned, held, need - points, nobles)
+    cards = (cid for cid in _visible(board) + player["reserved"] if mask & _CARD_BIT[cid])
+    moves = _purchase_plans(attacker, cards, owned, held)
+    return _with_noble_choices(moves, attacker, owned, nobles)
 
 
 def _step(board, move, reveal=None):
@@ -612,6 +661,27 @@ def _step(board, move, reveal=None):
     if move["action"] == "reserve" and board["bank"]["gold"]:
         step["gold"] = True
     return step
+
+
+def _replace_draw(after, tier, drawn, card, actor, slot):
+    """Change just the drawn card, keeping the original successor intact."""
+    if card == drawn:
+        return after
+    board = after.copy()
+    deck = after["decks"][tier]
+    if card in deck:
+        board["decks"] = after["decks"].copy()
+        deck = board["decks"][tier] = deck.copy()
+        deck[deck.index(card)] = drawn
+    if slot is None:
+        # A blind reservation is appended before any required discard.
+        players = board["players"] = after["players"].copy()
+        players[actor] = dict(players[actor], reserved=players[actor]["reserved"][:-1] + [card])
+    else:
+        market = board["market"] = after["market"].copy()
+        market[tier] = market[tier].copy()
+        market[tier][slot] = card
+    return board
 
 
 class _Search:
@@ -678,8 +748,9 @@ class _Search:
             if not slots:
                 continue
             harmless = 0
+            payable = _payable_with(_card_totals(tuple(player["cards"]))[0], _token_counts(player["tokens"]))
             for cid in position.pools[tier]:
-                if not affordable(player, cid):
+                if not payable & _CARD_BIT[cid]:
                     harmless += 1
                     continue
                 has_hidden_buy = True
@@ -785,20 +856,22 @@ class _Search:
         elif not blind and position.blanks is not None:
             yield self._blank_refill(position, move, tier), None
         else:
+            # Payment, noble visits and turn completion are independent of the
+            # reveal. Only a draw from a hidden slot needs a new assignment.
+            drawn = board["decks"][tier][-1]
+            slot = None if blind else board["market"][tier].index(cid)
+            after = None
             for card in position.pools[tier] if refills is None else refills:
-                assigned = position.with_draw(self.defender, tier, card)
+                if card in hidden:
+                    assigned = position.swapped(self.defender, card, drawn)
+                    child, slots = advance(assigned.board, move), assigned.hidden
+                else:
+                    if after is None:
+                        after = advance(board, move)
+                    child, slots = _replace_draw(after, tier, drawn, card, actor, slot), hidden
                 pools = position.pools.copy()
                 pools[tier] = tuple(cid for cid in pools[tier] if cid != card)
-                yield (
-                    _Position(
-                        advance(assigned.board, move),
-                        pools,
-                        assigned.hidden,
-                        position.pool_mask ^ _CARD_BIT[card],
-                        position.blanks,
-                    ),
-                    card,
-                )
+                yield _Position(child, pools, slots, position.pool_mask ^ _CARD_BIT[card], position.blanks), card
 
     def after(self, position, move, remaining, refills=None):
         return _finish_search(self.after_steps(position, move, remaining, refills))
@@ -830,10 +903,11 @@ class _Search:
         if attacking and remaining == 1 and not deferred:
             # Once the attacker has used its last turn, the only live branch is
             # the second seat's final reply. Its score test covers all draws.
-            after = advance(board, move)
+            purchase = move if self.attacker == 0 and move["action"] == "buy" else None
+            after = board if purchase else advance(board, move)
             if self.attacker == 1:
                 won = after["phase"] == "finished" and after["winners"] == [self.attacker]
-            elif after["final_round"]:
+            elif purchase or after["final_round"]:
                 if (
                     position.final_replies is None
                     or position.final_replies.ignore_defender_blind != self.ignore_defender_blind
@@ -844,7 +918,7 @@ class _Search:
                         blank=any(position.blanks or ()),
                         ignore_defender_blind=self.ignore_defender_blind,
                     )
-                won = not position.final_replies.can_prevent_win(after, move.get("card_id"))
+                won = not position.final_replies.can_prevent_win(after, move.get("card_id"), purchase=purchase)
             else:
                 won = False
             return (CHECKMATE if won else NO_CHECKMATE), (_step(board, move),)

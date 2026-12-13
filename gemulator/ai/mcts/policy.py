@@ -6,9 +6,10 @@ import math
 def _masked_logs(scores, indices):
     if len(indices) == 1:
         return (0.0,)
-    top = max(scores[i] for i in indices)
-    shifted = [scores[i] - top for i in indices]
-    normalizer = math.log(sum(math.exp(value) for value in shifted))
+    selected = [scores[i] for i in indices]
+    top = max(selected)
+    shifted = [value - top for value in selected]
+    normalizer = math.log(sum(map(math.exp, shifted)))
     return tuple(value - normalizer for value in shifted)
 
 

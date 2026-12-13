@@ -5,7 +5,7 @@ import sys
 from functools import cache, lru_cache
 
 from gemulator.ai.mcts.board import encode_entity_board, entity_inputs, noble_entities
-from gemulator.ai.mcts.features import _RESOURCE_ENTITIES, _layout, target_entity, variant_entity
+from gemulator.ai.mcts.features import _NOBLE_TARGET, _RESOURCE_ENTITIES, _layout, target_entity, variant_entity
 from gemulator.ai.mcts.model import _HEAD_WIDTH, BLOCKS, HEADS, WIDTH, ModelWeights
 from gemulator.ai.mcts.policy import _action_probabilities
 
@@ -57,8 +57,9 @@ def variant_logits(context, targets, variants, owners, weights, kind, xp, *, lin
 
 
 def _norm(x, weights, name, xp):
-    centered = x - x.mean(axis=-1, keepdims=True)
-    scale = xp.sqrt((centered * centered).mean(axis=-1, keepdims=True) + 1e-5)
+    width = x.shape[-1]
+    centered = x - x.sum(axis=-1, keepdims=True) / width
+    scale = xp.sqrt((centered * centered).sum(axis=-1, keepdims=True) / width + 1e-5)
     centered /= scale
     centered *= weights[name + ".weight"]
     centered += weights[name + ".bias"]
@@ -176,7 +177,9 @@ def forward_entities(inputs, weights, xp, *, operations=None, output_mask=None):
 
 def _entity_components(vectors, rows, refs, deltas):
     selected = vectors[rows, refs] * (refs >= 0)[:, None]
-    colors = vectors[:, _RESOURCE_ENTITIES][rows]
+    colors = vectors[:, _RESOURCE_ENTITIES]
+    if len(vectors) > 1:
+        colors = colors[rows]
     exchange = (deltas[:, None, :] @ colors)[:, 0, :]
     return selected, exchange
 
@@ -191,23 +194,32 @@ def entity_variant_features(vectors, rows, refs, deltas, xp):
     return xp.concatenate((selected, exchange, deltas), axis=-1)
 
 
-@lru_cache(maxsize=512)
+@cache
+def _target_table(dtype):
+    np = load_numpy()
+    refs, deltas = zip(*(target_entity(i) for i in range(_NOBLE_TARGET + 1)), strict=True)
+    return np.asarray(refs), np.asarray(deltas, dtype=dtype)
+
+
+@lru_cache(maxsize=1024)
 def _policy_routes(actions, noble_rows, dtype):
     """Cache the NumPy indices and resource offsets for repeated legal action sets."""
     np = load_numpy()
     groups, layouts = _layout(actions)
     targets = [(kind, target) for kind, slots in groups for target, _ in slots]
-    target_rows = {target: row for row, (_, target) in enumerate(targets)}
 
     def inputs(routes):
         refs, deltas = zip(*routes, strict=True)
         return np.zeros(len(refs), dtype=np.intp), np.asarray(refs), np.asarray(deltas, dtype=dtype)
 
-    target_inputs = inputs(target_entity(target) for _, target in targets)
     kinds, indices = map(np.asarray, zip(*targets, strict=True))
+    refs, deltas = _target_table(dtype)
+    target_inputs = np.zeros(len(indices), dtype=np.intp), refs[indices], deltas[indices]
     variants = ([], [], [])
-    for kind, target, leaves in layouts:
-        variants[kind].append((target_rows[target], leaves))
+    if layouts:
+        target_rows = {target: row for row, (_, target) in enumerate(targets)}
+        for kind, target, leaves in layouts:
+            variants[kind].append((target_rows[target], leaves))
     routes = []
     for kind, options in zip(("buy", "reserve", "take"), variants, strict=True):
         if options:
