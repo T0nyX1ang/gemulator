@@ -1,5 +1,6 @@
 """Browser integration test for the generated static site."""
 
+import json
 import os
 import unittest
 from contextlib import ExitStack
@@ -127,18 +128,38 @@ def _check_game(page, address):
 
     with page.expect_download() as downloaded:
         page.locator("#record-export-button").click()
+    record = json.loads(downloaded.value.path().read_text(encoding="utf-8"))
+    assert record["schema"] == "gemulator-record-3"
     page.once("dialog", lambda dialog: dialog.accept())
     page.locator("#record-file").set_input_files(downloaded.value.path())
     page.wait_for_function("replay?.step === 0 && liveState.history_length === 2")
     page.reload()
     page.wait_for_function("typeof state !== 'undefined' && state?.history_length === 2")
 
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator("#record-file").set_input_files(
+        {
+            "name": "legacy.json",
+            "mimeType": "application/json",
+            "buffer": json.dumps(dict(record, schema=3)).encode(),
+        }
+    )
+    page.wait_for_function("replay?.step === 0 && liveState.history_length === 2")
+    page.evaluate("""() => {
+        const key = Object.keys(sessionStorage).find(key => key.startsWith("gemulator:"));
+        const session = JSON.parse(sessionStorage.getItem(key));
+        sessionStorage.setItem(key, JSON.stringify({...session, schema: 3}));
+    }""")
+    page.reload()
+    page.wait_for_function("typeof state !== 'undefined' && state?.history_length === 2")
+    assert page.evaluate("async () => (await Gemulator.exportSession()).schema") == "gemulator-record-3"
+
     checkmate_board = _two_turn_game()
     checkmate_board.pop("log")
     page.evaluate(
         """async (initial) => {
         const s = await Gemulator.getState();
-        const record = {schema:3, initial, actions:[], controllers:['human','ai'], ai_levels:['strong','strong']};
+        const record = {schema:'gemulator-record-3', initial, actions:[], controllers:['human','ai'], ai_levels:['strong','strong']};
         const prepared = await Gemulator.request('/api/record/import', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
         acceptState(prepared, {handoff:false});
     }""",
@@ -196,7 +217,7 @@ def _check_game(page, address):
     page.evaluate(
         """async (initial) => {
         const s = await Gemulator.getState();
-        const record = {schema:3, initial, actions:[], controllers:['human','ai'], ai_levels:['standard','standard']};
+        const record = {schema:'gemulator-record-3', initial, actions:[], controllers:['human','ai'], ai_levels:['standard','standard']};
         const next = await Gemulator.request('/api/record/import', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
         acceptState(next, {handoff:false});
     }""",
@@ -231,7 +252,7 @@ def _check_game(page, address):
         """async (initial) => {
         const post = (path, body) => Gemulator.request(path, {method:'POST', body:JSON.stringify(body)});
         let s = await Gemulator.getState();
-        const record = {schema:3, initial, actions:[], controllers:['ai','ai'], ai_levels:['extreme','standard']};
+        const record = {schema:'gemulator-record-3', initial, actions:[], controllers:['ai','ai'], ai_levels:['extreme','standard']};
         s = await post('/api/record/import', {revision:s.revision, record});
         s = await post('/api/ai-step', {revision:s.revision});
         const hardest = s.last_ai[0].stats;

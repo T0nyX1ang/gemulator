@@ -98,7 +98,9 @@ function readSavedSession() {
   const read = (key) => {
     try {
       const session = JSON.parse(sessionStorage.getItem(key) || "null");
-      const incremental = session?.schema === 3 && session.initial &&
+      // Remove support for the integer schema 3 when the record format reaches version 4.
+      const supported = session?.schema === "gemulator-record-3" || session?.schema === 3;
+      const incremental = supported && session.initial &&
         !Array.isArray(session.initial) && typeof session.initial === "object" && Array.isArray(session.actions);
       if (incremental) return session;
     } catch (_) {

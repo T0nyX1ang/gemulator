@@ -35,7 +35,12 @@ class KifuConversionTests(unittest.TestCase):
             {"action": "buy", "card_id": "c34", "payment": {"blue": 1, "red": 2, "gold": 1}},
         ]
 
-        text = render_kifu({"schema": RECORD_SCHEMA, "initial": game, "actions": actions})
+        record = {"schema": RECORD_SCHEMA, "initial": game, "actions": actions}
+        text = render_kifu(record)
+        legacy = render_kifu(dict(record, schema=3))
+        self.assertEqual(
+            legacy, text.replace("SourceBuild: Gemulator schema gemulator-record-3", "SourceBuild: Gemulator schema 3")
+        )
         self.assertIn("nobles:[0,2,10]", text)
         self.assertIn(f"reserved:[?C{int(hidden[1:])}]", text)
         self.assertIn(
