@@ -303,6 +303,12 @@ class GameRecordTests(unittest.TestCase):
         self.assertEqual(result["history_length"], 3)
         self.assertEqual(third.store._game["decks"], self.source.store._game["decks"])
 
+    def test_integer_schema_imports_and_reexports_with_the_named_schema(self):
+        response = self.upload(dict(self.record, schema=3))
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = self.client.get("/api/record/export").json()
+        self.assertEqual(saved, dict(self.record, schema="gemulator-record-3"))
+
     def test_bad_record_does_not_partially_overwrite_or_cancel_work(self):
         store = self.server.store
         store.reset(["甲", "乙"], 1, controllers=["ai", "ai"], ai_level="standard")
@@ -312,6 +318,9 @@ class GameRecordTests(unittest.TestCase):
         variants = []
         for change in (
             lambda r: r.update(schema=2),
+            lambda r: r.update(schema="3"),
+            lambda r: r.update(schema=3.0),
+            lambda r: r.update(schema="gemulator-record-4"),
             lambda r: r["actions"][1].update(player_id=0),
             lambda r: r["initial"]["bank"].update(white=99),
             lambda r: r["actions"][0].update(tokens={"gold": 1}),
@@ -481,7 +490,7 @@ class GameRecordTests(unittest.TestCase):
         opening, actions = record["initial"], record["actions"]
         if not isinstance(opening, dict) or not isinstance(actions, list):
             self.fail("A portable record must include an opening board and a list of actions.")
-        self.assertEqual(record["schema"], 3)
+        self.assertEqual(record["schema"], "gemulator-record-3")
         self.assertNotIn("resume", record)
         self.assertNotIn("state", record)
         self.assertNotIn("id", opening)
@@ -529,10 +538,11 @@ class GameRecordTests(unittest.TestCase):
             state = source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
         state = source.request("/api/ai-control", "POST", body={"revision": state["revision"], "running": False})
         saved = json.loads(json.dumps(source.export_session()))
-        self.assertEqual(saved["schema"], 3)
+        self.assertEqual(saved["schema"], "gemulator-record-3")
         self.assertNotIn("last_ai", saved["resume"])
-        restored = Application()
-        self.assertEqual(restored.restore_session(saved), dict(state, last_ai=[None, None]))
+        for schema in (saved["schema"], 3):
+            restored = Application()
+            self.assertEqual(restored.restore_session(dict(saved, schema=schema)), dict(state, last_ai=[None, None]))
 
     def test_retired_ai_strength_is_migrated_and_historical_scores_are_skipped(self):
         record = deepcopy(self.record)

@@ -7,7 +7,7 @@ from gemulator.engine import RuleError, apply_action
 from gemulator.storage import DEFAULT_CONTROLLERS, GameStore, StaleStateError
 
 ACTIONS = {"take", "buy", "reserve", "return_tokens", "choose_noble", "pass"}
-RECORD_SCHEMA = 3
+RECORD_SCHEMA = "gemulator-record-3"
 _METHODS = {
     "/api/state": "GET",
     "/api/replay": "GET",
@@ -210,7 +210,9 @@ def _reject_constant(value):
 
 def record_components(value):
     """Read the opening and actions with the current catalog IDs."""
-    if not isinstance(value, dict) or type(value.get("schema")) is not int or value["schema"] != RECORD_SCHEMA:
+    schema = value.get("schema") if isinstance(value, dict) else None
+    # Remove support for the integer schema 3 when the record format reaches version 4.
+    if schema != RECORD_SCHEMA and not (type(schema) is int and schema == 3):
         raise ValueError("Unknown saved game format")
     initial = deepcopy(value["initial"])
     actions = value["actions"]
