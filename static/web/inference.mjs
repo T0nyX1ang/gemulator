@@ -1,6 +1,9 @@
 // Entity inference for the same checkpoint as the native model.
 
-const relu = (x) => Math.max(x, 0);
+function relu(vector) {
+  for (let i = 0; i < vector.length; i++) vector[i] = Math.max(vector[i], 0);
+  return vector;
+}
 
 function linearRow({ inputs, weights, bias }, row, source) {
   const start = row * inputs;
@@ -9,8 +12,7 @@ function linearRow({ inputs, weights, bias }, row, source) {
   return sum;
 }
 
-function linear({ inputs, outputs, weights, bias }, source) {
-  const result = new Float64Array(outputs);
+function linear({ inputs, outputs, weights, bias }, source, result = new Float64Array(outputs)) {
   let row = 0;
   for (; row + 3 < outputs; row += 4) {
     const offset0 = row * inputs;
@@ -44,21 +46,24 @@ function linear({ inputs, outputs, weights, bias }, source) {
 
 function linearMany(matrix, sources) {
   const { inputs, outputs, weights, bias } = matrix;
-  const results = [];
-  let first = 0;
+  const grouped = sources.length - sources.length % 4;
   // Two outputs share four inputs. Preserve the summation order of linear().
   if (outputs % 2) return sources.map((source) => linear(matrix, source));
-  for (; first + 3 < sources.length; first += 4) {
-    const source0 = sources[first];
-    const source1 = sources[first + 1];
-    const source2 = sources[first + 2];
-    const source3 = sources[first + 3];
-    const result0 = new Float64Array(outputs);
-    const result1 = new Float64Array(outputs);
-    const result2 = new Float64Array(outputs);
-    const result3 = new Float64Array(outputs);
-    for (let row = 0; row < outputs; row += 2) {
-      const offset = row * inputs;
+  // The caller consumes these rows before the next use of the same matrix.
+  const rows = matrix.rows ??= [];
+  while (rows.length < sources.length) rows.push(new Float64Array(outputs));
+  const results = rows.slice(0, sources.length);
+  for (let row = 0; row < outputs; row += 2) {
+    const offset = row * inputs;
+    for (let first = 0; first < grouped; first += 4) {
+      const source0 = sources[first];
+      const source1 = sources[first + 1];
+      const source2 = sources[first + 2];
+      const source3 = sources[first + 3];
+      const result0 = results[first];
+      const result1 = results[first + 1];
+      const result2 = results[first + 2];
+      const result3 = results[first + 3];
       let s00 = bias[row], s01 = bias[row], s02 = bias[row], s03 = bias[row];
       let s10 = bias[row + 1], s11 = bias[row + 1], s12 = bias[row + 1], s13 = bias[row + 1];
       for (let i = 0; i < inputs; i++) {
@@ -83,9 +88,8 @@ function linearMany(matrix, sources) {
       result2[row + 1] = s12;
       result3[row + 1] = s13;
     }
-    results.push(result0, result1, result2, result3);
   }
-  for (; first < sources.length; first++) results.push(linear(matrix, sources[first]));
+  for (let i = grouped; i < sources.length; i++) linear(matrix, sources[i], results[i]);
   return results;
 }
 
@@ -94,13 +98,12 @@ const HEAD_WIDTH = 24;
 const HEAD_SCALE = Math.sqrt(HEAD_WIDTH);
 const gelu = (x) => 0.5 * x * (1 + Math.tanh(0.7978845608028654 * (x + 0.044715 * x * x * x)));
 
-function layerNorm(vector, [weight, bias]) {
+function layerNorm(vector, [weight, bias], result = new Float64Array(WIDTH)) {
   let mean = 0;
   for (let i = 0; i < WIDTH; i++) mean += vector[i] / WIDTH;
   let variance = 0;
   for (let i = 0; i < WIDTH; i++) variance += (vector[i] - mean) ** 2;
   const scale = 1 / Math.sqrt(variance / WIDTH + 1e-5);
-  const result = new Float64Array(WIDTH);
   for (let i = 0; i < WIDTH; i++) result[i] = (vector[i] - mean) * scale * weight[i] + bias[i];
   return result;
 }
@@ -124,9 +127,8 @@ function colorSum(weights, colors) {
   return mixed;
 }
 
-function attention(qkv, query) {
-  const result = new Float64Array(WIDTH);
-  const ratings = new Float64Array(qkv.length);
+function attention(qkv, query, result, ratings) {
+  result.fill(0);
   for (let start = 0; start < WIDTH; start += HEAD_WIDTH) {
     let highest = -Infinity;
     for (let j = 0; j < qkv.length; j++) {
@@ -168,6 +170,7 @@ function createEntityContext(read, affine) {
   const zones = Array.from({ length: 3 }, () => read(WIDTH));
   const levels = Array.from({ length: 3 }, () => read(WIDTH));
   const globalBias = read(WIDTH);
+  const scratch = [];
   const encode = ([first, second], input) => linear(second, activate(linear(first, input)));
   const cardEncodings = new Map();
   const nobleEncodings = new Map();
@@ -182,10 +185,10 @@ function createEntityContext(read, affine) {
     return result;
   };
 
-  return ([colorInput, cards, costs, bonuses, nobles, requirements, decks, principal], needed) => {
+  function embed([colorInput, cards, costs, bonuses, nobles, requirements, decks, principal]) {
     const global = addResidual(encode(globalEncoder, principal[0]), globalBias);
     const colors = colorInput.map((row) => layerNorm(encode(colorEncoder, row), colorNorm));
-    let entities = [global, ...colors];
+    const entities = [global, ...colors];
     const slots = [0, 1, 2, 3, 4, 5];
     const cardBonuses = new Map();
     const projectedCosts = linearMany(cardCost, costs.filter((_, i) => cards[i][0]).map((row) => colorSum(row, colors)));
@@ -217,18 +220,44 @@ function createEntityContext(read, affine) {
       entities.push(addResidual(encode(deckEncoder, row), levels[level]));
       slots.push(27 + level);
     });
-    const indices = entities.map((_, index) => index);
-    for (const [layer, block] of blocks.entries()) {
-      // Every input entity still contributes its key and value in the last
-      // block. Compute updated embeddings only where a head will read them.
-      const active = layer === blocks.length - 1 ? indices.filter((index) => needed[slots[index]]) : indices;
-      const qkv = linearMany(block.qkv, entities.map((entity) => layerNorm(entity, block.norm1)));
-      const attended = linearMany(block.project, active.map((index) => attention(qkv, qkv[index])));
-      attended.forEach((vector, i) => addResidual(vector, entities[active[i]]));
-      const expanded = linearMany(block.expand, attended.map((vector) => layerNorm(vector, block.norm2))).map(activate);
-      const updated = linearMany(block.contract, expanded);
-      updated.forEach((vector, i) => { entities[active[i]] = addResidual(vector, attended[i]); });
+    return { entities, slots };
+  }
+
+  return (batch) => {
+    const rows = [], ranges = [], outputs = [];
+    for (const { entities, needed } of batch) {
+      const board = embed(JSON.parse(entities));
+      const start = rows.length;
+      rows.push(...board.entities);
+      board.slots.forEach((slot, i) => {
+        if (needed[slot]) outputs.push(start + i);
+      });
+      ranges.push({ start, end: rows.length, slots: board.slots, ratings: new Float64Array(board.slots.length) });
     }
+    while (scratch.length < rows.length) scratch.push(new Float64Array(WIDTH));
+    const indices = rows.map((_, i) => i);
+    for (const [layer, block] of blocks.entries()) {
+      const active = layer === blocks.length - 1 ? outputs : indices;
+      const qkv = linearMany(block.qkv, rows.map((entity, i) => layerNorm(entity, block.norm1, scratch[i])));
+      // Projections span all boards, but each query sees only its own keys and values.
+      const queries = [];
+      for (const { start, end, ratings } of ranges) {
+        const local = qkv.slice(start, end);
+        while (queries.length < active.length && active[queries.length] < end) {
+          const i = active[queries.length];
+          queries.push(attention(local, qkv[i], scratch[i], ratings));
+        }
+      }
+      const attended = linearMany(block.project, queries);
+      attended.forEach((vector, i) => addResidual(vector, rows[active[i]]));
+      const expanded = linearMany(block.expand, attended.map((v, i) => layerNorm(v, block.norm2, scratch[i]))).map(activate);
+      const updated = linearMany(block.contract, expanded);
+      updated.forEach((vector, i) => { rows[active[i]] = addResidual(vector, attended[i]); });
+    }
+    return ranges.map(({ start, end, slots }, i) => readout(rows.slice(start, end), slots, batch[i].needed));
+  };
+
+  function readout(entities, slots, needed) {
     const summary = layerNorm(entities[0], finalNorm);
     const value = layerNorm(activate(linear(valueIn, summary)), valueNorm);
     const values = Array.from(linear(valueOut, activate(linear(valueHidden, value))), Math.tanh);
@@ -241,27 +270,31 @@ function createEntityContext(read, affine) {
       });
       const empty = new Float64Array(entityProjection.outputs);
       const resources = [vectors[1], vectors[2], vectors[3], vectors[4], vectors[5], vectors[0]];
-      const mix = (delta) => {
-        const result = new Float64Array(empty.length);
+      const mix = (result, offset, delta) => {
+        result.fill(0, offset, offset + empty.length);
         delta.forEach((amount, color) => {
           if (!amount) return;
-          for (let i = 0; i < result.length; i++) result[i] += amount * resources[color][i];
+          for (let i = 0; i < empty.length; i++) result[offset + i] += amount * resources[color][i];
         });
-        return result;
       };
       return {
         target([reference, delta]) {
-          const entity = reference < 0 ? empty : vectors[reference];
-          return [...addResidual(mix(delta), entity), ...delta];
+          const input = new Float64Array(empty.length + delta.length);
+          // Card/deck targets have zero deltas. Pickups have no entity.
+          if (reference >= 0) input.set(vectors[reference]);
+          else mix(input, 0, delta);
+          input.set(delta, empty.length);
+          return input;
         },
-        variant([reference, delta]) {
-          const noble = reference < 0 ? empty : vectors[reference];
-          return [...noble, ...mix(delta), ...delta];
+        variant(input, offset, [reference, delta]) {
+          input.set(reference < 0 ? empty : vectors[reference], offset);
+          mix(input, offset + empty.length, delta);
+          input.set(delta, offset + 2 * empty.length);
         },
         score: (kind, features) => linearRow(targetScorer, kind, features),
       };
     }];
-  };
+  }
 }
 
 function probabilities(scores, indices) {
@@ -291,8 +324,9 @@ export function createPredictor(buffer) {
   const variants = Array.from({ length: 3 }, () => [affine(), affine(), affine()]);
   if (offset !== data.length) throw new Error("Invalid bundled model");
 
-  function predict(request, entities) {
-    const [count, groups, features, routes] = JSON.parse(request);
+  function prepare(request, entities) {
+    const policy = JSON.parse(request);
+    const [count, , features, routes] = policy;
     const needed = new Uint8Array(30);
     needed[0] = 1;
     if (count !== 1) {
@@ -302,7 +336,10 @@ export function createPredictor(buffer) {
         for (const [, [reference]] of options) if (reference >= 0) needed[reference] = 1;
       }
     }
-    const [context, values, makeActionContext] = encode(JSON.parse(entities), needed);
+    return { request, entities, policy, needed };
+  }
+
+  function score([count, groups, features, routes], [context, values, makeActionContext]) {
     if (count === 1) return JSON.stringify([[1], values]);
     const targets = new Float64Array(targetOut.outputs);
     const typeProbabilities = probabilities(linear(typeOut, context), groups.map(([kind]) => kind));
@@ -317,10 +354,15 @@ export function createPredictor(buffer) {
     }
     for (const [kind, target, options] of features) {
       const [conditioning, hidden, out] = variants[kind];
-      const conditioned = linear(conditioning, [...context, ...targetFeatures[target]]).map(relu);
+      const input = new Float64Array(Math.max(conditioning.inputs, hidden.inputs));
+      input.set(context);
+      input.set(targetFeatures[target], context.length);
+      const conditioned = relu(linear(conditioning, input));
+      input.set(conditioned);
+      const work = new Float64Array(hidden.outputs);
       for (const [index, route] of options) {
-        const variant = actionContext.variant(route);
-        scores[index] = linear(out, linear(hidden, [...conditioned, ...variant]).map(relu))[0];
+        actionContext.variant(input, conditioned.length, route);
+        scores[index] = linearRow(out, 0, relu(linear(hidden, input, work)));
       }
     }
     const priors = Array(count);
@@ -339,12 +381,32 @@ export function createPredictor(buffer) {
   // Different hidden draws can give the acting seat exactly the same inputs.
   // Cache only network outputs, never tree visits or sampled positions.
   const predictions = new Map();
-  return (request, entities) => {
-    const previous = predictions.get(entities);
-    if (previous && previous.request === request) return previous.result;
-    const result = predict(request, entities);
-    if (predictions.size >= 2048) predictions.delete(predictions.keys().next().value);
-    predictions.set(entities, { request, result });
-    return result;
+  function predict(request, entities) {
+    return predict.batch([request], [entities])[0];
+  }
+  predict.batch = (requests, entities) => {
+    if (requests.length !== entities.length || requests.length > 8) throw new RangeError("Invalid prediction batch");
+    const pending = [];
+    const entries = requests.map((request, i) => {
+      const key = entities[i];
+      const previous = predictions.get(key);
+      if (previous && previous.request === request) return previous;
+      const duplicate = pending.find((job) => job.entities === key && job.request === request);
+      if (duplicate) return duplicate;
+      const job = prepare(request, key);
+      pending.push(job);
+      return job;
+    });
+    if (pending.length) {
+      const contexts = encode(pending);
+      pending.forEach((job, i) => {
+        const { request, entities } = job;
+        job.result = score(job.policy, contexts[i]);
+        if (predictions.size >= 2048) predictions.delete(predictions.keys().next().value);
+        predictions.set(entities, { request, result: job.result });
+      });
+    }
+    return entries.map((entry) => entry.result);
   };
+  return predict;
 }

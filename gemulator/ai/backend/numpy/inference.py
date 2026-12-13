@@ -20,6 +20,7 @@ from gemulator.ai.mcts.model import _HEAD_WIDTH, BLOCKS, HEADS, WIDTH, ModelWeig
 from gemulator.ai.mcts.policy import _action_probabilities
 
 ENTITY_COUNT = 30
+_CARD_BATCH = 8
 
 
 @cache
@@ -47,14 +48,20 @@ def _input_tables():
     return ids, cards, colors
 
 
-def _batch_inputs(positions, np):
+def _card_indices(positions, np):
+    ids = _input_tables()[0]
+    return np.asarray([[ids[state[i : i + 8]] for i in CARD_STARTS] for state, _, _ in positions])
+
+
+def _batch_inputs(positions, np, indices=None):
     """Gather the fixed card rows once per batch, preserving scalar feature rounding."""
     states = [state for state, _, _ in positions]
     if len(states) == 1:
         # predict_encoded also accepts external, non-catalog features.
         return tuple(np.asarray((rows,), dtype=np.float32) for rows in entity_inputs(states[0]))
-    ids, table, color_indices = _input_tables()
-    indices = np.asarray([[ids[state[i : i + 8]] for i in CARD_STARTS] for state in states])
+    _, table, color_indices = _input_tables()
+    if indices is None:
+        indices = _card_indices(positions, np)
     costs, bonuses, cards = (rows[indices] for rows in table)
     # Subtract the two players' deficits before converting to FP32, just as
     # entity_inputs does in the scalar encoder.
@@ -140,7 +147,31 @@ def attention_probabilities(q, k, mask, xp):
     return probability
 
 
-def forward_entities(inputs, weights, xp, *, operations=None, output_mask=None):
+def _card_projections(weights, np):
+    """Precompute only the fixed part of each catalog card for a full batch."""
+    features = _input_tables()[1][2]
+    distinct, ids = np.unique(features, axis=0, return_inverse=True)
+    # Keep every row in its original GEMM position. BLAS tail kernels can
+    # round differently even for identical features in the same matrix.
+    shape = (_CARD_BATCH, len(CARD_STARTS))
+    slots = np.arange(_CARD_BATCH * len(CARD_STARTS)).reshape(shape)
+    projections = np.empty((len(distinct), slots.size, WIDTH), dtype=features.dtype)
+    for i, feature in enumerate(distinct):
+        cards = np.broadcast_to(feature, (*shape, len(feature))).copy()
+        hidden = _gelu(affine(cards, weights, "card.in"), np)
+        vectors = affine(hidden, weights, "card.out")
+        _add_zones(vectors, weights["card_zone"])
+        projections[i] = vectors.reshape(-1, WIDTH)
+    return projections, ids.reshape(-1), slots
+
+
+def _add_zones(vectors, zones):
+    vectors[:, :3] += zones[0]
+    vectors[:, 3:6] += zones[1]
+    vectors[:, 6:] += zones[2]
+
+
+def forward_entities(inputs, weights, xp, *, operations=None, output_mask=None, projected_cards=None):
     """Map 30 entities into a global context, two values, and action entity vectors."""
     color, card, costs, bonuses, noble, requirements, decks, principal = inputs
 
@@ -175,12 +206,13 @@ def forward_entities(inputs, weights, xp, *, operations=None, output_mask=None):
 
     hues = norm(encode(color, "color"), "color.norm")
     zones = weights["card_zone"]
-    card_vectors = encode(card, "card")
-    if operations is None:
-        card_vectors[:, :3] += zones[0]
-        card_vectors[:, 3:6] += zones[1]
-        card_vectors[:, 6:] += zones[2]
+    if projected_cards is not None:
+        card_vectors = projected_cards
+    elif operations is None:
+        card_vectors = encode(card, "card")
+        _add_zones(card_vectors, zones)
     else:
+        card_vectors = encode(card, "card")
         own = card_vectors[:, :3] + zones[0]
         opponent = card_vectors[:, 3:6] + zones[1]
         market = card_vectors[:, 6:] + zones[2]
@@ -260,18 +292,23 @@ def _policy_routes(actions, noble_rows, dtype):
     """Cache the NumPy indices and resource offsets for repeated legal action sets."""
     np = load_numpy()
     groups, layouts = _layout(actions)
-    targets = [(kind, target) for kind, slots in groups for target, _ in slots]
+    targets = [target for _, slots in groups for target, _ in slots]
 
     def inputs(routes):
         refs, deltas = zip(*routes, strict=True)
         return np.zeros(len(refs), dtype=np.intp), np.asarray(refs), np.asarray(deltas, dtype=dtype)
 
-    kinds, indices = map(np.asarray, zip(*targets, strict=True))
+    kinds = np.asarray([kind for kind, slots in groups for _ in slots])
+    indices = np.asarray(targets)
     refs, deltas = _target_table(dtype)
-    target_inputs = np.zeros(len(indices), dtype=np.intp), refs[indices], deltas[indices]
+    # Sorted buy/reserve targets refer to entities. Only the pickup suffix
+    # has resource offsets, so the two contributions never overlap.
+    entities = refs[indices]
+    entities = entities[entities >= 0]
+    target_inputs = entities, deltas[indices]
     variants = ([], [], [])
     if layouts:
-        target_rows = {target: row for row, (_, target) in enumerate(targets)}
+        target_rows = {target: row for row, target in enumerate(targets)}
         for kind, target, leaves in layouts:
             variants[kind].append((target_rows[target], leaves))
     routes = []
@@ -284,8 +321,7 @@ def _policy_routes(actions, noble_rows, dtype):
             routes.append((kind, rows, leaves, owners, variant_inputs))
     needed = np.zeros(ENTITY_COUNT, dtype=bool)
     needed[list(_RESOURCE_ENTITIES)] = True
-    refs = target_inputs[1]
-    needed[refs[refs >= 0]] = True
+    needed[entities] = True
     for _, _, _, _, (_, refs, _) in routes:
         needed[refs[refs >= 0]] = True
     return groups, target_inputs, kinds, indices, tuple(routes), needed
@@ -300,6 +336,7 @@ class NumPyModel(ModelWeights):
         super().__init__(entity, state)
         self._entity_arrays = self._policy_arrays = None
         self._cached_batch = None
+        self._card_table = None
 
     def enable_batch_cache(self):
         # Runtime checkpoints are fixed. Keep the entire ordered batch as the
@@ -329,7 +366,15 @@ class NumPyModel(ModelWeights):
         np = load_numpy()
         if self._entity_arrays is None:
             self._entity_arrays = {key: np.asarray(value, dtype=np.float32) for key, value in self.entity.items()}
-        inputs = _batch_inputs(positions, np)
+        indices = projected_cards = None
+        if len(positions) == _CARD_BATCH:
+            if self._card_table is None:
+                self._card_table = _card_projections(self._entity_arrays, np)
+            table, ids, slots = self._card_table
+            indices = _card_indices(positions, np)
+            # Advanced indexing returns a private copy for the dynamic additions.
+            projected_cards = table[ids[indices], slots]
+        inputs = _batch_inputs(positions, np, indices)
         dtype = inputs[0].dtype
         routing = tuple(
             None if len(actions) == 1 else _policy_routes(actions, tuple(context), dtype) for _, context, actions in positions
@@ -339,7 +384,9 @@ class NumPyModel(ModelWeights):
         for i, route in enumerate(routing):
             if route is not None:
                 output_mask[i] = route[-1]
-        hidden, values, vectors = forward_entities(inputs, self._entity_arrays, np, output_mask=output_mask)
+        hidden, values, vectors = forward_entities(
+            inputs, self._entity_arrays, np, output_mask=output_mask, projected_cards=projected_cards
+        )
         results = []
         for i, ((_, action_context, actions), route) in enumerate(zip(positions, routing, strict=True)):
             row = slice(i, i + 1)
@@ -368,8 +415,16 @@ class NumPyModel(ModelWeights):
         if routing is None:
             routing = _policy_routes(actions, tuple(noble_rows), vectors.dtype)
         groups, target_inputs, kinds, indices, routes, _ = routing
-        target_rows, target_refs, target_deltas = target_inputs
-        features = entity_target_features(vectors, target_rows, target_refs, target_deltas, np)
+        refs, deltas = target_inputs
+        split = len(refs)
+        width = vectors.shape[-1]
+        features = np.empty((len(indices), width + deltas.shape[1]), dtype=vectors.dtype)
+        if split:
+            features[:split, :width] = vectors[0, refs]
+        if split < len(indices):
+            colors = vectors[0, _RESOURCE_ENTITIES]
+            features[split:, :width] = (deltas[split:, None, :] @ colors)[:, 0, :]
+        features[:, width:] = deltas
         target_scores = affine(hidden, weights, "policy_targets")[0]
         if groups[0][0] < 3:
             target_scores[indices] += target_adjustments(features, kinds, self._entity_arrays)
@@ -378,7 +433,7 @@ class NumPyModel(ModelWeights):
         for kind, rows, leaves, owners, variant_inputs in routes:
             variant_rows, variant_refs, variant_tokens = variant_inputs
             variants_in = entity_variant_features(vectors, variant_rows, variant_refs, variant_tokens, np)
-            contexts = np.broadcast_to(hidden, (len(rows), hidden.shape[1]))
+            contexts = hidden if len(rows) == 1 else np.broadcast_to(hidden, (len(rows), hidden.shape[1]))
             scores[leaves] = variant_logits(contexts, features[rows], variants_in, owners, weights, kind, np)
         category = affine(hidden, weights, "output_layers_PI.4")[0]
         return _action_probabilities(groups, category, target_scores, scores)

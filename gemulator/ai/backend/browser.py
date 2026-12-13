@@ -2,8 +2,6 @@
 
 import json
 
-from js import gemulatorPredict  # pyright: ignore[reportMissingImports]
-
 from gemulator.ai.mcts.board import encode_entity_board, entity_inputs, noble_entities
 from gemulator.ai.mcts.features import _layout, target_entity, variant_entity
 from gemulator.compat import lru_cache
@@ -23,7 +21,18 @@ class BrowserModel:
     backend = "browser"
 
     def predict_position(self, game, actions, slots):
-        entities = json.dumps(entity_inputs(encode_entity_board(game)))
-        request = _policy_request(actions, noble_entities(game, slots))
-        priors, values = json.loads(gemulatorPredict(request, entities))
-        return priors, tuple(values)
+        return self.predict_batch(((game, actions, slots),))[0]
+
+    def predict_batch(self, positions):
+        from js import gemulatorPredictBatch  # pyright: ignore[reportMissingImports]
+
+        results = []
+        for start in range(0, len(positions), 8):
+            requests, entities = [], []
+            for game, actions, slots in positions[start : start + 8]:
+                requests.append(_policy_request(actions, noble_entities(game, slots)))
+                entities.append(json.dumps(entity_inputs(encode_entity_board(game))))
+            # Each row is already JSON. Keep it intact for the JS predictor cache.
+            batch = gemulatorPredictBatch("\n".join(requests), "\n".join(entities))
+            results.extend((priors, tuple(values)) for priors, values in json.loads(batch))
+        return tuple(results)
