@@ -13,9 +13,14 @@ from threading import Thread
 from urllib.parse import urlsplit
 
 from build_static import ROOT, build
+from gemulator.ai.backend.browser import _policy_request
+from gemulator.ai.mcts.action_ids import action_indices, noble_slots
+from gemulator.ai.mcts.board import encode_entity_board, entity_inputs, noble_entities
 from gemulator.catalog import COLORS
 from gemulator.engine import new_game
+from gemulator.rules import legal_moves
 from serve_static import StaticHandler, StaticServer
+from tests.scenarios import crowded_game, mixed_reservation_position
 from tests.test_checkmate import _two_turn_game
 
 
@@ -49,9 +54,38 @@ def _check_bank(page, stock, selected):
     assert counts == {color: [count - selected.get(color, 0), selected.get(color, 0)] for color, count in stock.items()}
 
 
+def _check_batched_predictions(page):
+    games = [new_game(seed=i) for i in range(6)] + [mixed_reservation_position(), crowded_game(0)]
+    inputs = []
+    for game in games:
+        slots = noble_slots(game)
+        actions = action_indices(game, legal_moves(game), slots)
+        nobles = noble_entities(game, slots)
+        entities = json.dumps(entity_inputs(encode_entity_board(game)))
+        inputs.append((_policy_request(actions, nobles), entities))
+    # Same board, different legal actions. Mix cache hits and duplicates into both batches.
+    inputs.append((_policy_request(actions[:1], nobles), entities))
+    assert page.evaluate(
+        """async inputs => {
+        const {createPredictor} = await import('./inference.mjs');
+        const weights = await fetch('./model.bin.gz');
+        const buffer = await new Response(weights.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+        const single = createPredictor(buffer);
+        const batched = createPredictor(buffer);
+        const expected = inputs.map(([request, entities]) => single(request, entities));
+        return [[0, 6, 7, 1, 0, 8, 2, 3], [7, 4, 6, 5]].every(indices => {
+            const results = batched.batch(indices.map(i => inputs[i][0]), indices.map(i => inputs[i][1]));
+            return results.length === indices.length && results.every((result, i) => result === expected[indices[i]]);
+        });
+    }""",
+        inputs,
+    )
+
+
 def _check_game(page, address):
     page.goto(address)
     page.wait_for_function("Gemulator.engine === 'micropython' && typeof state !== 'undefined' && state !== null")
+    _check_batched_predictions(page)
     assert page.locator(".gem-card").count() == 12
     assert page.locator("#nobles .noble-name").all_text_contents() == page.evaluate(
         "state.nobles.map(({id}) => '贵族 ' + id.slice(1))"
@@ -287,9 +321,7 @@ class StaticSiteTests(unittest.TestCase):
             temp = stack.enter_context(TemporaryDirectory(prefix="gemulator-static-test-"))
             directory, _ = build(Path(temp) / "site")
             # Serve from a nested URL to catch absolute asset references.
-            server = stack.enter_context(
-                StaticServer(("127.0.0.1", 0), partial(Handler, directory=str(directory.parent)))
-            )
+            server = stack.enter_context(StaticServer(("127.0.0.1", 0), partial(Handler, directory=str(directory.parent))))
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             stack.callback(thread.join, 5)

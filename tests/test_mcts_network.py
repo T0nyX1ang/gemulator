@@ -788,6 +788,25 @@ class EntityTests(unittest.TestCase):
                 self.assertAlmostEqual(actual, expected, delta=1e-6)
 
     @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
+    def test_full_batch_card_projections_are_exact_and_reusable(self):
+        from gemulator.ai.backend.numpy import inference
+
+        model = load_model(DEFAULT_MODEL)
+        games = [new_game(seed=seed) for seed in range(6)] + [mixed_reservation_position(i) for i in range(2)]
+        give_tokens(games[0], 0, dict.fromkeys(COLORS, 2))
+        batch = []
+        for board in games:
+            slots = noble_slots(board)
+            batch.append((board, action_indices(board, legal_moves(board), slots), slots))
+        # Evaluate the same shapes and weights through the regular card encoder.
+        with patch.object(inference, "_CARD_BATCH", 0):
+            expected = model.predict_batch(batch)
+            reversed_expected = model.predict_batch(batch[::-1])
+        self.assertEqual(model.predict_batch(batch), expected)
+        self.assertEqual(model.predict_batch(batch[::-1]), reversed_expected)
+        self.assertEqual(model.predict_batch(batch), expected)
+
+    @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
     def test_cached_inference_requires_the_same_ordered_batch_and_legal_actions(self):
         from gemulator.ai.backend.numpy.inference import NumPyModel
 
