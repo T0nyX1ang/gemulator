@@ -382,6 +382,7 @@ def apply_action(original, action, *, simulate=False, record_log=True):
         raise RuleError("还没轮到这位玩家。")
     player = game["players"][game["current_player"]]
     kind = action.get("action")
+    idle_take = False
     if action.get("return_tokens") is not None and kind not in ("take", "reserve"):
         raise RuleError("只有拿取和预留行动可以同时指定归还宝石。")
     if game["phase"] == "return_tokens":
@@ -395,6 +396,7 @@ def apply_action(original, action, *, simulate=False, record_log=True):
         for c in TOKEN_COLORS:
             player["tokens"][c] -= returned[c]
             game["bank"][c] += returned[c]
+        idle_take = game.pop("_pending_take", None) == returned
         if record_log:
             _log(game, describe_action(dict(action, tokens=returned)))
         _resolve_turn(game, record_log)
@@ -420,9 +422,12 @@ def apply_action(original, action, *, simulate=False, record_log=True):
         returned = action.get("return_tokens")
         if returned is not None:
             returned = _combined_return(game, returned)
+            idle_take = taken == returned
         if record_log:
             _log(game, describe_action(dict(action, tokens=nonzero, return_tokens=returned)))
         _resolve_turn(game, record_log)
+        if game["phase"] == "return_tokens":
+            game["_pending_take"] = taken
     elif kind == "reserve":
         if len(player["reserved"]) >= 3:
             raise RuleError("最多只能预留三张卡牌。")
@@ -472,6 +477,11 @@ def apply_action(original, action, *, simulate=False, record_log=True):
         _resolve_turn(game, record_log)
     else:
         raise RuleError("当前不能执行这项操作。")
+    # Count completed turns only. A reservation or a noble visit still makes progress.
+    if idle_take and game["phase"] == "action" and game["nobles"] == original["nobles"]:
+        game["idle_takes"] = original.get("idle_takes", 0) + 1
+    elif "_pending_take" not in game:
+        game.pop("idle_takes", None)
     game["revision"] += 1
     return game
 
@@ -522,6 +532,7 @@ def snapshot(game, viewer=None):
         "current_player": game["current_player"],
         "turn": game["turn"],
         "phase": game["phase"],
+        "idle_takes": game.get("idle_takes", 0),
         "final_round": game["final_round"],
         "winners": deepcopy(game["winners"]),
         "log": deepcopy(game["log"]),

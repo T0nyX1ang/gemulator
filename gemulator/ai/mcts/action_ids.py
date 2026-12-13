@@ -50,6 +50,8 @@ _TAKE = _RESERVE + 15 * _RESERVE_VARIANTS
 _RETURN = _TAKE + len(_EXCHANGES)
 _PASS = _RETURN + len(_RETURNS)
 _CHOOSE_NOBLE = (_PASS + 1) * _NOBLE_CHOICES
+# All unchanged take/return combinations share the zero-delta action ID.
+IDLE_TAKE = (_TAKE + _EXCHANGE_ID[bytes([3] * _TOKENS)]) * _NOBLE_CHOICES
 INDEXED_ACTIONS = _CHOOSE_NOBLE + 3
 ACTION_ENCODING = "gemulator-turns-v1"
 # Order of the checkpoint's noble rows, expressed in BGA IDs.

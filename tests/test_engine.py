@@ -172,6 +172,29 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(game, before)
         assert_components(after)
 
+    def test_idle_takes_count_completed_turns_without_resource_or_noble_gains(self):
+        game = new_game(seed=42)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        give_tokens(game, 1, dict(dict.fromkeys(COLORS, 2), red=1, gold=1))
+        red = {"red": 1}
+        first = act(game, "take", tokens=red, return_tokens=dict(red, gold=0))
+        pending = act(first, "take", tokens=red)
+        second = act(pending, "return_tokens", tokens=red)
+        self.assertEqual([snapshot(g)["idle_takes"] for g in (game, first, pending, second)], [0, 1, 1, 2])
+        exchange = act(second, "take", tokens=red, return_tokens={"white": 1})
+        self.assertEqual(snapshot(exchange)["idle_takes"], 0)
+        self.assertEqual(snapshot(act(first, "reserve", level=1, return_tokens={"gold": 1}))["idle_takes"], 0)
+        reservation = act(first, "reserve", level=1)
+        self.assertEqual(snapshot(act(reservation, "return_tokens", tokens={"gold": 1}))["idle_takes"], 0)
+
+        first["nobles"] = ["n04"]
+        for color, count in NOBLES["n04"]["requirements"].items():
+            for cid in [c for c in CARDS if CARDS[c]["bonus"] == color][:count]:
+                grant_card(first, 1, cid)
+        visit = act(first, "take", tokens=red, return_tokens=red)
+        self.assertEqual(visit["players"][1]["nobles"], ["n04"])
+        self.assertEqual(snapshot(visit)["idle_takes"], 0)
+
     def test_combined_reservations_match_separate_steps_with_public_and_blind_cards(self):
         for blind in (False, True):
             for color in ("white", "gold"):
