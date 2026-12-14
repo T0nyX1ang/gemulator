@@ -132,7 +132,7 @@ def _check_table_layout(page):
         state.players[0].cards.pop();
     }""")
     for width, height in (
-        (1536, 811), (1366, 650), (1180, 746), (1024, 568), (820, 1060),
+        (1536, 811), (1366, 650), (1180, 746), (1024, 568), (820, 1060), (899, 750),
         (390, 700), (375, 620), (320, 568), (390, 900),
     ):
         page.set_viewport_size({"width": width, "height": height})
@@ -140,10 +140,12 @@ def _check_table_layout(page):
             const rect = selector => document.querySelector(selector).getBoundingClientRect();
             const market = rect('.market .gem-card');
             const log = rect('.action-column');
-            const board = rect('.board');
+            const panel = rect('.action-panel');
             const players = rect('.players-column');
-            const stacked = innerWidth < innerHeight;
-            if (stacked !== (log.top >= board.bottom)) return false;
+            const stacked = innerWidth < 900 || (innerWidth < 1100 && innerWidth <= innerHeight);
+            if (stacked !== (log.top >= rect('#nobles').bottom)) return false;
+            if (stacked ? panel.bottom > rect('.turn-tag').top || players.bottom > rect('.market-heading').top
+                        : players.right > panel.left || Math.abs(panel.top - players.top) > 0.5) return false;
             const bottom = Math.max(players.bottom, rect('#nobles').bottom, stacked ? 0 : log.bottom);
             if (bottom - rect('#game').top > innerHeight || market.height < 43.9) return false;
             const owned = document.querySelectorAll('.player-panel > .noble-owned');
@@ -169,7 +171,7 @@ def _check_table_layout(page):
             });
         }""", timeout=3000)
         page.evaluate("""() => {
-            const layout = () => ['.board', '.action-panel', '.market', '.market .gem-card', '#nobles']
+            const layout = () => ['.players-column', '.action-panel', '.market', '.market .gem-card', '#nobles']
                 .map(s => {
                     const box = document.querySelector(s).getBoundingClientRect();
                     return [box.width, box.height, box.top - document.querySelector('#game').getBoundingClientRect().top];
@@ -262,9 +264,20 @@ def _check_table_layout(page):
                     const panel = document.querySelector('.action-panel');
                     if (panel.querySelector('.bank-grid, .take-footer, .replay-take-panel'))
                         throw Error('Token selection still present at game end');
-                    if (!panel.querySelector('.result-score') || !panel.querySelector('.result-caption') ||
-                        Boolean(panel.querySelector('[data-new-game]')) !== !replay)
+                    const heading = panel.querySelector('.turn-heading');
+                    const restart = heading.querySelector('[data-new-game]');
+                    if (!heading.textContent.includes('对局结束') || heading.querySelector('.round-indicator') ||
+                        Boolean(restart) !== !replay || panel.querySelector('.result-summary button'))
                         throw Error('Incorrect game result controls');
+                    const title = heading.getBoundingClientRect();
+                    const winner = panel.querySelector('.result-summary h3').getBoundingClientRect();
+                    const score = panel.querySelector('.result-score').getBoundingClientRect();
+                    const caption = panel.querySelector('.result-caption').getBoundingClientRect();
+                    if ((restart && Math.abs(restart.getBoundingClientRect().right - title.right) > 0.5) ||
+                        title.bottom > winner.top || Math.abs(winner.left + winner.right - score.left - score.right) > 1 ||
+                        winner.bottom > score.top || score.bottom > caption.top ||
+                        caption.bottom > panel.getBoundingClientRect().bottom)
+                        throw Error('Misaligned game result');
                     if (live !== JSON.stringify(layout())) throw Error('Game result resized the table');
                 }
             } finally {

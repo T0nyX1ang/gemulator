@@ -1587,7 +1587,7 @@ select:focus-visible {
 }
 
 .result-summary {
-  grid-area: 1 / 1 / -1 / -1;
+  grid-area: 2 / 1 / -1 / -1;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -1598,39 +1598,35 @@ select:focus-visible {
   line-height: 1.2;
 }
 
-.result-summary:not(:has(button)) {
-  justify-content: space-evenly;
-}
-
-.result-summary h2 {
+.result-summary h3 {
   display: flex;
   max-width: 100%;
   margin: 0;
-  font-size: clamp(14px, 13cqh, 18px);
-  font-weight: 600;
+  font-size: clamp(12px, 16cqh, 15px);
+  font-weight: 500;
   white-space: nowrap;
 }
 
-.result-summary h2 span {
+.result-summary h3 span {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .result-score {
-  font: clamp(25px, 28cqh, 38px)/1 Georgia, serif;
+  font: clamp(22px, 36cqh, 34px)/1 Georgia, serif;
   letter-spacing: 2px;
   color: var(--text-strong, #648452);
 }
 
 .result-caption {
   margin: 0;
-  font-size: clamp(10px, 9cqh, 12px);
+  font-size: clamp(10px, 12cqh, 12px);
   color: var(--text-secondary, #687566);
 }
 
-.result-summary .button {
-  min-height: clamp(28px, 27cqh, 36px);
-  padding-block: 0;
+.turn-heading [data-new-game] {
+  min-height: var(--turn-height, 34px);
+  padding: 0 12px;
 }
 
 .collection-modal {
@@ -1861,10 +1857,9 @@ select:focus-visible {
   .play-area {
     --table-gap: clamp(4px, 0.8svh, 10px);
     --table-padding: clamp(6px, 1svh, 13px);
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding-top: 8px;
     width: min(100%, max(380px, 72svh));
     margin-inline: auto;
   }
@@ -3552,7 +3547,7 @@ select:focus-visible {
   }
 }
 
-/* The result spans all three rows without moving the market below it. */
+/* Live turns and final results share the same panel dimensions. */
 .board {
   container-type: inline-size;
 }
@@ -3885,15 +3880,24 @@ select:focus-visible {
 }
 
 @media (max-width: 899px), (max-width: 1099px) and (orientation: portrait) {
+  /* Let the turn panel precede both seats in the single-column layout. */
+  .board {
+    display: contents;
+  }
+
   .board > .action-panel {
+    order: -1;
+    /* Leave space for the active player's tag above the seats. */
+    margin-bottom: 18px;
     gap: var(--table-gap);
     padding-block: var(--table-gap);
   }
 }
 
 @media (max-width: 760px), (max-width: 899px) and (max-height: 749px) {
-  .play-area {
-    gap: 7px;
+  .board > .action-panel {
+    margin-bottom: 15px;
+    --turn-height: 30px;
   }
 
   .play-area .players-list {
@@ -3924,10 +3928,6 @@ select:focus-visible {
 
   .player-panel .mini-label {
     margin: 3px 0 2px;
-  }
-
-  .board > .action-panel {
-    --turn-height: 30px;
   }
 
   .board .round-indicator {
@@ -3992,7 +3992,10 @@ select:focus-visible {
 
   .play-area {
     --table-gap: 4px;
-    gap: 4px;
+  }
+
+  .board > .action-panel {
+    margin-bottom: 12px;
   }
 
   .board > .section-label {

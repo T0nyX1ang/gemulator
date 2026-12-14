@@ -490,10 +490,11 @@ function renderBoard() {
 function renderTurnHeading() {
   const heading = $("#turn-heading");
   const finished = state.phase === "finished";
-  heading.hidden = finished;
   $(".action-panel").setAttribute("aria-label", finished ? "对局结果" : "宝石选择与回合操作");
   if (finished) {
-    heading.replaceChildren();
+    heading.innerHTML = `
+      <h2><span class="turn-light"></span><span>对局结束</span>${replay ? '<small>复盘</small>' : ""}</h2>
+      ${replay ? "" : `<button class="button primary" data-new-game>再来一局 ${icon("reset")}</button>`}`;
     return;
   }
   const player = state.players[state.current_player];
@@ -716,10 +717,9 @@ function renderAction() {
       first.score === second.score ? "声望相同，购买发展卡更少的商人获胜。" : "双方已完成相同回合数，声望高者获胜。";
     body.innerHTML = `
       <div class="result-summary" role="status">
-        <h2><span>${winners}</span>${tied ? "共享胜利" : "获胜"}</h2>
+        <h3><span>${winners}</span>${tied ? "共享胜利" : "获胜"}</h3>
         <div class="result-score">${first.score} : ${second.score}</div>
         <p class="result-caption">${reason}</p>
-        ${replay ? "" : `<button class="button primary wide" data-new-game>再来一局 ${icon("reset")}</button>`}
       </div>`;
     return;
   }
@@ -766,7 +766,7 @@ function renderLog() {
 
 function sizeTable() {
   const activity = $("#activity");
-  const stacked = $(".action-column").getBoundingClientRect().top >= $(".board").getBoundingClientRect().bottom;
+  const stacked = $(".action-column").getBoundingClientRect().top >= $("#nobles").getBoundingClientRect().bottom;
   if (stacked) {
     const messages = [...activity.children].slice(0, 5);
     if (messages.length) {
