@@ -30,8 +30,7 @@ from gemulator.ai.checkmate.solver import (
     solve_checkmate,
 )
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
-from gemulator.ai.mcts.search import Decision
-from gemulator.ai.runtime import LEVELS
+from gemulator.ai.mcts.search import SIMULATIONS, Decision
 from gemulator.catalog import CARDS, COLORS
 from gemulator.rules import advance, legal_moves
 from gemulator.storage import GameStore
@@ -141,7 +140,7 @@ class CheckmateSolverTests(unittest.TestCase):
         self.assertEqual(result["line"][-1]["action"]["card_id"], "c23")
 
         model = _TakeFirstModel()
-        with patch.dict(LEVELS, standard=12), patch.dict(CHECKMATE_LIMITS, standard=(3, 0)):
+        with patch.dict(SIMULATIONS, standard=12), patch.dict(CHECKMATE_LIMITS, standard=(3, 0)):
             decision = choose_action(view, "standard", model=model)
             actual = {"step": 1, "through_step": 1, "action": decision.action, "followups": [], "complete": True}
             with patch("gemulator.ai.checkmate.solver._root_answers", wraps=_root_answers) as searches:
@@ -169,7 +168,7 @@ class CheckmateSolverTests(unittest.TestCase):
                 return (), 1, True
             return (yield from _root_answers(search, position, depth, proofs, classify, jobs, preferred_answer))
 
-        with patch("gemulator.ai.checkmate.solver._root_answers", limited), patch.dict(LEVELS, standard=6):
+        with patch("gemulator.ai.checkmate.solver._root_answers", limited), patch.dict(SIMULATIONS, standard=6):
             report = analyze_position(view, "standard", model=_TakeFirstModel(), actual_operation=actual)
         self.assertEqual(report["checkmate"]["attack"]["reason"], "time")
         self.assertFalse(report["checkmate"]["attack"]["complete"])
@@ -208,7 +207,7 @@ class CheckmateSolverTests(unittest.TestCase):
                 actual_operation={"step": 1, "through_step": 1, "action": actual, "followups": [], "complete": True},
             )
 
-        with patch("gemulator.ai.runtime.tactics_steps", tactics), patch.dict(LEVELS, standard=6):
+        with patch("gemulator.ai.runtime.tactics_steps", tactics), patch.dict(SIMULATIONS, standard=6):
             replay = report(later)
             self.assertCountEqual(
                 [(item["action"], item["checkmate_depth"]) for item in replay["actions"] if item.get("forced_win")],
@@ -558,7 +557,7 @@ class AttackOnlyTests(unittest.TestCase):
         game["players"][1]["public_reserved"].append("c23")
         view = engine.snapshot(game)
         with (
-            patch.dict(LEVELS, standard=6),
+            patch.dict(SIMULATIONS, standard=6),
             patch("gemulator.ai.checkmate.analysis.checkmate_steps") as solver,
         ):
             decision = choose_action(view, "standard", model=_TakeFirstModel())
@@ -575,7 +574,7 @@ class AttackOnlyTests(unittest.TestCase):
         other = engine.snapshot(game, 0)
         self.assertEqual(own["players"][1]["reserved"][0]["id"], "c23")
         self.assertNotIn("id", other["players"][1]["reserved"][0])
-        with patch.dict(LEVELS, standard=6), patch.dict(CHECKMATE_LIMITS, standard=(3, 0)):
+        with patch.dict(SIMULATIONS, standard=6), patch.dict(CHECKMATE_LIMITS, standard=(3, 0)):
             with patch("gemulator.ai.checkmate.analysis.checkmate_steps", wraps=checkmate_steps) as solver:
                 replay = analyze_position(own, "standard", model=_TakeFirstModel())
             solver.assert_called_once()
@@ -665,7 +664,7 @@ class WinningMoveTests(unittest.TestCase):
         self.assertIn(buy, winning_moves(view, ignore_defender_blind=True).values())
         self.assertNotEqual(solve_checkmate(view, max_depth=1, jobs=1)["status"], CHECKMATE)
         self.assertEqual(solve_checkmate(view, max_depth=1, jobs=1, ignore_defender_blind=True)["status"], CHECKMATE)
-        with patch.dict(LEVELS, standard=8), patch.dict(CHECKMATE_LIMITS, standard=(1, 0)):
+        with patch.dict(SIMULATIONS, standard=8), patch.dict(CHECKMATE_LIMITS, standard=(1, 0)):
             decision = choose_action(view, "standard", model=_TakeFirstModel(), ignore_defender_blind=True)
             replay = analyze_position(view, "standard", model=_TakeFirstModel())
         self.assertEqual(decision.action, buy)
@@ -721,7 +720,7 @@ class WinningMoveTests(unittest.TestCase):
                 return (1 / len(actions),) * len(actions), values
 
         model = Model()
-        with patch.dict(LEVELS, standard=3):
+        with patch.dict(SIMULATIONS, standard=3):
             decision = choose_action(view, "standard", model=model)
             actual = {"step": 1, "through_step": 1, "action": decision.action, "followups": [], "complete": True}
             with patch("gemulator.ai.checkmate.solver._root_answers", wraps=_root_answers) as searches:

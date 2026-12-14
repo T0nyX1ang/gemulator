@@ -3,13 +3,12 @@
 from gemulator.ai.checkmate.analysis import tactics_steps
 from gemulator.ai.checkmate.solver import CHECKMATE, run_search, search_jobs
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
-from gemulator.ai.mcts.search import Decision, MCTSSearch, SearchSettings, check_cancelled
+from gemulator.ai.mcts.search import SIMULATIONS, Decision, MCTSSearch, SearchSettings, check_cancelled
 from gemulator.catalog import COLORS
 from gemulator.compat import lru_cache, perf_counter, zip
 from gemulator.engine import default_payment
 from gemulator.rules import describe, legal_moves, public_view, reservations, reserve_needs_return
 
-LEVELS = {"standard": 400, "strong": 800, "extreme": 1600}
 ANALYSIS_LEVEL = "extreme"
 _DEFENSE_REASONS = {
     "blocked": "挡住对手下一手的致胜购牌",
@@ -29,7 +28,9 @@ def load_model(path=None, backend="auto"):
 
 def _search(model, level):
     return MCTSSearch(
-        model, settings=SearchSettings(simulations=LEVELS[level], forced_playouts=False, max_turns=0), zero_sum_values=True
+        model,
+        settings=SearchSettings(simulations=SIMULATIONS[level], forced_playouts=False, max_turns=0),
+        zero_sum_values=True,
     )
 
 
@@ -284,7 +285,7 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
     result["checkmate"] = {"attack": attack}
     model = load_model() if model is None else model
     tree = _search(model, level)
-    minimum = (LEVELS[level] + 7) // 8
+    minimum = (tree.settings.simulations + 7) // 8
     floor = (plan, minimum) if plan is not None else None
     decision = tree.search(belief, cancelled=cancelled, greedy=True, root_visit_floor=floor).decision
     stats = result["stats"] = decision.stats
