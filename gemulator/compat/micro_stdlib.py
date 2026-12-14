@@ -235,7 +235,7 @@ class random:
 
 class _UUID:
     def __init__(self):
-        self.hex = "%032x" % SystemRandom().getrandbits(128)
+        self.hex = f"{SystemRandom().getrandbits(128):032x}"
 
 
 def uuid4():

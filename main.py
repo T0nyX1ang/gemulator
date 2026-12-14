@@ -9,6 +9,7 @@ import os
 import socket
 import sys
 import webbrowser
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from multiprocessing import freeze_support
 from pathlib import Path
@@ -63,11 +64,9 @@ class GameRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(content)
 
     def _json(self, status, value):
-        try:
+        # Cancelling a long search also closes its browser connection.
+        with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             self._send(status, json.dumps(value, ensure_ascii=False).encode("utf-8"))
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            # Cancelling a long search also closes its browser connection.
-            pass
 
     def _read_json(self):
         if self.headers.get_content_type() != "application/json":

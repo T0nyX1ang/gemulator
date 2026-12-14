@@ -132,11 +132,20 @@ def _check_table_layout(page):
         state.players[0].cards.pop();
     }""")
     for width, height in (
-        (1536, 811), (1366, 650), (1180, 746), (1024, 568), (820, 1060), (899, 750),
-        (390, 700), (375, 620), (320, 568), (390, 900),
+        (1536, 811),
+        (1366, 650),
+        (1180, 746),
+        (1024, 568),
+        (820, 1060),
+        (899, 750),
+        (390, 700),
+        (375, 620),
+        (320, 568),
+        (390, 900),
     ):
         page.set_viewport_size({"width": width, "height": height})
-        page.wait_for_function("""() => {
+        page.wait_for_function(
+            """() => {
             const rect = selector => document.querySelector(selector).getBoundingClientRect();
             const market = rect('.market .gem-card');
             const log = rect('.action-column');
@@ -169,7 +178,9 @@ def _check_table_layout(page):
                 const {width, height} = slot.getBoundingClientRect();
                 return width > 0 && Math.abs(height - width * 9 / 8) < 0.5;
             });
-        }""", timeout=3000)
+        }""",
+            timeout=3000,
+        )
         page.evaluate("""() => {
             const layout = () => ['.players-column', '.action-panel', '.market', '.market .gem-card', '#nobles']
                 .map(s => {
@@ -439,9 +450,9 @@ def _check_game(page, address):
         checkmate_board,
     )
     blind_face = page.locator('.player-reserved-cards .gem-card[data-card="c23"]')
-    blind_back = page.locator('.player-reserved-cards .reservation-back')
+    blind_back = page.locator(".player-reserved-cards .reservation-back")
     assert blind_back.is_visible() and not blind_face.count()
-    assert not blind_back.locator('.card-cost, .ai-card-rating').count()
+    assert not blind_back.locator(".card-cost, .ai-card-rating").count()
     page.locator("#replay-button").click()
     page.wait_for_function("replay?.analysisStatus === 'ready'")
     assert blind_face.locator(".card-cost").is_visible() and not blind_back.count()
