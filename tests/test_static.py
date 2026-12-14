@@ -114,6 +114,172 @@ def _check_batched_predictions(page):
     )
 
 
+def _check_table_layout(page):
+    original = page.viewport_size
+    # Exercise both noble rows, face-up and blind reserves, and empty slots.
+    page.evaluate("""() => {
+        const original = state;
+        const card = {...state.market[1][0], cost: {white: 1, blue: 2, black: 3, red: 4}};
+        state = {...state, players: [
+            {...state.players[0], nobles: state.nobles.slice(0, 1),
+                reserved: [card, state.market[2][0]], public_reserved: [card]},
+            {...state.players[1], nobles: state.nobles.slice(1)},
+        ]};
+        renderPlayers();
+        state = original;
+        state.players[0].cards.push(card);
+        showBonusCards(document.querySelector(`[data-bonus-player="0"][data-bonus-color="${card.bonus}"]`));
+        state.players[0].cards.pop();
+    }""")
+    for width, height in (
+        (1536, 811), (1366, 650), (1180, 746), (1024, 568), (820, 1060),
+        (390, 700), (375, 620), (320, 568), (390, 900),
+    ):
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_function("""() => {
+            const rect = selector => document.querySelector(selector).getBoundingClientRect();
+            const market = rect('.market .gem-card');
+            const log = rect('.action-column');
+            const board = rect('.board');
+            const players = rect('.players-column');
+            const stacked = innerWidth < innerHeight;
+            if (stacked !== (log.top >= board.bottom)) return false;
+            const bottom = Math.max(players.bottom, rect('#nobles').bottom, stacked ? 0 : log.bottom);
+            if (bottom - rect('#game').top > innerHeight || market.height < 43.9) return false;
+            const owned = document.querySelectorAll('.player-panel > .noble-owned');
+            if (owned.length !== 2 || ![...owned].every((row, i) => {
+                const box = row.getBoundingClientRect();
+                return row.textContent.trim() === `已获 ${i + 1} 位贵族来访` && row.querySelector('svg') &&
+                    box.top >= row.parentElement.querySelector('.player-reserved-cards').getBoundingClientRect().bottom &&
+                    box.bottom <= row.parentElement.getBoundingClientRect().bottom && row.scrollWidth <= row.clientWidth;
+            })) return false;
+            const decks = document.querySelectorAll('.market-row > .deck');
+            if (decks.length !== 3 || ![...decks].every(deck => {
+                const {width, height} = deck.getBoundingClientRect();
+                const level = deck.dataset.level;
+                if (deck.querySelector('.deck-level').textContent !== 'LEVEL ' + 'I'.repeat(level) ||
+                    deck.querySelector('.deck-count').textContent !== `剩 ${state.deck_counts[level]} 张` ||
+                    deck.querySelector('svg')) return false;
+                return Math.abs(width - market.width) < 0.5 && Math.abs(height - market.height) < 0.5;
+            })) return false;
+            const slots = document.querySelectorAll('.gem-card, .reserve-slot');
+            return slots.length === 19 && [...slots].every(slot => {
+                const {width, height} = slot.getBoundingClientRect();
+                return width > 0 && Math.abs(height - width * 9 / 8) < 0.5;
+            });
+        }""", timeout=3000)
+        page.evaluate("""() => {
+            const layout = () => ['.board', '.action-panel', '.market', '.market .gem-card', '#nobles']
+                .map(s => {
+                    const box = document.querySelector(s).getBoundingClientRect();
+                    return [box.width, box.height, box.top - document.querySelector('#game').getBoundingClientRect().top];
+                });
+            const checkBank = () => {
+                const heading = document.querySelector('.turn-heading').getBoundingClientRect();
+                const bank = document.querySelector('.bank-grid').getBoundingClientRect();
+                const controls = document.querySelector('.take-footer').getBoundingClientRect();
+                if (heading.bottom >= bank.top || bank.bottom >= controls.top)
+                    throw Error('Expected separate turn, bank and action rows');
+                const tokens = document.querySelectorAll('.bank-token');
+                if (tokens.length !== 6) throw Error('Expected six bank slots');
+                for (const token of tokens) {
+                    const rect = selector => token.querySelector(selector).getBoundingClientRect();
+                    const icon = rect('.coin'), name = rect('.bank-name'), count = rect('.bank-quantity');
+                    if (icon.right > name.left || icon.right > count.left || name.bottom > count.top ||
+                        token.scrollWidth > token.clientWidth + 1) throw Error('Misaligned bank token');
+                }
+            };
+            checkBank();
+            const cardTextPositions = () => Array.from(
+                document.querySelectorAll('.market :is(.deck-level, .deck-count, .card-level, .card-points, .card-cost)'),
+                el => [el.offsetLeft, el.offsetTop],
+            );
+            const positions = JSON.stringify(cardTextPositions());
+            const live = JSON.stringify(layout());
+            const original = state;
+            try {
+                const item = {kind:'action', best_action:'buy', score:100, forced_win:true, visits:1600};
+                const cards = Object.fromEntries([...document.querySelectorAll('[data-card-id]')]
+                    .map(el => [el.dataset.cardId, item]));
+                replay = {analysisStatus:'ready', analysis:{cards, decks:{1:item, 2:item, 3:item}}};
+                renderTurnHeading();
+                renderAction();
+                refreshRatingBadges();
+                checkBank();
+                if (live !== JSON.stringify(layout())) throw Error('Replay resized the table');
+                if (positions !== JSON.stringify(cardTextPositions())) throw Error('Ratings moved card text');
+                for (const deck of document.querySelectorAll('.market-row > .deck')) {
+                    const rating = deck.querySelector('.ai-card-rating').getBoundingClientRect();
+                    const face = deck.nextElementSibling;
+                    const level = getComputedStyle(deck.querySelector('.deck-level'));
+                    const other = getComputedStyle(face.querySelector('.card-level'));
+                    if (level.fontFamily !== other.fontFamily || level.fontWeight !== other.fontWeight ||
+                        Math.abs(parseFloat(level.fontSize) - parseFloat(other.fontSize)) > 0.01)
+                        throw Error('Deck level should match the card font');
+                    if (deck.querySelector('.ai-card-rating > span').textContent !== '盲抽')
+                        throw Error('Unexpected deck rating label');
+                    const reference = face.querySelector('.ai-card-rating').getBoundingClientRect();
+                    const box = deck.getBoundingClientRect(), card = face.getBoundingClientRect();
+                    const info = deck.querySelector('.deck-info').getBoundingClientRect();
+                    if (Math.abs(info.left + info.width / 2 - box.left - box.width / 2) > 0.5 ||
+                        Math.abs(info.top + info.height / 2 - box.top - box.height / 2) > 0.5)
+                        throw Error('Deck text must stay centered');
+                    if (deck.querySelector('.deck-count').getBoundingClientRect().bottom > rating.top ||
+                        Math.abs((box.right - rating.right) - (card.right - reference.right)) > 0.5 ||
+                        Math.abs((box.bottom - rating.bottom) - (card.bottom - reference.bottom)) > 0.5)
+                        throw Error('Deck rating must align with the card rating');
+                }
+                const marketRating = document.querySelector('.market .gem-card .ai-card-rating');
+                const reserves = document.querySelectorAll('.player-reserved-cards .gem-card .ai-card-rating');
+                if (reserves.length !== 2) throw Error('Expected face-up and blind reserve ratings');
+                for (const badge of reserves) {
+                    const style = getComputedStyle(badge), marketStyle = getComputedStyle(marketRating);
+                    if (style.backgroundColor !== marketStyle.backgroundColor || style.color !== marketStyle.color)
+                        throw Error('Reserve rating colors differ from market');
+                    for (const selector of ['span', 'strong', '.ai-card-visits']) {
+                        const expected = getComputedStyle(marketRating.querySelector(selector));
+                        const actual = getComputedStyle(badge.querySelector(selector));
+                        if (actual.fontFamily !== expected.fontFamily || actual.fontWeight !== expected.fontWeight)
+                            throw Error('Reserve rating font differs from market: ' + selector);
+                    }
+                }
+                for (const badge of document.querySelectorAll('#game .ai-card-rating')) {
+                    const card = badge.parentElement.getBoundingClientRect();
+                    for (const field of badge.children) {
+                        const box = field.getBoundingClientRect();
+                        if (!box.width || field.scrollWidth > field.clientWidth + 1 ||
+                            box.right > card.right || box.bottom > card.bottom || box.top < card.top)
+                            throw Error('Clipped rating: ' + field.outerHTML);
+                    }
+                }
+                const chips = [...document.querySelector('.player-reserved-cards .card-cost').children];
+                if (new Set(chips.map(chip => chip.offsetTop)).size !== 2) throw Error('Expected two cost rows');
+                state = {...original, phase:'finished', winners:[0]};
+                for (const mode of [replay, null]) {
+                    replay = mode;
+                    renderTurnHeading();
+                    renderAction();
+                    const panel = document.querySelector('.action-panel');
+                    if (panel.querySelector('.bank-grid, .take-footer, .replay-take-panel'))
+                        throw Error('Token selection still present at game end');
+                    if (!panel.querySelector('.result-score') || !panel.querySelector('.result-caption') ||
+                        Boolean(panel.querySelector('[data-new-game]')) !== !replay)
+                        throw Error('Incorrect game result controls');
+                    if (live !== JSON.stringify(layout())) throw Error('Game result resized the table');
+                }
+            } finally {
+                state = original;
+                replay = null;
+                renderTurnHeading();
+                renderAction();
+                refreshRatingBadges();
+            }
+        }""")
+    page.evaluate("renderPlayers()")
+    if original:
+        page.set_viewport_size(original)
+
+
 def _check_game(page, address):
     page.goto(address)
     page.wait_for_function("Gemulator.engine === 'micropython' && typeof state !== 'undefined' && state !== null")
@@ -135,6 +301,7 @@ def _check_game(page, address):
         acceptState(await postGame('/api/new-game', {revision:s.revision, seed:42,
             controllers:['human','ai'], ai_levels:['standard','standard']}), {handoff:false});
     }""")
+    _check_table_layout(page)
     stock = page.evaluate("state.bank")
     blue = page.locator('.bank-token[data-color="blue"]')
     blue.click()
@@ -150,7 +317,8 @@ def _check_game(page, address):
     assert page.evaluate("state.bank.blue") == stock["blue"] - 1
     assert not page.evaluate("state.ai_running || state.ai_thinking")
     page.locator("#ai-level-1").select_option("standard")
-    page.locator("#ai-step-button").click()
+    page.wait_for_selector("#ai-step-button:enabled")
+    page.locator("#board-ai-step").click()
     page.wait_for_function("!aiInFlight && state.history_length === 2")
     stats = page.evaluate("state.last_ai[1].stats")
     assert (stats["method"], stats["backend"], stats["simulations"]) == ("mcts", "browser", 400)
@@ -159,9 +327,35 @@ def _check_game(page, address):
     page.locator("#replay-button").click()
     page.locator("#replay-ai-level").select_option("standard")
     page.wait_for_function("replay?.analysisStatus === 'ready'")
-    page.locator('.bank-token[data-replay-color="blue"]').click(click_count=2)
+    result = page.locator("#replay-take-value")
+    assert result.is_hidden()
+    assert page.evaluate("""() => {
+        const top = selector => document.querySelector(selector).getBoundingClientRect().top;
+        return Math.abs(top('.replay-take-panel .selection-summary span') - top('.simulation-note')) < 1;
+    }""")
+
+    def selection_position():
+        return page.evaluate("""() => {
+            const rect = selector => document.querySelector(selector).getBoundingClientRect();
+            const panel = rect('.action-panel');
+            return ['.replay-take-panel .selection-summary span', '#replay-take-clear'].map(selector => {
+                const box = rect(selector);
+                return [box.left - panel.left, box.top - panel.top];
+            });
+        }""")
+
+    initial_position = selection_position()
+    blue = page.locator('.bank-token[data-replay-color="blue"]')
+    blue.click()
+    assert result.is_hidden()
+    assert selection_position() == initial_position
+    blue.click()
+    assert result.locator("#replay-take-score").is_visible()
+    assert selection_position() == initial_position
     _check_bank(page, stock, {"blue": 2})
     page.locator("#replay-take-clear").click()
+    assert result.is_hidden()
+    assert selection_position() == initial_position
     _check_bank(page, stock, {})
     actual = page.evaluate("replay.analysis")
     assert actual["stats"]["simulations"] == 400
@@ -231,14 +425,19 @@ def _check_game(page, address):
     }""",
         checkmate_board,
     )
+    blind_face = page.locator('.player-reserved-cards .gem-card[data-card="c23"]')
+    blind_back = page.locator('.player-reserved-cards .reservation-back')
+    assert blind_back.is_visible() and not blind_face.count()
+    assert not blind_back.locator('.card-cost, .ai-card-rating').count()
     page.locator("#replay-button").click()
     page.wait_for_function("replay?.analysisStatus === 'ready'")
+    assert blind_face.locator(".card-cost").is_visible() and not blind_back.count()
     analysis = page.evaluate("replay.analysis")
     proof = analysis["checkmate"]["attack"]
     assert (proof["status"], proof["depth"], proof["jobs"]) == ("checkmate", 2, 5), proof
     assert analysis["win_rate"] == {"method": "forced", "probabilities": [0, 1, 0]}
     win_rate = page.locator("#win-rate-result").inner_text()
-    assert "已证明必胜" in win_rate and "玩家二胜率 100.0%" in win_rate
+    assert "当前胜率（已证明必胜）" in win_rate and "玩家二 100.0%" in win_rate
     scored = [item for item in analysis["actions"] if item.get("forced_win")]
     assert len(scored) == len(proof["proven_actions"])
     assert all(item["score"] == 100 for item in scored)
@@ -273,6 +472,7 @@ def _check_game(page, address):
     assert public_report["win_rate"]["method"] == "mcts"
     assert all(item["action"].get("card_id") != "c23" and not item.get("forced_win") for item in public_report["actions"])
     page.locator("#replay-exit").click()
+    assert blind_back.is_visible() and not blind_face.count()
 
     full = new_game(seed=15)
     for color in COLORS:
@@ -310,6 +510,7 @@ def _check_game(page, address):
     dialog.locator("#take-return-confirm").click()
     page.wait_for_function("state.current_player === 1 && state.history_length === 1")
     assert not dialog.is_visible()
+    assert page.locator(f'.player-reserved-cards .gem-card[data-card="{full["decks"]["3"][-1]}"]').is_visible()
     (entry,) = page.evaluate("state.log.slice(1)")
     assert entry["action"] == {"action": "reserve", "player_id": 0, "level": 3, "return_tokens": {"blue": 1}}
     assert entry["message"] == "从 3 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1"

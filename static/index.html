@@ -288,32 +288,34 @@
         </details>
       </section>
       <div id="game" class="game-layout" aria-busy="true">
-        <aside class="players-column" aria-label="玩家信息">
-          <div class="section-label">
-            <span>对弈席</span><span>02 PLAYERS</span>
-          </div>
-          <div id="players" class="players-list">
-            <div class="loading-panel">正在布置牌桌…</div>
-          </div>
-        </aside>
+        <div class="play-area">
+          <aside class="players-column" aria-label="玩家信息">
+            <div class="section-label">
+              <span>对弈席</span><span>02 PLAYERS</span>
+            </div>
+            <div id="players" class="players-list">
+              <div class="loading-panel">正在布置牌桌…</div>
+            </div>
+          </aside>
 
-        <section class="board" aria-label="公共牌桌">
-          <section class="action-panel" aria-label="宝石选择与回合操作">
-            <div id="turn-heading" class="turn-heading"></div>
-            <div id="action-body"></div>
+          <section class="board" aria-label="公共牌桌">
+            <section class="action-panel" aria-label="宝石选择与回合操作">
+              <div id="turn-heading" class="turn-heading"></div>
+              <div id="action-body"></div>
+            </section>
+            <div class="market-heading section-label">
+              <span>发展卡市场</span
+              ><span
+                ><span class="affordable-dot"></span> 绿色标记表示可购买</span
+              >
+            </div>
+            <div id="market" class="market"></div>
+            <div class="nobles-heading section-label">
+              <span>贵族来访</span><span>满足条件 · 获得 3 声望</span>
+            </div>
+            <div id="nobles" class="nobles"></div>
           </section>
-          <div class="market-heading section-label">
-            <span>发展卡市场</span
-            ><span
-              ><span class="affordable-dot"></span> 绿色标记表示可购买</span
-            >
-          </div>
-          <div id="market" class="market"></div>
-          <div class="nobles-heading section-label">
-            <span>贵族来访</span><span>满足条件 · 获得 3 声望</span>
-          </div>
-          <div id="nobles" class="nobles"></div>
-        </section>
+        </div>
 
         <aside class="action-column" aria-label="牌桌记事">
           <section class="activity-panel">
