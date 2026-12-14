@@ -86,9 +86,11 @@ def validate_action(body):
     if body.get("level") is not None:
         _integer(body["level"], "level", 1, 3)
     for key in ("tokens", "payment", "return_tokens"):
-        if body.get(key) is not None:
-            if not isinstance(body[key], dict) or any(type(count) is not int for count in body[key].values()):
-                raise RequestError(f"{key} 必须是颜色到整数数量的映射。")
+        amounts = body.get(key)
+        if amounts is not None and (
+            not isinstance(amounts, dict) or any(type(count) is not int for count in amounts.values())
+        ):
+            raise RequestError(f"{key} 必须是颜色到整数数量的映射。")
     return {key: value for key, value in body.items() if value is not None}
 
 

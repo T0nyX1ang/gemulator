@@ -397,6 +397,8 @@ class GameRecordTests(unittest.TestCase):
             if levels[0] == "strong":
                 state = source.request("/api/ai-step", "POST", body={"revision": state["revision"]})
                 recent = state["last_ai"]
+                if not isinstance(recent, list) or len(recent) != 2 or not isinstance(recent[0], dict):
+                    self.fail("Expected a first-seat AI decision in the two-seat summary.")
                 self.assertEqual(recent[0]["level"], "strong")
         for resume in (False, True):
             record = json.loads(json.dumps(source.export_session(resume=resume)))
@@ -481,7 +483,10 @@ class GameRecordTests(unittest.TestCase):
         actual = result["actual_operation"]
         self.assertEqual(actual["status"], "scored")
         self.assertNotIn("decision", actual)
-        self.assertEqual(actual["action"], state["log"][1]["action"])
+        log = state["log"]
+        if not isinstance(log, list) or len(log) < 2:
+            self.fail("Expected an opening and the AI's first action in the game log.")
+        self.assertEqual(actual["action"], log[1]["action"])
         self.assertGreaterEqual(actual["visits"], 50)
         self.assertEqual(actual["score"], round(100 * actual["q"], 2))
 

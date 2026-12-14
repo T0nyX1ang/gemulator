@@ -30,34 +30,34 @@ def main():
             actual = base64.b64encode(hashlib.sha512(data).digest()).decode("ascii")
             if actual != integrity[len("sha512-") :]:
                 raise ValueError("Runtime archive integrity mismatch")
-        archive = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
         destination = os.path.realpath(os.path.join(TARGET, folder))
         files = {}
-        for member in archive.getmembers():
-            if not member.isfile():
-                continue
-            name = member.name.split("/", 1)[1]
-            if folder == "pyscript":
-                if name.startswith("dist/"):
-                    name = name[len("dist/") :]
-                elif name != "LICENSE":
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            for member in archive.getmembers():
+                if not member.isfile():
                     continue
-                if name.endswith(".map"):
-                    continue
-            path = os.path.realpath(os.path.join(destination, name))
-            if not path.startswith(destination + os.sep):
-                raise ValueError("Runtime archive path escapes destination")
-            parent = os.path.dirname(path)
-            if not os.path.isdir(parent):
-                os.makedirs(parent)
-            source = archive.extractfile(member)
-            if source is None:
-                raise ValueError(f"Runtime archive member is not a file: {member.name}")
-            with source:
-                content = source.read()
-            with open(path, "wb") as stream:
-                stream.write(content)
-            files[name] = hashlib.sha256(content).hexdigest()
+                name = member.name.split("/", 1)[1]
+                if folder == "pyscript":
+                    if name.startswith("dist/"):
+                        name = name[len("dist/") :]
+                    elif name != "LICENSE":
+                        continue
+                    if name.endswith(".map"):
+                        continue
+                path = os.path.realpath(os.path.join(destination, name))
+                if not path.startswith(destination + os.sep):
+                    raise ValueError("Runtime archive path escapes destination")
+                parent = os.path.dirname(path)
+                if not os.path.isdir(parent):
+                    os.makedirs(parent)
+                source = archive.extractfile(member)
+                if source is None:
+                    raise ValueError(f"Runtime archive member is not a file: {member.name}")
+                with source:
+                    content = source.read()
+                with open(path, "wb") as stream:
+                    stream.write(content)
+                files[name] = hashlib.sha256(content).hexdigest()
         if folder == "micropython":
             # The npm binary archive declares MIT but omits the license text.
             license_url = "https://raw.githubusercontent.com/micropython/micropython/v1.28.0/LICENSE"
