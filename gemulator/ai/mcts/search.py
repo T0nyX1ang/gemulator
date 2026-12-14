@@ -9,6 +9,7 @@ from gemulator.compat import dataclass, perf_counter, random, zip
 from gemulator.engine import RuleError, score
 from gemulator.rules import _take_move, advance, describe, public_view, reservations, sample_position
 
+SIMULATIONS = {"standard": 400, "strong": 800, "extreme": 1600}
 WORLD_SEEDS = (31416, 1, 14142, 42, 27183, 2, 16180, 7, 22361, 13, 17321, 17)
 
 
@@ -44,7 +45,7 @@ class SearchSettings:
         "leaf_batch_size": int,
     }
     _record_fields = tuple(__annotations__)
-    simulations = 800
+    simulations = SIMULATIONS["strong"]
     worlds = 3
     cpuct = 0.8
     fpu = 0.0593

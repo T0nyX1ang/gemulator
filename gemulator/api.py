@@ -1,6 +1,6 @@
 """Shared game API for HTTP and browser workers, without transport dependencies."""
 
-from gemulator.ai import ANALYSIS_LEVEL, LEVELS, Decision
+from gemulator.ai import ANALYSIS_LEVEL, SIMULATIONS, Decision
 from gemulator.catalog import CARDS, NOBLES, TOKEN_COLORS
 from gemulator.compat import deepcopy, uuid4
 from gemulator.engine import RuleError, apply_action
@@ -96,7 +96,7 @@ def _ai_levels(levels):
     if (
         not isinstance(levels, list)
         or len(levels) != 2
-        or any(not isinstance(item, str) or item not in LEVELS for item in levels)
+        or any(not isinstance(item, str) or item not in SIMULATIONS for item in levels)
     ):
         raise RequestError("ai_levels 须按先手、后手提供两个档位，每个档位须为 standard、strong 或 extreme。")
     return levels
@@ -118,7 +118,7 @@ def validate_new_game(body):
     if not isinstance(controllers, list) or len(controllers) != 2 or any(c not in ("human", "ai") for c in controllers):
         raise RequestError("controllers 必须是两个 human 或 ai 组成的列表。")
     level = body.get("ai_level", "strong")
-    if not isinstance(level, str) or level not in LEVELS:
+    if not isinstance(level, str) or level not in SIMULATIONS:
         raise RequestError("ai_level 必须为 standard、strong 或 extreme。")
     levels = _ai_levels(body.get("ai_levels", [level, level]))
     return dict(body, names=names, controllers=controllers, ai_level=level, ai_levels=levels)
@@ -149,7 +149,7 @@ def validate_analysis_cancel(body):
     for key in ("game_id", "session_id"):
         if not isinstance(body[key], str) or not body[key]:
             raise RequestError(f"{key} 必须是非空字符串。")
-    if not isinstance(body["level"], str) or body["level"] not in LEVELS:
+    if not isinstance(body["level"], str) or body["level"] not in SIMULATIONS:
         raise RequestError("level 必须为 standard、strong 或 extreme。")
     if "request_id" in body and (not isinstance(body["request_id"], str) or not 1 <= len(body["request_id"]) <= 100):
         raise RequestError("request_id 须为 1 至 100 个字符的字符串。")
@@ -190,7 +190,7 @@ def validate_position(query, analysis=False):
             arguments[key] = value
     if analysis:
         level = _single(query, "level", ANALYSIS_LEVEL)
-        if not isinstance(level, str) or level not in LEVELS:
+        if not isinstance(level, str) or level not in SIMULATIONS:
             raise RequestError("level 必须为 standard、strong 或 extreme。")
         arguments["level"] = level
         mode = _single(query, "mode", "actions")

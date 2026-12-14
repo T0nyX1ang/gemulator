@@ -2,7 +2,7 @@
 
 from gemulator.ai import (
     ANALYSIS_LEVEL,
-    LEVELS,
+    SIMULATIONS,
     SearchStopped,
     analyze_position,
     choose_action,
@@ -253,7 +253,7 @@ class GameStore:
 
     def begin_analysis(self, step=0, viewer=None, game_id=None, session_id=None, *, level=ANALYSIS_LEVEL, request_id=None):
         """Return the shared job, whether to join it, or an already cached result."""
-        if not isinstance(level, str) or level not in LEVELS:
+        if not isinstance(level, str) or level not in SIMULATIONS:
             raise RuleError("未知的 AI 思考级别。")
         with self._lock:
             historical = self._history_board(step, game_id, session_id)

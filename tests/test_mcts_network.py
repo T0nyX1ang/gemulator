@@ -29,8 +29,8 @@ from gemulator.ai.mcts.board import (
 )
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, binary_model_bytes, deployment_bytes, read_state
 from gemulator.ai.mcts.model import ModelWeights
-from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, SearchStopped
-from gemulator.ai.runtime import LEVELS, _ratings
+from gemulator.ai.mcts.search import SIMULATIONS, MCTSSearch, SearchSettings, SearchStopped
+from gemulator.ai.runtime import _ratings
 from gemulator.ai.training.arena import arena
 from gemulator.ai.training.data import _collect_games, _Focus, collect, example_counts, iter_examples
 from gemulator.ai.training.evolve import _play, _promoted
@@ -103,7 +103,7 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         game = act(engine.new_game(seed=53), "take", tokens={"red": 2})
         move = next(move for move in legal_moves(game) if move["action"] == "take")
         actual = {"step": 2, "through_step": 2, "action": move, "followups": [], "complete": True}
-        with patch.dict(LEVELS, standard=2):
+        with patch.dict(SIMULATIONS, standard=2):
             report = analyze_position(engine.snapshot(game), "standard", model=_FixedModel(), actual_operation=actual)
         self.assertEqual(report["actor"], 1)
         self.assertEqual(report["win_rate"], {"method": "mcts", "probabilities": [0.5, 0.5, 0.0]})
@@ -124,7 +124,7 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         returned = {"action": "return_tokens", "tokens": {"gold": 1}, "player_id": 0}
         actual = {"step": 1, "through_step": 1, "action": move, "followups": [returned], "complete": True}
         model = _BatchModel()
-        with patch.dict(LEVELS, standard=17):
+        with patch.dict(SIMULATIONS, standard=17):
             report = analyze_position(engine.snapshot(game), "standard", model=model, actual_operation=actual)
         self.assertGreater(max(model.batch_sizes), 1)
         played = report["actual_operation"]
@@ -155,7 +155,7 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
                     item.update(visits=5, q=-0.2)
             return ratings
 
-        with patch.dict(LEVELS, standard=16), patch("gemulator.ai.runtime._ratings", side_effect=rate_payments):
+        with patch.dict(SIMULATIONS, standard=16), patch("gemulator.ai.runtime._ratings", side_effect=rate_payments):
             for reserve_visits, best in ((2, "buy"), (5, "reserve"), (8, "reserve")):
                 with self.subTest(reserve_visits=reserve_visits):
                     report = analyze_position(engine.snapshot(game), "standard", model=_FixedModel())
@@ -294,7 +294,7 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         self.assertEqual(snapshot(advance(game, result.decision.action))["idle_takes"], 0)
 
         actual = {"step": 3, "through_step": 3, "action": idle, "followups": [], "complete": True}
-        with patch.dict(LEVELS, standard=24):
+        with patch.dict(SIMULATIONS, standard=24):
             report = analyze_position(view, "standard", model=PreferIdle(), actual_operation=actual)
         self.assertEqual(report["actual_operation"]["visits"], 0)
         self.assertNotIn("played_visit_floor", report["stats"])
