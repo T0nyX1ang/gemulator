@@ -29,12 +29,13 @@ from gemulator.ai.mcts.board import (
 )
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, binary_model_bytes, deployment_bytes, read_state
 from gemulator.ai.mcts.model import ModelWeights
-from gemulator.ai.mcts.search import SIMULATIONS, MCTSSearch, SearchSettings, SearchStopped
+from gemulator.ai.mcts.search import SIMULATIONS, Decision, MCTSSearch, SearchSettings, SearchStopped
 from gemulator.ai.runtime import _ratings
 from gemulator.ai.training.arena import arena
 from gemulator.ai.training.data import _collect_games, _Focus, collect, example_counts, iter_examples
 from gemulator.ai.training.evolve import _play, _promoted
 from gemulator.catalog import CARDS, COLORS
+from gemulator.compat import asdict
 from gemulator.engine import new_game, snapshot
 from gemulator.rules import advance, legal_moves
 from scripts.train_network import main as train_main
@@ -56,6 +57,25 @@ class _BatchModel(_FixedModel):
 
 
 class MCTSTests(unittest.TestCase):
+    def test_search_records_bind_fields_and_round_trip(self):
+        settings = SearchSettings(32, 2, leaf_batch_size=4)
+        self.assertEqual((settings.simulations, settings.worlds, settings.cpuct, settings.leaf_batch_size), (32, 2, 0.8, 4))
+        self.assertEqual(SearchSettings(**asdict(settings)), settings)
+        with self.assertRaises(AttributeError):
+            settings.worlds = 1
+        with self.assertRaises(ValueError):
+            SearchSettings(simulations=0)
+        with self.assertRaises(TypeError):
+            SearchSettings(32, simulations=64)
+
+        decision = Decision({"action": "pass"}, "initial", stats={"nodes": 32})
+        decision.explanation = "updated"
+        payload = {"action": {"action": "pass"}, "explanation": "updated", "stats": {"nodes": 32}}
+        self.assertEqual(asdict(decision), payload)
+        self.assertEqual(Decision(**payload), decision)
+        with self.assertRaises(TypeError):
+            Decision({}, "missing stats")
+
     def test_search_works_without_importing_a_backend(self):
         result = subprocess.run(
             [

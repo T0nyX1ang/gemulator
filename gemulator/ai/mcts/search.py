@@ -5,7 +5,7 @@ from collections import namedtuple
 
 from gemulator.ai.mcts.action_ids import IDLE_TAKE, action_indices, indexed_moves, noble_slots
 from gemulator.ai.mcts.board import position_key, prepare_draw
-from gemulator.compat import dataclass, perf_counter, random, zip
+from gemulator.compat import OrderedDict, Record, dataclass, perf_counter, random, zip
 from gemulator.engine import RuleError, score
 from gemulator.rules import _take_move, advance, describe, public_view, reservations, sample_position
 
@@ -23,28 +23,30 @@ def check_cancelled(cancelled):
 
 
 @dataclass(frozen=True, slots=True)
-class SearchSettings:
-    __annotations__ = {
-        "simulations": int,
-        "worlds": int,
-        "cpuct": float,
-        "fpu": float,
-        "fpu_root": float,
-        "dirichlet_alpha": float,
-        "prior_temperature": float,
-        "forced_playouts": bool,
-        "forced_playouts_k": float,
-        "full_probability": float,
-        "full_ratio": int,
-        "temperature_start": float,
-        "temperature_end": float,
-        "temperature_half_life": int,
-        "arena_temperature_turns": int,
-        "max_turns": int,
-        "trim_tree": bool,
-        "leaf_batch_size": int,
-    }
-    _record_fields = tuple(__annotations__)
+class SearchSettings(Record):
+    # MicroPython needs an ordered mapping to bind positional arguments.
+    __annotations__ = OrderedDict(
+        (
+            ("simulations", int),
+            ("worlds", int),
+            ("cpuct", float),
+            ("fpu", float),
+            ("fpu_root", float),
+            ("dirichlet_alpha", float),
+            ("prior_temperature", float),
+            ("forced_playouts", bool),
+            ("forced_playouts_k", float),
+            ("full_probability", float),
+            ("full_ratio", int),
+            ("temperature_start", float),
+            ("temperature_end", float),
+            ("temperature_half_life", int),
+            ("arena_temperature_turns", int),
+            ("max_turns", int),
+            ("trim_tree", bool),
+            ("leaf_batch_size", int),
+        )
+    )
     simulations = SIMULATIONS["strong"]
     worlds = 3
     cpuct = 0.8
@@ -63,32 +65,6 @@ class SearchSettings:
     max_turns = 124  # A self-play training safeguard. Zero disables it.
     trim_tree = True
     leaf_batch_size = 8
-
-    def __init__(
-        self,
-        simulations=simulations,
-        worlds=worlds,
-        cpuct=cpuct,
-        fpu=fpu,
-        fpu_root=fpu_root,
-        dirichlet_alpha=dirichlet_alpha,
-        prior_temperature=prior_temperature,
-        forced_playouts=forced_playouts,
-        forced_playouts_k=forced_playouts_k,
-        full_probability=full_probability,
-        full_ratio=full_ratio,
-        temperature_start=temperature_start,
-        temperature_end=temperature_end,
-        temperature_half_life=temperature_half_life,
-        arena_temperature_turns=arena_temperature_turns,
-        max_turns=max_turns,
-        trim_tree=trim_tree,
-        leaf_batch_size=leaf_batch_size,
-    ):
-        values = locals()
-        for name in self._record_fields:
-            object.__setattr__(self, name, values[name])
-        self.__post_init__()
 
     def __post_init__(self):
         integers = (
@@ -144,14 +120,8 @@ class SearchSettings:
 
 
 @dataclass
-class Decision:
-    __annotations__ = {"action": dict, "explanation": str, "stats": dict}
-    _record_fields = ("action", "explanation", "stats")
-
-    def __init__(self, action, explanation, stats):
-        self.action = action
-        self.explanation = explanation
-        self.stats = stats
+class Decision(Record):
+    __annotations__ = OrderedDict((("action", dict), ("explanation", str), ("stats", dict)))
 
 
 SearchResult = namedtuple("SearchResult", ("decision", "policy_target", "q", "full_search", "action_specs"))

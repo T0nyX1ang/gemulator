@@ -16,13 +16,14 @@ from gemulator.compat._runtime import (
     uuid4,
     zip,
 )
-from gemulator.compat.records import asdict, dataclass
+from gemulator.compat.records import Record, asdict, dataclass
 
 __all__ = (
     "IS_MICROPYTHON",
     "Event",
     "Lock",
     "OrderedDict",
+    "Record",
     "combinations",
     "deepcopy",
     "is_relative_to",
