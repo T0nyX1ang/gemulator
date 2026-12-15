@@ -320,6 +320,53 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         self.assertNotIn("played_visit_floor", report["stats"])
         self.assertNotEqual(report["recommendation"]["action"], idle)
 
+    def test_exchanges_allow_a_second_occurrence_but_filter_the_third_at_the_root(self):
+        game = new_game(seed=42)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        give_tokens(game, 1, dict(dict.fromkeys(COLORS, 2), red=1, black=1, gold=2))
+        # Both players swap colors and undo their swaps. No turn is an idle take.
+        cycle = [
+            {"action": "take", "player_id": seat, "tokens": dict.fromkeys(taken, 1), "return_tokens": dict.fromkeys(paid, 1)}
+            for seat, taken, paid in (
+                (0, ("red", "black"), ("white", "black")),
+                (1, ("white", "black"), ("white", "blue")),
+                (0, ("white", "blue"), ("red", "blue")),
+                (1, ("red", "blue"), ("red", "black")),
+            )
+        ]
+        for move in cycle[:-1]:
+            game = advance(game, move)
+        repeat = cycle[-1]
+        (target,) = action_indices(game, (repeat,), noble_slots(game))
+
+        class PreferRepeat(_BatchModel):
+            def predict_position(self, board, actions, slots):
+                if target in actions:
+                    return tuple(float(a == target) for a in actions), (0.0, 0.0)
+                return super().predict_position(board, actions, slots)
+
+        tree = MCTSSearch(PreferRepeat(), settings=SearchSettings(simulations=24, forced_playouts=False))
+        second = tree.search(snapshot(game), greedy=True)
+        self.assertEqual(second.decision.action, repeat)
+        for move in (repeat, *cycle[:-1]):
+            game = advance(game, move)
+        view = json.loads(json.dumps(snapshot(game)))
+        self.assertEqual(view["idle_takes"], 0)
+        self.assertIn(repeat, legal_moves(game))
+        # Force a cached unrestricted preference and a replay visit floor.
+        tree.search(dict(view, take_history=[]), greedy=True)
+        self.assertIn(target, tree.root_action_values())
+        result = tree.search(view, greedy=True, root_visit_floor=(repeat, 3))
+        self.assertNotEqual(result.decision.action, repeat)
+        self.assertNotIn(target, tree.root_action_values())
+        self.assertNotIn("played_visit_floor", result.decision.stats)
+        self.assertEqual(result.policy_target[result.action_specs.index(target)], 0)
+        self.assertAlmostEqual(sum(result.policy_target), 1)
+        self.assertEqual(sum(n for n, _ in tree.root_action_values().values()), 23)
+        # Explicit proof constraints take precedence over the repetition heuristic.
+        forced = tree.search(view, root_choices=(result.action_specs.index(target),))
+        self.assertEqual(forced.decision.action, repeat)
+
     def test_indexed_noble_and_payment_choices_follow_the_card_slot(self):
         game = engine.new_game(seed=8)
         game["nobles"] = ["n07", "n10", "n00"]

@@ -17,6 +17,7 @@ from gemulator.engine import (
     apply_action,
     default_payment,
     describe_action,
+    token_vector_code,
 )
 
 
@@ -100,12 +101,6 @@ def sample_position(view, rng):
 
 def _tokens(counts):
     return {c: n for c, n in zip(TOKEN_COLORS, counts, strict=True) if n}
-
-
-def token_vector_code(counts):
-    # Net changes range from -3 to +2. Three bits per color keep all
-    # differences distinct, including cases with a gold return.
-    return sum(n << (3 * i) for i, n in enumerate(counts))
 
 
 @lru_cache(maxsize=128)

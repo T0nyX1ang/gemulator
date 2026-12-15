@@ -25,6 +25,12 @@ class RuleError(ValueError):
     pass
 
 
+def token_vector_code(counts):
+    # Three bits per color distinguish both legal holdings (0..5) and
+    # take/return deltas (-3..2). Subtracting two hand codes gives the delta.
+    return sum(n << (3 * i) for i, n in enumerate(counts))
+
+
 def new_game(names=("玩家一", "玩家二"), seed=None, revision=1):
     # Use OS entropy for real games; explicit seeds opt into reproducible tests.
     rng = random.SystemRandom() if seed is None else random.Random(seed)
@@ -59,6 +65,7 @@ def new_game(names=("玩家一", "玩家二"), seed=None, revision=1):
         "phase": "action",
         "final_round": False,
         "winners": [],
+        "take_history": [],
         "log": [],
     }
     _log(game, f"对局开始，{names[0]}先手。", with_player=False)
@@ -388,6 +395,26 @@ def _simulation_copy(original, action):
     return game
 
 
+def _take_history(before, after, kind):
+    """Keep turn starts only while exchanges can restore the same position."""
+    if after["phase"] not in ("action", "return_tokens") or before["nobles"] != after["nobles"]:
+        return []
+    history = after["take_history"]
+    if kind == "return_tokens" and "_pending_take" in before:
+        return history
+    if kind != "take":
+        return []
+    actor = before["current_player"]
+    players = before["players"]
+    held = _token_counts(players[actor]["tokens"])
+    if sum(held) != 10:
+        return []
+    other = _token_counts(players[1 - actor]["tokens"])
+    # Cards and nobles are unchanged, and the two hands determine the bank.
+    position = [actor, token_vector_code(held), token_vector_code(other)]
+    return history + [position] if history.count(position) < 2 else history
+
+
 def apply_action(original, action, *, simulate=False, record_log=True):
     """Return a validated new state, optionally omitting simulated log text.
 
@@ -505,6 +532,10 @@ def apply_action(original, action, *, simulate=False, record_log=True):
         game["idle_takes"] = original.get("idle_takes", 0) + 1
     elif "_pending_take" not in game:
         game.pop("idle_takes", None)
+    # Sampled search boards omit this field. Arena and self-play use real
+    # boards even when they advance through the log-free simulation path.
+    if "take_history" in original:
+        game["take_history"] = _take_history(original, game, kind)
     game["revision"] += 1
     return game
 
@@ -556,6 +587,7 @@ def snapshot(game, viewer=None):
         "turn": game["turn"],
         "phase": game["phase"],
         "idle_takes": game.get("idle_takes", 0),
+        "take_history": deepcopy(game.get("take_history", [])),
         "final_round": game["final_round"],
         "winners": deepcopy(game["winners"]),
         "log": deepcopy(game["log"]),

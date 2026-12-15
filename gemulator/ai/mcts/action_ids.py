@@ -2,8 +2,8 @@
 
 from gemulator.catalog import COLORS, TOKEN_COLORS
 from gemulator.compat import combinations, zip
-from gemulator.engine import _token_counts, default_payment, eligible_nobles
-from gemulator.rules import _MOVE_ORDER, _take_options, iter_legal_moves, legal_moves, token_vector_code
+from gemulator.engine import _token_counts, default_payment, eligible_nobles, token_vector_code
+from gemulator.rules import _MOVE_ORDER, _take_options, iter_legal_moves, legal_moves
 
 
 def _counts(indices, size):
@@ -76,6 +76,28 @@ def noble_slots(game, order=None):
         active = list(game["nobles"]) + [n for player in game["players"] for n in player["nobles"]]
         order = sorted(active, key=_NOBLE_ORDER.__getitem__)
     return {noble: slot for slot, noble in enumerate(order)}
+
+
+def repeated_takes(view):
+    """Return legal take IDs that would reach a position for the third time."""
+    history = view.get("take_history", ())
+    if len(history) < 3:
+        return set()
+    actor = view["current_player"]
+    players = view["players"]
+    other = token_vector_code(_token_counts(players[1 - actor]["tokens"]))
+    seen, repeated = set(), set()
+    # The opponent moves next and their hand is unaffected by our exchange.
+    for seat, hand, target in history:
+        if seat == 1 - actor and hand == other:
+            if target in seen:
+                repeated.add(target)
+            seen.add(target)
+    if not repeated:
+        return set()
+    held = _token_counts(players[actor]["tokens"])
+    current = token_vector_code(held)
+    return {_TAKE_IDS[delta] for _, _, delta in _take_options(view["bank"], held) if current + delta in repeated}
 
 
 def indexed_moves(game, nobles):
