@@ -1,4 +1,4 @@
-"""Entity inputs, exact search positions, and reproducible draws."""
+"""Entity inputs, observable positions, and reproducible draws."""
 
 from gemulator.catalog import CARDS, COLORS, NOBLES, TOKEN_COLORS
 from gemulator.compat import lru_cache, zip
@@ -46,29 +46,34 @@ def _write_slots(key, ids, slots, capacity):
     key.extend(b"\0" * (capacity - len(slots)))
 
 
-def position_key(game):
-    """Preserve the rules and visibility of a sampled position in a compact key."""
-    key = bytearray((game["current_player"], _PHASES.index(game["phase"]), game["final_round"]))
+def position_key(game, observer):
+    """Encode the root observer's information, or public information when observer is None."""
+    key = bytearray(
+        (2 if observer is None else observer, game["current_player"], _PHASES.index(game["phase"]), game["final_round"])
+    )
     key.extend(game["turn"].to_bytes(4, "little"))
     key.append(sum(1 << seat for seat in game["winners"]))
     key.extend(_token_counts(game["bank"]))
 
-    # Each card has a fixed tier. Search draws use each deck's membership and a seed.
-    decks = 0
     for tier in LEVELS:
         _write_slots(key, _CARD_IDS, game["market"][tier], 4)
-        decks |= _card_mask(tuple(game["decks"][tier]))
-    key.extend(decks.to_bytes(12, "little"))
+        key.append(len(game["decks"][tier]))
     _write_slots(key, _NOBLE_IDS, game["nobles"], 3)
 
-    for player in game["players"]:
+    for seat, player in enumerate(game["players"]):
         key.extend(player["turns"].to_bytes(4, "little"))
         key.extend(_token_counts(player["tokens"]))
         key.extend(_card_mask(tuple(player["cards"])).to_bytes(12, "little"))
         _write_slots(key, _NOBLE_IDS, player["nobles"], 3)
         reserved = player["reserved"]
         public = player["public_reserved"]
-        key.extend(_CARD_IDS[cid] | (128 if cid in public else 0) for cid in reserved)
+        for cid in reserved:
+            if cid in public:
+                key.append(_CARD_IDS[cid] | 128)
+            elif seat == observer:
+                key.append(_CARD_IDS[cid])
+            else:
+                key.append(240 + CARDS[cid]["level"])
         key.extend(b"\0" * (3 - len(reserved)))
     return bytes(key)
 
@@ -268,14 +273,19 @@ def _deck_draw(cards):
     return int.from_bytes(bytes(masks), "little"), tuple(sorted(cards, key=_DECK_SLOT.__getitem__))
 
 
-def prepare_draw(game, move, seed):
-    """Put the universe's chosen card where Gemulator will draw it."""
+def draw_level(game, move):
+    """Return the tier from which this action will draw, if any."""
     action, cid = move["action"], move.get("card_id")
     if action == "reserve" and cid is None:
-        level = str(move["level"])
-    elif action in ("buy", "reserve") and cid not in game["players"][game["current_player"]]["reserved"]:
-        level = str(CARDS[cid]["level"])
-    else:
+        return str(move["level"])
+    if action in ("buy", "reserve") and cid not in game["players"][game["current_player"]]["reserved"]:
+        return str(CARDS[cid]["level"])
+    return None
+
+
+def prepare_draw(game, level, seed):
+    """Put the universe's chosen card where Gemulator will draw it."""
+    if level is None:
         return game
     deck = game["decks"][level]
     if len(deck) <= 1:

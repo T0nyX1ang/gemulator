@@ -96,7 +96,7 @@ def choose_action_steps(view, level="strong", *, model=None, cancelled=None, job
     decision = tree.search(view, cancelled=cancelled, greedy=True, root_choices=tuple(wins) if wins else None).decision
     decision.stats["nodes"] = decision.stats["simulations"] + attack.get("nodes", 0)
     if wins:
-        root_actions = tree.roots[0][1].actions
+        root_actions = tree.root.actions
         win_ids = {root_actions[i]: plan for i, plan in wins.items()}
         ratings = _ratings(tree, only=win_ids)
         best = max(win_ids, key=lambda i: (_evaluated_q(ratings[i]), ratings[i]["visits"], -i))
@@ -135,14 +135,14 @@ def _ratings(tree, known=None, *, only=None):
     """Keep public legal moves, attaching root Q only when a simulation visited them."""
     items = {}
     values = tree.root_action_values()
-    for root in {id(root): root for _, root in tree.roots}.values():
-        for index, move in zip(root.actions, root.moves, strict=True):
-            if only is not None and index not in only:
-                continue
-            if known is not None and move.get("card_id") is not None and move["card_id"] not in known:
-                continue
-            visits, value = values.get(index, (0, None))
-            items.setdefault(index, {"action": move, "visits": visits, "q": value})
+    root = tree.root
+    for index, move in zip(root.actions, root.moves, strict=True):
+        if only is not None and index not in only:
+            continue
+        if known is not None and move.get("card_id") is not None and move["card_id"] not in known:
+            continue
+        visits, value = values.get(index, (0, None))
+        items[index] = {"action": move, "visits": visits, "q": value}
     return items
 
 
@@ -290,7 +290,7 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
     decision = tree.search(belief, cancelled=cancelled, greedy=True, root_visit_floor=floor).decision
     stats = result["stats"] = decision.stats
     stats["nodes"] = stats["simulations"] + attack.get("nodes", 0)
-    root = tree.roots[0][1]
+    root = tree.root
     board = root.board
     ratings = _ratings(tree, known)
     slots = noble_slots(board)
