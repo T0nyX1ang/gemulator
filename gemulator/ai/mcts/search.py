@@ -3,7 +3,7 @@
 import math
 from collections import namedtuple
 
-from gemulator.ai.mcts.action_ids import IDLE_TAKE, action_indices, indexed_moves, noble_slots
+from gemulator.ai.mcts.action_ids import IDLE_TAKE, action_indices, indexed_moves, noble_slots, repeated_takes
 from gemulator.ai.mcts.board import position_key, prepare_draw
 from gemulator.compat import OrderedDict, Record, dataclass, perf_counter, random, zip
 from gemulator.engine import RuleError, score
@@ -438,14 +438,13 @@ class MCTSSearch:
         full = not self.selfplay or self.rng.random() < self.settings.full_probability
         # Only actual completed turns trigger a fresh, restricted root. Leave
         # hypothetical continuations and proven winning choices untouched.
-        avoid_idle = (
-            root_choices is None
-            and view.get("idle_takes", 0) >= 2
-            and view["phase"] == "action"
-            and not view.get("eligible_nobles")
-        )
+        excluded = set()
+        if root_choices is None and view["phase"] == "action" and not view.get("eligible_nobles"):
+            excluded = repeated_takes(view)
+            if view.get("idle_takes", 0) >= 2:
+                excluded.add(IDLE_TAKE)
         view = public_view(view, keep_actor=True)
-        if view["id"] != self.game or (full and self.selfplay) or avoid_idle:
+        if view["id"] != self.game or (full and self.selfplay) or excluded:
             self.nodes.clear()
             self.last_cleaning = 0
             self.game = view["id"]
@@ -477,9 +476,12 @@ class MCTSSearch:
                         self._noise(root)
                     choices, opening = None, None
                     allowed = root_choices
-                    if avoid_idle and len(root.actions) > 1:
+                    if excluded and len(root.actions) > 1:
                         # A spectator's sampled private hand can change the legal indices per world.
-                        allowed = tuple(i for i, action in enumerate(root.actions) if action != IDLE_TAKE)
+                        allowed = tuple(i for i, action in enumerate(root.actions) if action not in excluded)
+                        if not allowed:
+                            # If every exchange repeats, still allow a change of hand.
+                            allowed = tuple(i for i, action in enumerate(root.actions) if action != IDLE_TAKE)
                     if allowed is not None:
                         weights = _distribution(tuple(root.priors[i] for i in allowed))
                         choices = tuple((index, weights[i]) for i, index in enumerate(allowed))
@@ -518,7 +520,7 @@ class MCTSSearch:
         # The actor's hidden hand can differ only in a spectator analysis.
         # Its public recommendations are assembled from the sampled roots separately.
         distinct = [first] if hidden_actor else list({id(root): root for root in world_roots}.values())
-        prune = forced and not avoid_idle
+        prune = forced and not excluded
         counts = tuple(map(sum, zip(*(root.counts(self.settings, prune) for root in distinct), strict=True)))
         choices = worlds[0][1]
         candidates = range(len(counts)) if choices is None else tuple(i for i, _ in choices)
@@ -528,7 +530,7 @@ class MCTSSearch:
             probabilities = {index: policy[i] for i, index in enumerate(candidates)}
             policy = tuple(probabilities.get(i, 0.0) for i in range(len(first.actions)))
         q = tuple(sum(values) / len(world_roots) for values in zip(*(root.q for root in world_roots), strict=True))
-        if avoid_idle or temperature <= 0.02:
+        if excluded or temperature <= 0.02:
             top = max(counts)
             indices = [i for i, visits in enumerate(counts) if visits == top]
             chosen = indices[0] if greedy else indices[int(self.rng.random() * len(indices))]
@@ -552,7 +554,7 @@ class MCTSSearch:
             "backend": getattr(self.model, "backend", "custom"),
             "value": value,
             "nodes": nodes,
-            "root_candidates": len(candidates) if avoid_idle else len(first.actions),
+            "root_candidates": len(candidates) if excluded else len(first.actions),
             "simulations": budget,
             "samples": len(seeds),
             "elapsed_ms": round((perf_counter() - start) * 1000),

@@ -360,6 +360,7 @@ class Application:
         with self.store._lock:
             store = self.store
             initial = deepcopy(store._history[0])
+            initial.pop("take_history", None)
             if not resume:
                 initial.pop("id", None)
                 initial.pop("revision", None)
@@ -386,6 +387,7 @@ class Application:
         initial, actions = record_components(value)
         initial.setdefault("id", uuid4().hex)
         initial.setdefault("revision", 1)
+        initial["take_history"] = []  # Rebuild repetition counts from played turns only.
         _saved_board(initial)
         # Translate the retired strength when restoring player preferences.
         levels = value["ai_levels"]

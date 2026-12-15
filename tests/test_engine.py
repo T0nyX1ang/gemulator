@@ -179,7 +179,7 @@ class EngineTests(unittest.TestCase):
         command = {"action": "take", "tokens": {"blue": 2}, "return_tokens": {"white": 2}, "player_id": 0}
         after = apply_action(game, command)
         sequential = act(act(game, "take", tokens={"blue": 2}), "return_tokens", tokens={"white": 2})
-        for key in ("players", "bank", "phase", "current_player", "turn", "nobles"):
+        for key in ("players", "bank", "phase", "current_player", "turn", "nobles", "take_history"):
             self.assertEqual(after[key], sequential[key])
         self.assertEqual(after["revision"], game["revision"] + 1)
         self.assertEqual(len(after["log"]), len(game["log"]) + 1)
@@ -199,10 +199,13 @@ class EngineTests(unittest.TestCase):
         pending = act(first, "take", tokens=red)
         second = act(pending, "return_tokens", tokens=red)
         self.assertEqual([snapshot(g)["idle_takes"] for g in (game, first, pending, second)], [0, 1, 1, 2])
+        self.assertEqual([len(g["take_history"]) for g in (game, first, second)], [0, 1, 2])
         exchange = act(second, "take", tokens=red, return_tokens={"white": 1})
         self.assertEqual(snapshot(exchange)["idle_takes"], 0)
+        self.assertEqual(len(exchange["take_history"]), 3)
         self.assertEqual(snapshot(act(first, "reserve", level=1, return_tokens={"gold": 1}))["idle_takes"], 0)
         reservation = act(first, "reserve", level=1)
+        self.assertFalse(reservation["take_history"])
         self.assertEqual(snapshot(act(reservation, "return_tokens", tokens={"gold": 1}))["idle_takes"], 0)
 
         first["nobles"] = ["n04"]
@@ -212,6 +215,7 @@ class EngineTests(unittest.TestCase):
         visit = act(first, "take", tokens=red, return_tokens=red)
         self.assertEqual(visit["players"][1]["nobles"], ["n04"])
         self.assertEqual(snapshot(visit)["idle_takes"], 0)
+        self.assertFalse(visit["take_history"])
 
     def test_combined_reservations_match_separate_steps_with_public_and_blind_cards(self):
         for blind in (False, True):
