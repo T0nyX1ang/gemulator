@@ -4,7 +4,7 @@ import math
 from collections import namedtuple
 
 from gemulator.ai.mcts.action_ids import IDLE_TAKE, action_indices, indexed_moves, noble_slots, repeated_takes
-from gemulator.ai.mcts.board import position_key, prepare_draw
+from gemulator.ai.mcts.board import draw_level, position_key, prepare_draw
 from gemulator.compat import OrderedDict, Record, dataclass, perf_counter, random, zip
 from gemulator.engine import RuleError, score
 from gemulator.rules import _take_move, advance, describe, public_view, reservations, sample_position
@@ -153,46 +153,56 @@ def _distribution(weights, temperature=1.0):
     return tuple(weight / total for weight in scaled)
 
 
-class _Node:
-    __slots__ = (
-        "board",
-        "actor",
-        "takes",
-        "other_moves",
-        "actions",
-        "priors",
-        "q",
-        "visits",
-        "edge_q",
-        "children",
-        "n",
-        "virtual",
-        "in_flight",
-    )
+class _Position:
+    """Legal plans and policy for one acting-seat observation."""
 
-    def __init__(self, board, moves, actions, priors, values):
-        if len(priors) != len(actions):
-            raise ValueError("Expected one prior per legal move.")
+    __slots__ = ("board", "takes", "other_moves", "actions", "slots", "choices", "indices")
+
+    def __init__(self, board, moves, nobles):
         self.board = board
-        self.actor = board["current_player"]
-        self.takes, self.other_moves = moves
-        self.actions, self.priors, self.q = actions, priors, values
-        self.visits = [0] * len(actions)
-        self.edge_q = [0.0] * len(actions)
-        self.children = {}
-        self.n = 0
-        self.virtual = None
-        self.in_flight = 0
+        self.slots = nobles
+        self.takes, self.other_moves, self.actions = moves
+        self.choices = []
+        self.indices = {}
 
     def move(self, index):
         if index < len(self.takes):
             taken, returned, _ = self.takes[index]
-            return _take_move(self.actor, taken, returned)
+            return _take_move(self.board["current_player"], taken, returned)
         return self.other_moves[index - len(self.takes)]
 
     @property
     def moves(self):
-        return tuple(_take_move(self.actor, taken, returned) for taken, returned, _ in self.takes) + self.other_moves
+        return tuple(self.move(index) for index in range(len(self.takes))) + self.other_moves
+
+
+class _Node:
+    """Shared statistics for one path of events visible to the root observer."""
+
+    __slots__ = ("actor", "edges", "visits", "edge_q", "children", "q", "n", "evaluations", "virtual", "in_flight")
+
+    def __init__(self, actor):
+        self.actor = actor
+        self.edges = {}
+        self.visits = []
+        self.edge_q = []
+        self.children = {}
+        self.q = (0.0, 0.0)
+        self.n = self.evaluations = self.in_flight = 0
+        self.virtual = None
+
+    def policy(self, actions, priors):
+        if len(priors) != len(actions):
+            raise ValueError("Expected one prior per legal move.")
+        choices = []
+        for action, prior in zip(actions, priors, strict=True):
+            index = self.edges.get(action)
+            if index is None:
+                index = self.edges[action] = len(self.visits)
+                self.visits.append(0)
+                self.edge_q.append(0.0)
+            choices.append((index, prior))
+        return tuple(choices)
 
     def reserve(self, index):
         if self.virtual is None:
@@ -212,17 +222,16 @@ class _Node:
         else:
             virtual[index] -= 1
 
-    def pick(self, settings, force, root, iteration, choices=None):
+    def pick(self, settings, force, root, iteration, choices):
         fpu = self.q[0] - (settings.fpu_root if root else settings.fpu)
-        visits = self.n + self.in_flight
+        visits = self.n + self.evaluations - 1 + self.in_flight
         explore = settings.cpuct * math.sqrt(visits)
         explore_fpu = settings.cpuct * math.sqrt(visits + 1e-8)
         forced = settings.forced_playouts_k * iteration
         best, highest = 0, -math.inf
         counts, values, virtual = self.visits, self.edge_q, self.virtual
-        entries = enumerate(self.priors) if choices is None else choices
         best_unvisited = -math.inf
-        for i, prior in entries:
+        for i, prior in choices:
             count = counts[i]
             if virtual is not None and i in virtual:
                 pending = virtual[i]
@@ -250,23 +259,28 @@ class _Node:
         count = self.visits[index]
         self.edge_q[index] += (values[0] - self.edge_q[index]) / (count + 1)
         self.visits[index] = count + 1
-        first, second = self.q
-        total = self.n + 2
-        self.q = first + (values[0] - first) / total, second + (values[1] - second) / total
         self.n += 1
+        self.update_value(values)
 
-    def counts(self, settings, prune):
-        counts = self.visits.copy()
+    def update_value(self, values):
+        first, second = self.q
+        total = self.n + self.evaluations
+        self.q = first + (values[0] - first) / total, second + (values[1] - second) / total
+
+    def counts(self, settings, choices, prune):
+        counts = [self.visits[index] for index, _ in choices]
         if not prune or not self.n:
             return counts
         best = max(range(len(counts)), key=lambda i: counts[i])
         exploration = settings.cpuct * math.sqrt(self.n)
-        target = self.edge_q[best] + exploration * self.priors[best] / (counts[best] + 1)
-        for i, count in enumerate(counts):
-            gap = target - self.edge_q[i]
+        best_index, best_prior = choices[best]
+        target = self.edge_q[best_index] + exploration * best_prior / (counts[best] + 1)
+        for i, (index, prior) in enumerate(choices):
+            count = counts[i]
+            gap = target - self.edge_q[index]
             if count and i != best and gap > 0:
-                force_count = int(math.sqrt(settings.forced_playouts_k * self.priors[i] * self.n))
-                minimum = math.ceil(exploration * self.priors[i] / gap - 1)
+                force_count = int(math.sqrt(settings.forced_playouts_k * prior * self.n))
+                minimum = math.ceil(exploration * prior / gap - 1)
                 counts[i] = min(count, max(count - force_count, minimum, 0))
         return [count if count > 1 else 0 for count in counts]
 
@@ -285,96 +299,121 @@ class MCTSSearch:
         self.selfplay = selfplay
         self.noble_order = noble_order
         self.zero_sum_values = zero_sum_values
-        self.nodes = {}
-        self.last_cleaning = 0
         self.game = None
-        self.roots = []
+        self._trees = {}
+        self._root_position = None
 
-    def _node(self, board):
-        key = position_key(board)
-        node = self.nodes.get(key)
-        if node is not None:
-            return node, False
-        winners = terminal_winners(board, self.settings.max_turns)
-        if winners:
-            return self._terminal_node(key, board, winners), True
-        moves, actions, slots = self._move_specs(board)
-        priors, values = self.model.predict_position(board, actions, slots)
-        return self._store_node(key, board, moves, actions, priors, values), True
+    @property
+    def root(self):
+        position = self._root_position
+        if position is None:
+            raise RuntimeError("Search has no completed root position.")
+        return position
 
-    def _move_specs(self, board):
+    def _observation(self, node, board):
+        # Within one visible path only the mover's own hidden hand can alter
+        # its legal actions and network input. This cache is for inference,
+        # with shared tree statistics kept separately on the node.
+        return node, tuple(board["players"][node.actor]["reserved"])
+
+    def _position(self, board):
         slots = noble_slots(board, self.noble_order)
-        takes, moves, actions = indexed_moves(board, slots)
-        return (takes, moves), actions, slots
+        return _Position(board, indexed_moves(board, slots), slots)
 
-    def _terminal_node(self, key, board, winners):
-        return self._store_node(key, board, ((), ()), (), (), outcome(winners, board["current_player"]))
-
-    def _store_node(self, key, board, moves, actions, priors, values):
+    def _learn(self, key, position, priors, values, *, noise=False):
+        node = key[0]
         if self.zero_sum_values:
             value = (values[0] - values[1]) / 2
-            values = (value, -value)
-        node = _Node(board, moves, actions, priors, values)
-        self.nodes[key] = node
-        return node
+            values = value, -value
+        if noise:
+            priors = self._noise(priors)
+        position.choices.extend(node.policy(position.actions, priors))
+        position.indices = {index: i for i, (index, _) in enumerate(position.choices)}
+        self._positions[key] = position
+        node.evaluations += 1
+        node.update_value(values)
+        return values
 
-    def _noise(self, root):
+    def _noise(self, priors):
         alpha = self.settings.dirichlet_alpha
         if not alpha:
-            return
+            return priors
         if alpha < 0:
-            alpha = 10 / len(root.actions)
-        noise = tuple(self.rng.gammavariate(alpha, 1) for _ in root.actions)
-        priors = _distribution(root.priors, self.settings.prior_temperature)
-        root.priors = tuple(0.75 * prior + 0.25 * weight for prior, weight in zip(priors, _distribution(noise), strict=True))
+            alpha = 10 / len(priors)
+        noise = tuple(self.rng.gammavariate(alpha, 1) for _ in priors)
+        priors = _distribution(priors, self.settings.prior_temperature)
+        return tuple(0.75 * prior + 0.25 * weight for prior, weight in zip(priors, _distribution(noise), strict=True))
 
-    def _simulate(self, root, universe, forced, iteration, cancelled, root_choices, opening, pending):
-        path, node, expanded = [], root, False
-        while node.actions and not expanded:
+    def _transition(self, board, move, seed, observer):
+        level = draw_level(board, move)
+        prepared = prepare_draw(board, level, seed)
+        drawn = prepared["decks"][level][-1] if level is not None and prepared["decks"][level] else None
+        blind = move.get("level") is not None
+        revealed = None if blind and board["current_player"] != observer else drawn
+        # A purchase from a blind reservation reveals which card was bought.
+        # The policy ID alone encodes the reservation slot and payment variant.
+        if move["action"] == "buy":
+            revealed = move["card_id"], revealed
+        return advance(prepared, move), revealed
+
+    def _simulate(self, world, seed, observer, forced, cancelled, choices, opening, pending):
+        path, node = [], self._root
+        board, position = world[node][:2]
+        children = world[node][2]
+        while position.actions:
             check_cancelled(cancelled)
-            index = (
+            edge = (
                 opening
                 if not path and opening is not None
-                else node.pick(self.settings, forced and not path, not path, iteration, root_choices if not path else None)
+                else node.pick(
+                    self.settings,
+                    forced and not path,
+                    not path,
+                    node.n + node.in_flight + 1 if not path else 0,
+                    choices if not path else position.choices,
+                )
             )
-            path.append((node, index))
-            seed = 0
-            if index >= len(node.takes):
-                move = node.other_moves[index - len(node.takes)]
-                kind = move["action"]
-                if kind == "reserve" or (
-                    kind == "buy" and move["card_id"] not in node.board["players"][node.actor]["reserved"]
-                ):
-                    seed = universe
-            key = (index, seed)
-            child = node.children.get(key)
+            path.append((node, edge))
+            child = children.get(edge)
             if child is None:
-                move = node.move(index)
-                board = advance(prepare_draw(node.board, move, seed), move)
-                if pending is None:
-                    child, expanded = self._node(board)
-                else:
-                    position = position_key(board)
-                    child = self.nodes.get(position)
-                    if child is None:
-                        if position in pending:
-                            # Flush before revisiting an unevaluated position through either path.
-                            return False
-                        winners = terminal_winners(board, self.settings.max_turns)
-                        if not winners:
-                            pending[position] = (board, path, key)
-                            for parent, edge in path:
-                                parent.reserve(edge)
-                            return True
-                        child, expanded = self._terminal_node(position, board, winners), True
-                node.children[key] = child
+                move = position.move(position.indices[edge])
+                board, revealed = self._transition(board, move, seed, observer)
+                action = position.actions[position.indices[edge]]
+                key = action, revealed
+                child = node.children.get(key)
+                if child is None:
+                    child = node.children[key] = _Node(board["current_player"])
+                    self._tree_nodes.append(child)
+                children[edge] = child
+                world[child] = [board, None, {}]
             node = child
-        self._backup(path, node)
-        return True
+            entry = world[node]
+            board, position, children = entry
+            if position is not None:
+                continue
+            winners = terminal_winners(board, self.settings.max_turns)
+            if winners:
+                self._backup(path, node.actor, outcome(winners, node.actor))
+                return True
+            key = self._observation(node, board)
+            position = self._positions.get(key)
+            if position is None:
+                if pending is not None and key in pending:
+                    return False  # Complete the outstanding evaluation before revisiting it.
+                position = self._position(board)
+                if pending is not None:
+                    pending[key] = position, path
+                    for parent, edge in path:
+                        parent.reserve(edge)
+                    return True
+                priors, values = self.model.predict_position(board, position.actions, position.slots)
+                self._backup(path, node.actor, self._learn(key, position, priors, values))
+                return True
+            entry[1] = position
+        raise RuleError("没有合法行动。")
 
     @staticmethod
-    def _backup(path, node):
-        actor, values = node.actor, node.q
+    def _backup(path, actor, values):
         for parent, index in reversed(path):
             if parent.actor != actor:
                 values = values[1], values[0]
@@ -383,47 +422,43 @@ class MCTSSearch:
 
     @staticmethod
     def _release_pending(pending):
-        for _, path, _ in pending.values():
+        for _, path in pending.values():
             for node, index in path:
                 node.release(index)
         pending.clear()
 
     def _flush(self, pending, predict_batch, cancelled):
-        specs, positions = [], []
-        for board, _, _ in pending.values():
+        positions = []
+        for position, _ in pending.values():
             check_cancelled(cancelled)
-            moves, actions, slots = self._move_specs(board)
-            specs.append((moves, actions))
-            positions.append((board, actions, slots))
+            positions.append((position.board, position.actions, position.slots))
         results = predict_batch(positions)
         check_cancelled(cancelled)
         if len(results) != len(pending):
             raise ValueError("Expected one prediction per pending MCTS leaf.")
-        for i, (position, (board, path, key)) in enumerate(pending.items()):
-            moves, actions = specs[i]
-            priors, values = results[i]
-            node = self._store_node(position, board, moves, actions, priors, values)
-            path[-1][0].children[key] = node
-            self._backup(path, node)
+        for (key, (position, path)), (priors, values) in zip(pending.items(), results, strict=True):
+            self._backup(path, key[0].actor, self._learn(key, position, priors, values))
         self._release_pending(pending)
 
     def root_value(self):
-        """Mean value from the acting seat, including each distinct root expansion."""
-        roots = {id(root): root for _, root in self.roots}.values()
-        return sum((root.n + 1) * root.q[0] for root in roots) / sum(root.n + 1 for root in roots)
+        """Mean value from the acting seat."""
+        return self._root.q[0]
 
     def root_action_values(self):
         """Return action ID to (visits, Q) for root moves with completed visits."""
-        totals = {}
-        for root in {id(root): root for _, root in self.roots}.values():
-            for action, count, value in zip(root.actions, root.visits, root.edge_q, strict=True):
-                if count:
-                    visits, total = totals.get(action, (0, 0.0))
-                    totals[action] = visits + count, total + count * value
-        return {action: (visits, total / visits) for action, (visits, total) in totals.items()}
+        node = self._root
+        return {action: (node.visits[index], node.edge_q[index]) for action, index in node.edges.items() if node.visits[index]}
 
     def search(
-        self, view, *, temperature=None, cancelled=None, greedy=False, details=True, root_choices=None, root_visit_floor=None
+        self,
+        view,
+        *,
+        temperature=None,
+        cancelled=None,
+        greedy=False,
+        details=True,
+        root_choices=None,
+        root_visit_floor=None,
     ):
         """Search with optional root restrictions or a visit floor for one legal plan."""
         if view["phase"] == "finished" or view["viewer"] != view["current_player"]:
@@ -436,71 +471,92 @@ class MCTSSearch:
         if not math.isfinite(temperature) or temperature < 0:
             raise ValueError("Action temperature must be finite and nonnegative.")
         full = not self.selfplay or self.rng.random() < self.settings.full_probability
-        # Only actual completed turns trigger a fresh, restricted root. Leave
-        # hypothetical continuations and proven winning choices untouched.
+        if root_choices is not None:
+            root_choices = tuple(root_choices)
         excluded = set()
         if root_choices is None and view["phase"] == "action" and not view.get("eligible_nobles"):
             excluded = repeated_takes(view)
             if view.get("idle_takes", 0) >= 2:
                 excluded.add(IDLE_TAKE)
         view = public_view(view, keep_actor=True)
-        if view["id"] != self.game or (full and self.selfplay) or excluded:
-            self.nodes.clear()
-            self.last_cleaning = 0
-            self.game = view["id"]
+        observer = None if any(cid is None for _, cid in reservations(view["players"][actor])) else actor
         budget = self.settings.simulations if full else max(1, self.settings.simulations // self.settings.full_ratio)
         forced = full and self.settings.forced_playouts
         opening_plan, minimum = (None, 0) if root_visit_floor is None else root_visit_floor
         if not 0 <= minimum <= budget:
             raise ValueError("Root visit floor exceeds the simulation budget.")
         seeds = WORLD_SEEDS[: min(self.settings.worlds, max(1, budget - minimum))] or (-1,)
+        hidden = any(cid is None for player in view["players"] for _, cid in reservations(player))
+        board = sample_position(view, random.Random(seeds[0]))
+        identity = position_key(board, observer), root_choices, tuple(sorted(excluded))
+        # Only reuse within the same observable root. Advancing a tree to a
+        # different root would require the real sequence of visible events.
+        if view["id"] != self.game or (full and self.selfplay) or excluded:
+            self._trees.clear()
+            self.game = view["id"]
+        cached = self._trees.get(identity)
+        if cached is None:
+            if self.settings.trim_tree:
+                self._trees.clear()
+            root = _Node(actor)
+            cached = self._trees[identity] = root, {}, [root]
+        self._root, self._positions, self._tree_nodes = cached
+        initial_nodes = len(self._tree_nodes) if self._positions else 0
         worlds = []
-        # Spread forced visits across draw seeds even when several share a root.
         visits_by_world = [minimum // len(seeds) + int(slot < minimum % len(seeds)) for slot in range(len(seeds))]
-        hidden_actor = any(cid is None for _, cid in reservations(view["players"][actor]))
-        hidden = hidden_actor or any(cid is None for _, cid in reservations(view["players"][1 - actor]))
-        common = None if hidden else sample_position(view, random.Random(seeds[0]))
-        initial_nodes = len(self.nodes)
         predict_batch = getattr(self.model, "predict_batch", None)
         batch_size = self.settings.leaf_batch_size
         pending = {} if predict_batch is not None and batch_size > 1 else None
+        allowed_ids = set()
+        first_position = None
         try:
             for step in range(budget):
                 check_cancelled(cancelled)
                 slot = step % len(seeds)
                 seed = seeds[slot]
                 if slot == len(worlds):
-                    position = sample_position(view, random.Random(seed)) if hidden else common
-                    root, expanded = self._node(position)
-                    if full and self.selfplay and expanded and root.actions:
-                        self._noise(root)
-                    choices, opening = None, None
-                    allowed = root_choices
-                    if excluded and len(root.actions) > 1:
-                        # A spectator's sampled private hand can change the legal indices per world.
-                        allowed = tuple(i for i, action in enumerate(root.actions) if action not in excluded)
-                        if not allowed:
-                            # If every exchange repeats, still allow a change of hand.
-                            allowed = tuple(i for i, action in enumerate(root.actions) if action != IDLE_TAKE)
-                    if allowed is not None:
-                        weights = _distribution(tuple(root.priors[i] for i in allowed))
-                        choices = tuple((index, weights[i]) for i, index in enumerate(allowed))
+                    sampled = sample_position(view, random.Random(seed)) if hidden and slot else board
+                    key = self._observation(self._root, sampled)
+                    position = self._positions.get(key)
+                    expanded = position is None
+                    if position is None:
+                        position = self._position(sampled)
+                        if not position.actions:
+                            raise RuleError("没有合法行动。")
+                        priors, values = self.model.predict_position(sampled, position.actions, position.slots)
+                        self._learn(key, position, priors, values, noise=full and self.selfplay)
+                    if slot == 0:
+                        first_position = position
+                        if root_choices is not None:
+                            allowed_ids = {position.actions[i] for i in root_choices}
+                    choices = position.choices
+                    if root_choices is not None or excluded:
+                        allowed = [
+                            (edge, prior)
+                            for action, (edge, prior) in zip(position.actions, choices, strict=True)
+                            if action not in excluded and (root_choices is None or action in allowed_ids)
+                        ]
+                        if not allowed and excluded:
+                            allowed = [
+                                entry for action, entry in zip(position.actions, choices, strict=True) if action != IDLE_TAKE
+                            ] or choices
+                        weights = _distribution(tuple(prior for _, prior in allowed))
+                        choices = tuple((edge, weight) for (edge, _), weight in zip(allowed, weights, strict=True))
+                    opening = None
                     if visits_by_world[slot]:
-                        (action,) = action_indices(position, (opening_plan,), noble_slots(position, self.noble_order))
-                        if action in root.actions:
-                            index = root.actions.index(action)
-                            if allowed is None or index in allowed:
-                                opening = index
-                    worlds.append((root, choices, opening))
+                        (action,) = action_indices(sampled, (opening_plan,), position.slots)
+                        edge = self._root.edges.get(action)
+                        if any(index == edge for index, _ in choices):
+                            opening = edge
+                    world = {self._root: [sampled, position, {}]}
+                    worlds.append((world, choices, opening))
                     if expanded:
                         continue
                 else:
-                    root, choices, opening = worlds[slot]
+                    world, choices, opening = worlds[slot]
                 if not visits_by_world[slot]:
                     opening = None
-                while not self._simulate(
-                    root, seed, forced, root.n + 1 if hidden else step, cancelled, choices, opening, pending
-                ):
+                while not self._simulate(world, seed, observer, forced, cancelled, choices, opening, pending):
                     self._flush(pending, predict_batch, cancelled)
                 if pending and len(pending) == batch_size:
                     self._flush(pending, predict_batch, cancelled)
@@ -512,49 +568,35 @@ class MCTSSearch:
             if pending:
                 self._release_pending(pending)
 
-        world_roots = [root for root, _, _ in worlds]
-        self.roots = list(zip(seeds, world_roots, strict=True))
-        first = world_roots[0]
-        if not first.actions:
+        if first_position is None:
             raise RuleError("没有合法行动。")
-        # The actor's hidden hand can differ only in a spectator analysis.
-        # Its public recommendations are assembled from the sampled roots separately.
-        distinct = [first] if hidden_actor else list({id(root): root for root in world_roots}.values())
-        prune = forced and not excluded
-        counts = tuple(map(sum, zip(*(root.counts(self.settings, prune) for root in distinct), strict=True)))
+        self._root_position = first_position
         choices = worlds[0][1]
-        candidates = range(len(counts)) if choices is None else tuple(i for i, _ in choices)
-        counts = tuple(counts[i] for i in candidates) if choices is not None else counts
+        counts = self._root.counts(self.settings, choices, forced and not excluded)
         policy = _distribution(counts)
-        if choices is not None:
-            probabilities = {index: policy[i] for i, index in enumerate(candidates)}
-            policy = tuple(probabilities.get(i, 0.0) for i in range(len(first.actions)))
-        q = tuple(sum(values) / len(world_roots) for values in zip(*(root.q for root in world_roots), strict=True))
+        if len(choices) != len(first_position.actions):
+            probabilities = {edge: probability for (edge, _), probability in zip(choices, policy, strict=True)}
+            policy = tuple(probabilities.get(edge, 0.0) for edge, _ in first_position.choices)
         if excluded or temperature <= 0.02:
             top = max(counts)
             indices = [i for i, visits in enumerate(counts) if visits == top]
             chosen = indices[0] if greedy else indices[int(self.rng.random() * len(indices))]
         else:
-            choices = _distribution(counts, temperature)
+            weights = _distribution(counts, temperature)
             chosen = (
-                max(range(len(choices)), key=lambda i: choices[i])
+                max(range(len(weights)), key=lambda i: weights[i])
                 if greedy
-                else self.rng.choices(range(len(choices)), choices)[0]
+                else self.rng.choices(range(len(weights)), weights)[0]
             )
-        chosen = candidates[chosen]
-        plan = first.move(chosen)
-        nodes = len(self.nodes) - initial_nodes
-        if self.settings.trim_tree and turn > self.last_cleaning + 20:
-            self.nodes = {key: node for key, node in self.nodes.items() if node.board["turn"] >= turn - 5}
-            self.last_cleaning = turn
-        visits = sum(root.visits[chosen] for root in distinct)
-        value = sum(root.edge_q[chosen] * root.visits[chosen] for root in distinct) / visits if visits else q[0]
+        edge = choices[chosen][0]
+        plan = first_position.move(first_position.indices[edge])
+        value = self._root.edge_q[edge] if self._root.visits[edge] else self._root.q[0]
         stats = {
             "method": "mcts",
             "backend": getattr(self.model, "backend", "custom"),
             "value": value,
-            "nodes": nodes,
-            "root_candidates": len(candidates) if excluded else len(first.actions),
+            "nodes": len(self._tree_nodes) - initial_nodes,
+            "root_candidates": len(choices) if excluded else len(first_position.actions),
             "simulations": budget,
             "samples": len(seeds),
             "elapsed_ms": round((perf_counter() - start) * 1000),
@@ -562,9 +604,9 @@ class MCTSSearch:
         if minimum and not any(visits_by_world):
             stats["played_visit_floor"] = minimum
         return SearchResult(
-            Decision(plan, describe(plan, first.board) if details else "", stats),
+            Decision(plan, describe(plan, first_position.board) if details else "", stats),
             policy,
-            q,
+            self._root.q,
             full,
-            first.actions,
+            first_position.actions,
         )
