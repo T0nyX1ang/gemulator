@@ -6,7 +6,7 @@ from gemulator.rules import describe, legal_moves
 
 # Limits are (complete turns of the proving seat, seconds). Zero disables the timer.
 LIMITS = {"fast": (3, 10), "standard": (3, 10), "strong": (3, 10), "extreme": (3, 10)}
-_ENDGAME_SCORE = 7
+ENDGAME_SCORE = 7
 
 
 def _immediate(seat, move, view, nodes):
@@ -31,7 +31,7 @@ def _probe(view, limits, check_cancelled, jobs, min_depth, preferred_action, ign
     seat = view["current_player"]
     if view["viewer"] != seat:
         return {"status": SKIPPED, "attacker": seat, "max_depth": depth, "reason": "actor_view_required"}
-    if view["players"][seat]["score"] < _ENDGAME_SCORE and not view["final_round"]:
+    if view["players"][seat]["score"] < ENDGAME_SCORE and not view["final_round"]:
         return {"status": SKIPPED, "attacker": seat, "max_depth": depth, "reason": "score_threshold"}
     return (
         yield from checkmate_steps(

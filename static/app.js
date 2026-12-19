@@ -244,7 +244,7 @@ function formatActionScore(item) {
 
 function actionWinRate(item) {
   return Number.isFinite(item?.win_probability)
-    ? `胜率 ${formatWinProbability(item.win_probability, item.forced_win)}`
+    ? `胜率 ${formatWinProbability(item.win_probability, item.forced_win || item.forced_loss)}`
     : "";
 }
 
@@ -838,6 +838,7 @@ function replayActualNote(actual, best) {
   }
   if (actual.status === "unvisited") return "搜索尚未访问此操作";
   if (!Number.isFinite(actual.score)) return "当前无法评估此操作。";
+  if (actual.forced_loss) return "";
   const notes = [];
   if (actual.checkmate?.status === "no_checkmate") {
     notes.push(`已优先验证实战操作：${actual.checkmate.depth} 手内无必胜策略`);
@@ -846,6 +847,9 @@ function replayActualNote(actual, best) {
   }
   if (actual.expected)
     notes.push("盲抽按当时信息计算期望，不使用后来抽到的卡牌");
+  if (actual.forced_win && actual.action?.action === "reserve" &&
+      (actual.action.return_tokens || actual.followups?.some(step => step.action === "return_tokens")))
+    notes.push("预留首着已证明必胜，下一步会核对实际退币是否保留胜势");
   if (Number.isFinite(best)) {
     const difference = best - actual.score;
     notes.push(
@@ -882,6 +886,7 @@ function renderReplayMoves() {
   bestRow.hidden = !analysis;
   if (analysis) {
     renderReplayMove(bestRow, "AI 建议", recommendation?.explanation ?? "当前没有可按公开信息比较的具体行动。", recommendation);
+    if (recommendation?.forced_loss) notes.push("对手上一手已走出必胜招，AI 仍按 MCTS 搜索结果推荐应手");
     if (usesPublicAnalysis(analysis)) notes.push("按双方公开信息重算，未使用行动方未公开的预留手牌");
   }
   const note = $("#replay-move-note");

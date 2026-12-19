@@ -1,7 +1,7 @@
 """Shared playing and replay evaluation for the native and browser games."""
 
-from gemulator.ai.checkmate.analysis import tactics_steps
-from gemulator.ai.checkmate.solver import CHECKMATE, run_search, search_jobs
+from gemulator.ai.checkmate.analysis import LIMITS, tactics_steps
+from gemulator.ai.checkmate.solver import CHECKMATE, SKIPPED, played_win_steps, run_search, search_jobs
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.search import SIMULATIONS, Decision, MCTSSearch, SearchSettings, check_cancelled
 from gemulator.catalog import COLORS
@@ -156,6 +156,8 @@ def _rating_fields(item, checkmate_depth):
     }
     if checkmate_depth is not None:
         fields.update(score=100.0, win_probability=1.0, forced_win=True, checkmate_depth=checkmate_depth)
+    elif item.get("forced_loss"):
+        fields.update(score=-100.0, win_probability=0.0, forced_loss=True)
     return fields
 
 
@@ -167,16 +169,16 @@ def _entry(move, item, checkmate_depth):
     return result
 
 
-def _win_rate(view, value=None, *, attack=None):
+def _win_rate(view, value=None, *, attack=None, forced_loss=False):
     if view["phase"] == "finished":
         winners = view["winners"]
         return {
             "method": "terminal",
             "probabilities": [float(winners == [0]), float(winners == [1]), float(len(winners) == 2)],
         }
-    if attack is not None and (attack["status"] == CHECKMATE or attack.get("proven_actions")):
-        actor = view["current_player"]
-        return {"method": "forced", "probabilities": [float(actor == 0), float(actor == 1), 0.0]}
+    if forced_loss or (attack is not None and (attack["status"] == CHECKMATE or attack.get("proven_actions"))):
+        winner = 1 - view["current_player"] if forced_loss else view["current_player"]
+        return {"method": "forced", "probabilities": [float(winner == 0), float(winner == 1), 0.0]}
     probability = _win_probability(value)
     wins = [probability, 1 - probability]
     if view["current_player"] == 1:
@@ -202,6 +204,9 @@ def _known_cards(view):
 
 
 def _entry_probability(item):
+    if item.get("forced_loss"):
+        # Keep the original MCTS ordering even when all replies display 0%.
+        return -1.0 if item["q"] is None else _win_probability(item["q"])
     value = item["win_probability"]
     return -1.0 if value is None else float(value)
 
@@ -237,13 +242,16 @@ def _actual(actual, known, board, ratings, checkmate_depths):
         (index,) = action_indices(board, (plan,), noble_slots(board))
         item = ratings.get(index)
         if item is not None:
-            depth = None if deferred and action.get("return_tokens") else checkmate_depths.get(index)
-            rating = _rating_fields(item, depth)
+            # Both combined and split returns are rated at the pre-draw
+            # opening. The next position verifies the return actually made.
+            rating = _rating_fields(item, checkmate_depths.get(index))
             result.update(rating, status="scored" if rating["score"] is not None else "unvisited")
     return result
 
 
-def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=None, actual_operation=None, jobs=1):
+def analyze_position_steps(
+    view, level=ANALYSIS_LEVEL, *, model=None, cancelled=None, actual_operation=None, previous_turn=None, jobs=1
+):
     """Rate the available moves and the recorded operation without revealing blind reserves."""
     started = perf_counter()
     actor, viewer = view["current_player"], view["viewer"]
@@ -277,11 +285,19 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
         if move.get("card_id") is None or move["card_id"] in known:
             deferred = move["action"] == "reserve" and reserve_needs_return(belief)
             plan = _recorded_plan(actual_operation, deferred)
-            if actor == viewer and not (deferred and move.get("return_tokens")):
+            if actor == viewer:
                 preferred = plan
-    _, attack = yield from tactics_steps(
-        view, level, check_cancelled=check, jobs=jobs, include_openings=True, preferred_action=preferred
-    )
+    forced_loss, previous_nodes = False, 0
+    if previous_turn and previous_turn["actor"] != actor:
+        recorded = previous_turn.get("operation")
+        opening = _recorded_plan(recorded, "after_return" in previous_turn) if recorded else None
+        forced_loss, previous_nodes = yield from played_win_steps(previous_turn, opening, LIMITS[level], check)
+    if forced_loss:
+        attack = {"status": SKIPPED, "attacker": actor, "reason": "opponent_forced_win"}
+    else:
+        _, attack = yield from tactics_steps(
+            view, level, check_cancelled=check, jobs=jobs, include_openings=True, preferred_action=preferred
+        )
     result["checkmate"] = {"attack": attack}
     model = load_model() if model is None else model
     tree = _search(model, level)
@@ -289,10 +305,13 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
     floor = (plan, minimum) if plan is not None else None
     decision = tree.search(belief, cancelled=cancelled, greedy=True, root_visit_floor=floor).decision
     stats = result["stats"] = decision.stats
-    stats["nodes"] = stats["simulations"] + attack.get("nodes", 0)
+    stats["nodes"] = stats["simulations"] + attack.get("nodes", 0) + previous_nodes
     root = tree.root
     board = root.board
     ratings = _ratings(tree, known)
+    if forced_loss:
+        for item in ratings.values():
+            item["forced_loss"] = True
     slots = noble_slots(board)
     proofs = attack.get("proven_actions", ())
     proven_indices = action_indices(board, (proof["action"] for proof in proofs), slots)
@@ -361,7 +380,7 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
     if preferred_opening is not None and result["actual_operation"] is not None:
         result["actual_operation"]["checkmate"] = preferred_opening
     root_value = tree.root_value()
-    if not checkmate_depths and known != public_known:
+    if not forced_loss and not checkmate_depths and known != public_known:
         # Keep the position estimate the same from both seats. Candidate Qs still use the actor's hand.
         del tree, root
         public_tree = _search(model, level)
@@ -375,13 +394,19 @@ def analyze_position_steps(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=
         stats["public_simulations"] = public_decision.stats["simulations"]
         stats["nodes"] += stats["public_simulations"]
     result["root_value"] = root_value
-    result["win_rate"] = _win_rate(view, root_value, attack=attack)
+    result["win_rate"] = _win_rate(view, root_value, attack=attack, forced_loss=forced_loss)
     stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
     return result
 
 
-def analyze_position(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=None, actual_operation=None):
+def analyze_position(view, level=ANALYSIS_LEVEL, *, model=None, cancelled=None, actual_operation=None, previous_turn=None):
     steps = analyze_position_steps(
-        view, level, model=model, cancelled=cancelled, actual_operation=actual_operation, jobs=search_jobs()
+        view,
+        level,
+        model=model,
+        cancelled=cancelled,
+        actual_operation=actual_operation,
+        previous_turn=previous_turn,
+        jobs=search_jobs(),
     )
     return run_search(steps, None if cancelled is None else lambda: check_cancelled(cancelled))
