@@ -444,7 +444,8 @@ def _check_game(page, address):
     page.evaluate(
         """async (initial) => {
         const s = await Gemulator.getState();
-        const record = {schema:'gemulator-record-3', initial, actions:[], controllers:['human','ai'], ai_levels:['strong','strong']};
+        const actions = [{action:'take',tokens:{white:1,blue:1,green:1}}, {action:'take',tokens:{black:2}}];
+        const record = {schema:'gemulator-record-3', initial, actions, controllers:['human','ai'], ai_levels:['strong','strong']};
         const prepared = await Gemulator.request('/api/record/import', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
         acceptState(prepared, {handoff:false});
     }""",
@@ -497,6 +498,16 @@ def _check_game(page, address):
     assert public_report["checkmate"]["attack"]["reason"] == "actor_view_required"
     assert public_report["win_rate"]["method"] == "mcts"
     assert all(item["action"].get("card_id") != "c23" and not item.get("forced_win") for item in public_report["actions"])
+    page.locator("#replay-next").click()
+    page.wait_for_function("replay?.step === 1 && replay.analysisStatus === 'ready'")
+    assert page.evaluate("replay.analysis.win_rate") == analysis["win_rate"]
+    assert "玩家一 0.0%" in page.locator("#win-rate-result").inner_text()
+    for row in (player_row, best_row):
+        assert row.is_visible() and "评分 -100.0" in row.inner_text()
+        assert row.locator(".replay-move-win-rate").inner_text() == "胜率 0.0%"
+    assert "AI 建议" in best_row.inner_text()
+    assert "必胜招" in page.locator("#replay-move-note").inner_text()
+    assert not evidence.is_visible()
     page.locator("#replay-exit").click()
     assert blind_back.is_visible() and not blind_face.count()
 

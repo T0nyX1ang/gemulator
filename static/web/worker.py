@@ -102,7 +102,11 @@ def execute(message):
     if operation == "compute-analysis":
         job = message["job"]
         computation = analyze_position_steps(
-            job["view"], job["level"], jobs=message["jobs"], actual_operation=job["actual_operation"]
+            job["view"],
+            job["level"],
+            jobs=message["jobs"],
+            actual_operation=job["actual_operation"],
+            previous_turn=job["previous_turn"],
         )
         return continue_computation()
     if operation == "resume-compute":

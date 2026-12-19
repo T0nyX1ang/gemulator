@@ -7,10 +7,11 @@ from gemulator.ai import (
     analyze_position,
     choose_action,
 )
+from gemulator.ai.checkmate.analysis import ENDGAME_SCORE
 from gemulator.ai.runtime import explain_action
 from gemulator.compat import Event, Lock, OrderedDict, deepcopy, merge_maps, uuid4
-from gemulator.engine import RuleError, apply_action, default_payment, new_game, snapshot
-from gemulator.rules import describe, turn_steps
+from gemulator.engine import RuleError, apply_action, default_payment, new_game, score, snapshot
+from gemulator.rules import describe, reserve_needs_return, turn_steps
 
 
 class StaleStateError(ValueError):
@@ -199,6 +200,38 @@ class GameStore:
             "complete": after["phase"] == "finished" or after["current_player"] != before["current_player"],
         }
 
+    def _previous_turn(self, step, current, level):
+        if not step or current["phase"] != "action":
+            return None
+        before = self._history[self._turn_ends[step - 1]]
+        actor = before["current_player"]
+        if actor == current["current_player"] or (
+            not before["final_round"] and score(before["players"][actor]) < ENDGAME_SCORE
+        ):
+            return None
+        actual = self._actual_operation(step - 1)
+        if not actual or not actual["complete"]:
+            return None
+        previous = {"actor": actor}
+        if actual["action"]["action"] == "reserve" and reserve_needs_return(before):
+            previous["after_return"] = snapshot(current, actor)
+
+        # Only a strict replay proof of the recorded move carries over. Never
+        # use the live AI verdict, an example line or a different winning move.
+        for strength in SIMULATIONS:
+            cached = self._analysis_cache.get((step - 1, actor, strength))
+            played = cached.get("actual_operation") if cached else None
+            if not played:
+                continue
+            if played.get("forced_win"):
+                previous["depth"] = played["checkmate_depth"]
+                return previous
+        if (step - 1, actor, level) in self._analysis_cache:
+            return None
+        # Direct jumps and imported games have no preceding analysis cached.
+        previous.update(view=snapshot(dict(before, log=[]), actor), operation=actual)
+        return previous
+
     def _recent_decision(self, step, level, stats, previous):
         actual = self._actual_operation(step - 1)
         if actual is None:
@@ -284,6 +317,7 @@ class GameStore:
                     "view": snapshot(historical, viewer),
                     "level": level,
                     "actual_operation": self._actual_operation(step),
+                    "previous_turn": self._previous_turn(step, historical, level),
                 },
             }
             self._analysis_job = job
@@ -299,6 +333,13 @@ class GameStore:
                 {"step": job["key"][0], "game_id": job["game_id"], "session_id": job["session_id"], "cached": False},
             )
             job["result"] = result
+            # A direct jump may have timed out before the recorded move was
+            # proved. Discard estimates for that reply in either seat or level.
+            played = result.get("actual_operation")
+            if played and played.get("forced_win"):
+                for key in list(self._analysis_cache):
+                    if key[0] == played["step"] and self._analysis_cache[key]["win_rate"]["method"] == "mcts":
+                        del self._analysis_cache[key]
             self._analysis_cache[job["key"]] = result
             if len(self._analysis_cache) > 128:
                 del self._analysis_cache[next(iter(self._analysis_cache))]

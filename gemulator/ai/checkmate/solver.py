@@ -1276,14 +1276,15 @@ def _root_answers(search, position, depth, proofs, classify, jobs, preferred_ans
     return serial(), 1, False
 
 
-def _check_preferred(search, position, recorded, depths, result, proofs, answers, reach_by_depth):
+def _check_preferred(search, position, recorded, depths, result):
+    proofs, answers, reach_by_depth = {}, {}, {}
     board = position.board
     kind = recorded["action"]
     order = ("reserve_deck",) if kind == "reserve" and "level" in recorded else (kind,)
     opening = _opening_key(board, recorded)
     move = next((move for move in iter_legal_moves(board, order=order) if _opening_key(board, move) == opening), None)
     if move is None:
-        return
+        return proofs, answers, reach_by_depth
     key = move_key(move)
     for depth in depths:
         result["preferred_opening"] = {"status": UNKNOWN, "depth": depth}
@@ -1300,6 +1301,37 @@ def _check_preferred(search, position, recorded, depths, result, proofs, answers
             proofs[key] = {"action": move, "depth": depth, "line": line}
             result.update(status=CHECKMATE, depth=depth, line=_annotated(line))
             break
+    return proofs, answers, reach_by_depth
+
+
+def played_win_steps(previous, plan, limits, check_cancelled):
+    """Verify just the preceding move, using the mover's information at that turn."""
+    depth = previous.get("depth")
+    after_return = previous.get("after_return")
+    if depth and after_return is None:
+        return True, 0
+    max_depth, seconds = limits
+    actor = previous["actor"]
+    search = _Search(actor, seconds, check_cancelled, _BROWSER_SLICE_NODES)
+    try:
+        if not depth:
+            position, _ = _position(previous["view"], actor)
+            if position is None or plan is None:
+                return False, 0
+            result = {}
+            yield from _check_preferred(search, position, plan, range(1, max_depth + 1), result)
+            depth = result.get("depth")
+        if depth and after_return is not None:
+            # A winning reservation guarantees some return for each draw.
+            # Check the actual return and noble choice against every reply.
+            position, _ = _position(after_return, actor)
+            if position is None:
+                return False, search.nodes
+            verdict, _ = yield from search.node_steps(position, max(1, depth - 1))
+            return verdict == CHECKMATE, search.nodes
+        return bool(depth), search.nodes
+    except _Limit:
+        return False, search.nodes
 
 
 def checkmate_steps(
@@ -1354,8 +1386,8 @@ def checkmate_steps(
     depths = range(min_depth, max_depth + 1)
     try:
         if attacking and preferred_action is not None:
-            yield from _check_preferred(
-                search, position, preferred_action, depths, result, proofs, preferred_answers, reach_by_depth
+            proofs, preferred_answers, reach_by_depth = yield from _check_preferred(
+                search, position, preferred_action, depths, result
             )
         for depth in depths:
             previous_depth = result["checked_depth"]

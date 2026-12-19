@@ -549,6 +549,118 @@ class CheckmateSolverTests(unittest.TestCase):
         self.assertEqual(advance(game, action)["winners"], [1])
 
 
+class ReplayProofTests(unittest.TestCase):
+    def setUp(self):
+        for context in (
+            patch.dict(SIMULATIONS, fast=16),
+            patch.dict(CHECKMATE_LIMITS, fast=(2, 0)),
+            patch("gemulator.ai.runtime.search_jobs", return_value=1),
+        ):
+            context.start()
+            self.addCleanup(context.stop)
+
+    @staticmethod
+    def table(game):
+        store = GameStore(model=_TakeFirstModel())
+        store._game = game
+        store._controllers = ["human", "human"]
+        store._start_history()
+        return store
+
+    @staticmethod
+    def play(store, action, **options):
+        game = store._game
+        store.action(dict(action=action, player_id=game["current_player"], revision=game["revision"], **options))
+
+    def test_played_win_survives_a_direct_jump_and_keeps_the_defenders_search(self):
+        store = self.table(_two_turn_game())
+        self.play(store, "take", tokens={"white": 1, "blue": 1, "red": 1})
+        view = engine.snapshot(store._game)
+        self.play(store, "take", tokens={"black": 2})
+        raw = analyze_position(view, "fast", model=_TakeFirstModel(), actual_operation=store._actual_operation(1))
+        direct = store.analysis(1, level="fast")
+        opening = store.analysis(0, level="fast")
+        self.assertTrue(opening["actual_operation"]["forced_win"])
+        self.assertEqual(direct["win_rate"], {"method": "forced", "probabilities": [0.0, 1.0, 0.0]})
+        self.assertEqual(direct["win_rate"], opening["win_rate"])
+        self.assertEqual(direct["root_value"], raw["root_value"])
+        self.assertEqual(direct["stats"]["simulations"], 16)
+        for field in ("recommendation", "actual_operation"):
+            for key in ("action", "visits", "q"):
+                self.assertEqual(direct[field][key], raw[field][key])
+        replies = [
+            direct["actual_operation"],
+            direct["recommendation"],
+            *direct["actions"],
+            *direct["take_options"],
+            *direct["decks"].values(),
+            *(item for card in direct["cards"].values() for item in card["alternatives"].values()),
+        ]
+        self.assertTrue(
+            all(item["forced_loss"] and item["score"] == -100 and item["win_probability"] == 0 for item in replies)
+        )
+        self.assertNotIn("'c23'", repr(direct))
+        with patch("gemulator.ai.checkmate.solver._check_preferred", side_effect=AssertionError("cached proof")):
+            self.assertEqual(store.analysis(1, viewer=1, level="fast")["win_rate"], direct["win_rate"])
+        self.assertTrue(store.analysis(2, level="fast")["recommendation"]["forced_win"])
+
+    def test_an_unplayed_winning_option_does_not_force_the_next_position(self):
+        store = self.table(_two_turn_game())
+        self.play(store, "take", tokens={"white": 1, "green": 1, "red": 1})
+        opening = store.analysis(0, level="fast")
+        self.assertTrue(opening["recommendation"]["forced_win"])
+        self.assertFalse(opening["actual_operation"].get("forced_win"))
+        self.assertEqual(store.analysis(1, level="fast")["win_rate"]["method"], "mcts")
+        store._analysis_cache.clear()
+        self.assertEqual(store.analysis(1, level="fast")["win_rate"]["method"], "mcts")
+
+    def test_later_proof_replaces_a_timed_out_estimate_across_levels(self):
+        store = self.table(_two_turn_game())
+        self.play(store, "take", tokens={"white": 1, "blue": 1, "red": 1})
+        with (
+            patch.dict(CHECKMATE_LIMITS, fast=(2, 0.1)),
+            patch("gemulator.ai.checkmate.solver.perf_counter", side_effect=(0, 1)),
+        ):
+            self.assertEqual(store.analysis(1, level="fast")["win_rate"]["method"], "mcts")
+        with patch.dict(SIMULATIONS, standard=8):
+            opening = store.analysis(0, level="standard")
+        self.assertTrue(opening["actual_operation"]["forced_win"])
+        reply = store.analysis(1, level="fast")
+        self.assertEqual(reply["win_rate"], opening["win_rate"])
+        self.assertTrue(reply["recommendation"]["forced_loss"])
+        self.assertEqual(reply["stats"]["nodes"], 16)
+
+    def test_first_seat_win_applies_to_the_last_reply_then_terminal_takes_precedence(self):
+        game = _two_turn_game()
+        game["players"].reverse()
+        for seat, player in enumerate(game["players"]):
+            player["id"] = seat
+        game["current_player"] = 0
+        give_tokens(game, 0, {"blue": 1})
+        store = self.table(game)
+        self.play(store, "buy", card_id="c23")
+        self.play(store, "take", tokens={"red": 2})
+        self.assertEqual(store.analysis(1, level="fast")["win_rate"], {"method": "forced", "probabilities": [1, 0, 0]})
+        self.assertEqual(store.analysis(2, level="fast")["win_rate"], {"method": "terminal", "probabilities": [1, 0, 0]})
+
+    def test_winning_reservation_requires_a_winning_return(self):
+        for inline in (True, False):
+            for color, expected in (("gold", "mcts"), ("red", "forced")):
+                with self.subTest(inline=inline, color=color):
+                    game = _two_turn_game()
+                    give_tokens(game, 1, {"white": 4, "red": 4})
+                    _avoid_scoring_market(game, game["players"][1])
+                    store = self.table(game)
+                    if inline:
+                        self.play(store, "reserve", level=2, return_tokens={color: 1})
+                    else:
+                        self.play(store, "reserve", level=2)
+                        self.assertEqual(store._game["phase"], "return_tokens")
+                        self.play(store, "return_tokens", tokens={color: 1})
+                    self.assertTrue(store.analysis(0, level="fast")["actual_operation"]["forced_win"])
+                    self.assertEqual(store.analysis(1, level="fast")["win_rate"]["method"], expected)
+
+
 class AttackOnlyTests(unittest.TestCase):
     def test_opponent_win_does_not_trigger_a_second_probe_or_override_mcts(self):
         game = _late_game()
