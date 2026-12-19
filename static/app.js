@@ -54,6 +54,7 @@ let aiRestart = null;
 let bonusAnchor = null;
 let bonusHideTimer;
 const AI_LEVEL_NAMES = {
+  fast: "快速思考",
   standard: "标准思考",
   strong: "深度思考",
   extreme: "极限思考",
@@ -63,7 +64,6 @@ const AI_LEVEL_STORAGE = "gemulator.ai-level";
 function savedAILevel(key) {
   try {
     const value = localStorage.getItem(`${AI_LEVEL_STORAGE}.${key}`);
-    if (value === "fast") return "standard";
     if (Object.hasOwn(AI_LEVEL_NAMES, value)) return value;
   } catch {
     // Games remain playable when browser storage is unavailable.

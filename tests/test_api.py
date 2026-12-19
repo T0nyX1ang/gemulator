@@ -181,6 +181,7 @@ class APITests(unittest.TestCase):
                 self.assertEqual(after["viewer"], human)
                 self.assertFalse(after["ai_thinking"])
                 self.assertIsNotNone(after["last_ai"][1 - human])
+                self.assertEqual(after["last_ai"][1 - human]["stats"]["simulations"], 800)
                 self.assertGreater(after["last_ai"][1 - human]["stats"]["nodes"], 0)
 
     def test_live_ai_uses_aggressive_verification_by_default_and_accepts_an_override(self):
@@ -254,12 +255,12 @@ class APITests(unittest.TestCase):
                     json={
                         "revision": state["revision"],
                         "session_id": state["session_id"],
-                        "ai_levels": ["standard", "extreme"],
+                        "ai_levels": ["fast", "extreme"],
                     },
                 )
                 self.assertEqual(changed.status_code, 200, changed.text)
                 after = changed.json()
-                self.assertEqual(after["ai_levels"], ["standard", "extreme"])
+                self.assertEqual(after["ai_levels"], ["fast", "extreme"])
                 self.assertTrue(after["ai_running"])
                 self.assertFalse(after["ai_thinking"])
                 for field in ("id", "turn", "bank", "players", "history_length"):
@@ -270,7 +271,8 @@ class APITests(unittest.TestCase):
         response = self.client.post("/api/ai-step", json={"revision": after["revision"], "automatic": True})
         self.assertEqual(response.status_code, 200, response.text)
         after = response.json()
-        self.assertEqual(after["last_ai"][0]["level"], "standard")
+        self.assertEqual(after["last_ai"][0]["level"], "fast")
+        self.assertEqual(after["last_ai"][0]["stats"]["simulations"], 400)
         self.assertEqual(after["history_length"], 1)
         job = self.server.store.begin_ai_step(after["revision"], automatic=True)
         self.assertEqual(job["level"], "extreme")
@@ -284,7 +286,6 @@ class APITests(unittest.TestCase):
             {"ai_levels": ["standard"]},
             {"ai_levels": ["standard", "unknown"]},
             {"ai_levels": [True, "standard"]},
-            {"ai_levels": ["standard", "fast"]},
             {"ai_levels": ["standard", "strong"], "running": 1},
         ):
             with self.subTest(values=values):
