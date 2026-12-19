@@ -449,6 +449,22 @@ class MCTSSearch:
         node = self._root
         return {action: (node.visits[index], node.edge_q[index]) for action, index in node.edges.items() if node.visits[index]}
 
+    def reservation_returns(self):
+        """Yield each return edge once per observed draw, in the reserving seat's perspective."""
+        draws = {child: key for key, child in self._root.children.items() if child.actor == self._root.actor}
+        for (node, _), position in self._positions.items():
+            if not draws:
+                break
+            # Different sampled hands can share a node. Its return choices
+            # depend only on the public holdings and any eligible nobles.
+            branch = draws.pop(node, None)
+            if branch is None or position.board["phase"] != "return_tokens":
+                continue
+            opening, _ = branch
+            for move, (edge, _) in zip(position.moves, position.choices, strict=True):
+                visits = node.visits[edge]
+                yield opening, move, visits, node.edge_q[edge] if visits else None
+
     def search(
         self,
         view,

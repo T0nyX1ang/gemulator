@@ -210,6 +210,18 @@ def reserve_needs_return(game):
     )
 
 
+def _with_reservation_returns(moves, holdings):
+    # The new gold can itself be returned. Neither the drawn card nor the
+    # replacement in the market affects which tokens the player holds.
+    payments = _returns(holdings[:-1] + (holdings[-1] + 1,))
+    for move in moves:
+        if move["action"] == "reserve":
+            for paid, _ in payments:
+                yield dict(move, return_tokens=paid.copy())
+        else:
+            yield move
+
+
 def _purchase_plans(actor, cards, owned, holdings, resource_variants=True):
     """Expand payable cards in the caller's order, default payment first."""
     for cid in cards:
@@ -274,7 +286,9 @@ def _with_noble_choices(moves, actor, owned, nobles, *, deferred=False):
             yield move
 
 
-def iter_legal_moves(game, *, distinct=True, order=_MOVE_ORDER, buy_cards=None, resource_variants=True):
+def iter_legal_moves(
+    game, *, distinct=True, order=_MOVE_ORDER, buy_cards=None, resource_variants=True, combine_reservations=False
+):
     """Generate legal plans, optionally keeping one take, one return and the default payment."""
     actor, phase = game["current_player"], game["phase"]
     if phase == "finished":
@@ -295,7 +309,11 @@ def iter_legal_moves(game, *, distinct=True, order=_MOVE_ORDER, buy_cards=None, 
         moves = ({"action": phase, "player_id": actor, "tokens": paid.copy()} for paid, _ in payments)
     else:
         moves = _move_plans(game, actor, player, owned, holdings, order, distinct, buy_cards, resource_variants)
-    yield from _with_noble_choices(moves, actor, owned, nobles, deferred=reserve_needs_return(game))
+    deferred = reserve_needs_return(game)
+    if deferred and combine_reservations:
+        moves = _with_reservation_returns(moves, holdings)
+        deferred = False
+    yield from _with_noble_choices(moves, actor, owned, nobles, deferred=deferred)
 
 
 def legal_moves(game, *, distinct=True):

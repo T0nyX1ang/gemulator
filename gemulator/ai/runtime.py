@@ -186,11 +186,16 @@ def _win_rate(view, value=None, *, attack=None, forced_loss=False):
     return {"method": "mcts", "probabilities": wins + [0.0]}
 
 
-def _recorded_plan(actual, deferred):
+def _recorded_action(actual):
     action = actual["action"].copy()
     followups = list(actual["followups"])
-    if action["action"] == "take" and followups and followups[0]["action"] == "return_tokens":
+    if action["action"] in ("take", "reserve") and followups and followups[0]["action"] == "return_tokens":
         action["return_tokens"] = followups.pop(0)["tokens"]
+    return action, followups
+
+
+def _recorded_plan(actual, deferred=False):
+    action, followups = _recorded_action(actual)
     if deferred:
         action.pop("return_tokens", None)
         return action
@@ -212,14 +217,81 @@ def _entry_probability(item):
 
 
 def _card_action_rank(item):
+    if "reservation_visits" in item:
+        # The real draw must never break a pre-draw tie between buying and reserving.
+        value = item["reservation_q"]
+        return item["reservation_visits"], -1.0 if value is None else _win_probability(value)
     return item["visits"], _entry_probability(item)
 
 
-def _actual(actual, known, board, ratings, checkmate_depths):
+def _variant_rank(item):
+    reserve_win = item["action"]["action"] == "reserve" and item.get("forced_win", False)
+    return reserve_win, _card_action_rank(item)
+
+
+def _add_visits(item, visits, q):
+    if visits:
+        previous = item["visits"]
+        item["visits"] += visits
+        item["q"] = q if not previous else item["q"] + (q - item["q"]) * visits / item["visits"]
+
+
+def _with_return(opening, reply):
+    move = dict(opening, return_tokens=reply["tokens"])
+    if reply.get("followups"):
+        move["followups"] = reply["followups"]
+    return move
+
+
+def _reservation_ratings(tree, ratings, proofs, forced_loss):
+    """Estimate hypothetical returns using only information available before the draw."""
+    board, slots = tree.root.board, tree.root.slots
+    options = {}
+
+    def option(parent, index, move):
+        return options.setdefault(parent, {}).setdefault(
+            index, {"action": move, "visits": 0, "q": None, "forced_loss": forced_loss}
+        )
+
+    for parent, reply, visits, q in tree.reservation_returns():
+        if parent not in ratings:
+            continue
+        move = _with_return(ratings[parent]["action"], reply)
+        (index,) = action_indices(board, (move,), slots)
+        _add_visits(option(parent, index, move), visits, q)
+
+    # A proof may cover a return the network never visited.
+    for proof in proofs:
+        move = proof["action"]
+        if move["action"] == "reserve" and move.get("return_tokens"):
+            opening = {k: v for k, v in move.items() if k not in ("return_tokens", "followups")}
+            parent, index = action_indices(board, (opening, move), slots)
+            option(parent, index, move)
+    return options
+
+
+def _return_ratings(model, level, recorded, minimum, stats, cancelled):
+    """Search the observed return decision independently, including all legal alternatives."""
+    view = recorded["return_view"]
+    action, followups = _recorded_action(recorded)
+    reply = {
+        "action": "return_tokens",
+        "player_id": view["current_player"],
+        "tokens": action["return_tokens"],
+        "followups": followups,
+    }
+    tree = _search(model, level)
+    decision = tree.search(view, greedy=True, cancelled=cancelled, root_visit_floor=(reply, minimum)).decision
+    stats["return_simulations"] = decision.stats["simulations"]
+    stats["return_candidates"] = decision.stats["root_candidates"]
+    stats["nodes"] += stats["return_simulations"]
+    return _ratings(tree).values()
+
+
+def _actual(actual, known, board, ratings, checkmate_depths, played_options=None):
     if actual is None:
         return None
-    action = actual["action"].copy()
-    followups = list(actual["followups"])
+    action, followups = _recorded_action(actual)
     result = {
         "step": actual["step"],
         "through_step": actual["through_step"],
@@ -233,17 +305,19 @@ def _actual(actual, known, board, ratings, checkmate_depths):
     }
     if action.get("card_id") is not None and action["card_id"] not in known:
         return dict(result, status="hidden", action=None, followups=[])
-    deferred = action["action"] == "reserve" and reserve_needs_return(board)
-    plan = _recorded_plan(actual, deferred)
-    if plan is not None:
-        if action["action"] == "take" and followups and followups[0]["action"] == "return_tokens":
-            action["return_tokens"] = plan["return_tokens"]
-            followups.pop(0)
+    if actual["complete"]:
+        plan = dict(action, followups=followups)
         (index,) = action_indices(board, (plan,), noble_slots(board))
-        item = ratings.get(index)
+        item = (played_options if played_options is not None else ratings).get(index)
+        if item is not None and item.get("after_draw"):
+            result["after_draw"] = True
+            result["reservation_visits"] = item["reservation_visits"]
+            result["reservation_q"] = item["reservation_q"]
+            result["expected"] = (
+                "level" in action
+                and actual["return_view"]["players"][board["current_player"]]["reserved"][-1].get("id") is None
+            )
         if item is not None:
-            # Both combined and split returns are rated at the pre-draw
-            # opening. The next position verifies the return actually made.
             rating = _rating_fields(item, checkmate_depths.get(index))
             result.update(rating, status="scored" if rating["score"] is not None else "unvisited")
     return result
@@ -278,15 +352,15 @@ def analyze_position_steps(
     public_known = _known_cards(public)
     known = _known_cards(belief) if actor == viewer else public_known
     check = None if cancelled is None else lambda: check_cancelled(cancelled)
+    deferred = reserve_needs_return(belief)
     plan = None
     preferred = None
     if actual_operation is not None:
         move = actual_operation["action"]
         if move.get("card_id") is None or move["card_id"] in known:
-            deferred = move["action"] == "reserve" and reserve_needs_return(belief)
-            plan = _recorded_plan(actual_operation, deferred)
+            plan = _recorded_plan(actual_operation, deferred and move["action"] == "reserve")
             if actor == viewer:
-                preferred = plan
+                preferred = _recorded_plan(actual_operation) or plan
     forced_loss, previous_nodes = False, 0
     if previous_turn and previous_turn["actor"] != actor:
         recorded = previous_turn.get("operation")
@@ -315,25 +389,76 @@ def analyze_position_steps(
     slots = noble_slots(board)
     proofs = attack.get("proven_actions", ())
     proven_indices = action_indices(board, (proof["action"] for proof in proofs), slots)
-    checkmate_depths = {index: proof["depth"] for index, proof in zip(proven_indices, proofs, strict=True) if index in ratings}
+    checkmate_depths = {index: proof["depth"] for index, proof in zip(proven_indices, proofs, strict=True)}
+    root_depths = checkmate_depths.copy()
+    returns = {}
+    played_options = None
+    if deferred:
+        groups = _reservation_ratings(tree, ratings, proofs, forced_loss)
+        for parent, group in groups.items():
+            choices = [_entry(item["action"], item, checkmate_depths.get(i)) for i, item in group.items()]
+            choices.sort(key=_variant_rank, reverse=True)
+            returns[parent] = choices
+            if choices[0].get("forced_win"):
+                root_depths[parent] = choices[0]["checkmate_depth"]
+    root_value = tree.root_value()
+    del tree, root
     ranked = sorted(
         ratings,
         key=lambda index: (
-            checkmate_depths.get(index, float("inf")),
+            root_depths.get(index, float("inf")),
             -ratings[index]["visits"],
             -_evaluated_q(ratings[index]),
             index,
         ),
     )
-    actions = [_entry(ratings[index]["action"], ratings[index], checkmate_depths.get(index)) for index in ranked]
-    result["actions"] = actions
+    # Lock the target order before looking at the actual draw. The second
+    # tree replaces the simulated return only for the target that was played.
+    played_parent = None
+    if deferred and plan and plan["action"] == "reserve" and actual_operation and actual_operation["complete"]:
+        (played_parent,) = action_indices(board, (plan,), slots)
+        if "return_view" in actual_operation:
+            parent = ratings[played_parent]
+            played_options = {}
+            for rating in _return_ratings(model, level, actual_operation, minimum, stats, cancelled):
+                move = _with_return(plan, rating["action"])
+                (index,) = action_indices(board, (move,), slots)
+                rating["forced_loss"] = forced_loss
+                played_options[index] = dict(
+                    _entry(move, rating, checkmate_depths.get(index)),
+                    after_draw=True,
+                    reservation_visits=parent["visits"],
+                    reservation_q=parent["q"],
+                )
+            result["return_options"] = sorted(
+                played_options.values(),
+                key=lambda opt: (opt.get("forced_win", False), opt["visits"], _entry_probability(opt)),
+                reverse=True,
+            )
+        else:
+            played_options = groups.get(played_parent, {})
+    # Rank targets by their full root visits. Only then choose a return within
+    # the selected target. Do not count child visits as more root actions.
+    actions = []
+    for index in ranked:
+        item = _entry(ratings[index]["action"], ratings[index], root_depths.get(index))
+        result["actions"].append(item)
+        if index in returns:
+            item["return_options"] = returns[index]
+            best = returns[index][0]
+            if best["visits"] or best.get("forced_win"):
+                item = dict(best, reservation_visits=item["visits"], reservation_q=item["q"])
+        if index == played_parent and result.get("return_options"):
+            item = result["return_options"][0]
+        actions.append(item)
 
-    if ranked:
-        index = ranked[0]
-        item = ratings[index]
-        move = item["action"]
+    if actions:
+        best = actions[0]
+        adaptive = deferred and best["action"]["action"] == "reserve" and ranked[0] in checkmate_depths
         result["recommendation"] = dict(
-            _entry(move, item, checkmate_depths.get(index)), explanation=explain_action(move, board)
+            best,
+            explanation=explain_action(best["action"], board),
+            adaptive_return=adaptive,
         )
     else:
         result["status"] = "limited"
@@ -345,12 +470,13 @@ def analyze_position_steps(
         if cid is not None:
             card = result["cards"].setdefault(cid, {"kind": "action", "best_action": kind, "alternatives": {}})
             alternatives = card["alternatives"]
-            if kind not in alternatives or _card_action_rank(item) > _card_action_rank(alternatives[kind]):
+            if kind not in alternatives or _variant_rank(item) > _variant_rank(alternatives[kind]):
                 alternatives[kind] = item
         elif tier is not None:
             current = result["decks"].get(str(tier))
-            if current is None or _entry_probability(item) > _entry_probability(current):
-                result["decks"][str(tier)] = dict(item, kind="action", expected=True, samples=stats["samples"])
+            if current is None or _variant_rank(item) > _variant_rank(current):
+                expected = not item.get("after_draw") or actor != viewer
+                result["decks"][str(tier)] = dict(item, kind="action", expected=expected, samples=stats["samples"])
 
     for cid, card in result["cards"].items():
         alternatives = card["alternatives"]
@@ -375,14 +501,12 @@ def analyze_position_steps(
         ):
             take_options[key] = item
     result["take_options"] = list(take_options.values())
-    result["actual_operation"] = _actual(actual_operation, known, board, ratings, checkmate_depths)
+    result["actual_operation"] = _actual(actual_operation, known, board, ratings, checkmate_depths, played_options)
     preferred_opening = attack.pop("preferred_opening", None)
     if preferred_opening is not None and result["actual_operation"] is not None:
         result["actual_operation"]["checkmate"] = preferred_opening
-    root_value = tree.root_value()
-    if not forced_loss and not checkmate_depths and known != public_known:
+    if not forced_loss and not proofs and known != public_known:
         # Keep the position estimate the same from both seats. Candidate Qs still use the actor's hand.
-        del tree, root
         public_tree = _search(model, level)
         public_floor = None
         if floor is not None and actual_operation is not None:

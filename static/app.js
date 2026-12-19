@@ -221,8 +221,10 @@ function checkmateDepthLabel(depth = 1) {
   return ["", "一步", "两手", "三手", "四手"][depth] || `${depth} 手`;
 }
 
-function formatAIVisits({ visits }) {
+function formatAIVisits({ visits, reservation_visits, after_draw }) {
   if (!Number.isInteger(visits) || visits < 0) return "";
+  if (Number.isInteger(reservation_visits)) return `预留访问 ${reservation_visits} 次 · 退币访问 ${visits} 次`;
+  if (after_draw) return `退币访问 ${visits} 次`;
   return `访问 ${visits} 次`;
 }
 
@@ -238,8 +240,20 @@ function formatReplayScore(item) {
   return !item.forced_win && score === "+100.0" ? "≥99.9" : score;
 }
 
+function hasReservationReturn(item) {
+  return item?.action?.action === "reserve" && Boolean(item.action.return_tokens);
+}
+
+function reservationReturnText(item) {
+  if (!hasReservationReturn(item) || !Number.isFinite(item.score)) return "";
+  const action = item?.action;
+  const color = TOKEN_COLORS.find((c) => action.return_tokens[c] > 0);
+  if (!color) return "";
+  return `${item.after_draw ? "翻牌后" : ""}建议归还 ${color === "gold" ? "金币" : GEMS[color].name} x1`;
+}
+
 function formatActionScore(item) {
-  return [formatReplayScore(item), actionWinRate(item), formatAIVisits(item)].filter(Boolean).join(" · ");
+  return [formatReplayScore(item), actionWinRate(item), formatAIVisits(item), reservationReturnText(item)].filter(Boolean).join(" · ");
 }
 
 function actionWinRate(item) {
@@ -283,7 +297,9 @@ function ratingMarkup(id, deck = false) {
     .join("；");
   const description =
     choices ||
-    (deck
+    (ratedAction.after_draw
+      ? "预留和退币独立搜索，评分取自退币后的局面。"
+      : deck
       ? "按未知牌抽样计算，不使用真实牌堆顺序。"
       : "当前可执行操作的搜索评分。");
   const displayScore = formatReplayScore(ratedAction);
@@ -828,7 +844,7 @@ function renderReplayMove(row, label, description, item) {
   row.innerHTML = `<strong>${escapeHTML(label)}：</strong>${escapeHTML(description)} ${metrics}`;
 }
 
-function replayActualNote(actual, best) {
+function replayActualNote(actual, analysis) {
   if (!actual) return "等待实际操作信息更新…";
   if (actual.status === "hidden") {
     return "涉及该局面尚未公开的预留牌，无法按已知信息给出具体操作评分。";
@@ -840,21 +856,28 @@ function replayActualNote(actual, best) {
   if (!Number.isFinite(actual.score)) return "当前无法评估此操作。";
   if (actual.forced_loss) return "";
   const notes = [];
-  if (actual.checkmate?.status === "no_checkmate") {
+  if (actual.checkmate?.reservation_depth && !actual.forced_win) {
+    notes.push("预留后可根据翻牌结果保胜，实战退法未证明对所有翻牌都能保胜");
+  } else if (actual.checkmate?.status === "no_checkmate") {
     notes.push(`已优先验证实战操作：${actual.checkmate.depth} 手内无必胜策略`);
   } else if (actual.checkmate?.status === "unknown" && !actual.forced_win) {
     notes.push("实战操作的必胜检查未完成，评分为 MCTS 估值");
   }
-  if (actual.expected)
-    notes.push("盲抽按当时信息计算期望，不使用后来抽到的卡牌");
-  if (actual.forced_win && actual.action?.action === "reserve" &&
-      (actual.action.return_tokens || actual.followups?.some(step => step.action === "return_tokens")))
-    notes.push("预留首着已证明必胜，下一步会核对实际退币是否保留胜势");
-  if (Number.isFinite(best)) {
+  if (actual.expected) notes.push("盲抽按可见信息计算期望");
+  const best = analysis.recommendation?.score;
+  if (actual.after_draw && !analysis.recommendation?.after_draw) {
+    const reply = analysis.return_options?.[0];
+    const suggestion = reservationReturnText(reply);
+    if (suggestion) notes.push(`按实战预留，${suggestion}（评分 ${formatReplayScore(reply)} · ${actionWinRate(reply)} · 退币访问 ${reply.visits} 次）`);
+    if (hasReservationReturn(analysis.recommendation)) notes.push("其他预留目标的退法按模拟翻牌估计");
+  } else if (Number.isFinite(best)) {
+    const sameReturn = !actual.after_draw || TOKEN_COLORS.every(
+      (c) => (actual.action.return_tokens[c] || 0) === (analysis.recommendation.action.return_tokens[c] || 0),
+    );
     const difference = best - actual.score;
     notes.push(
       Math.abs(difference) < 0.05
-        ? "本次行动与 AI 建议一致"
+        ? (sameReturn ? "本次行动与 AI 建议一致" : "本次行动与 AI 建议评分相同")
         : `本次行动比 AI 建议${difference > 0 ? "低" : "高"} ${Math.abs(difference).toFixed(1)} 分`,
     );
   }
@@ -878,7 +901,7 @@ function renderReplayMoves() {
   if (entry) {
     const actual = analysis?.actual_operation?.step === entry.step ? analysis.actual_operation : null;
     renderReplayMove(playerRow, liveState.players[entry.player_id].name, entry.message, actual);
-    if (analysis) notes.push(replayActualNote(actual, recommendation?.score));
+    if (analysis) notes.push(replayActualNote(actual, analysis));
     else if (replay.playing) notes.push("暂停回放后评估实际操作。");
     else if (replay.analysisStatus === "error") notes.push("评估失败，请重新评估。");
     else notes.push(`${AI_LEVEL_NAMES[replayAILevel]}正在评估实际操作…`);
@@ -886,6 +909,11 @@ function renderReplayMoves() {
   bestRow.hidden = !analysis;
   if (analysis) {
     renderReplayMove(bestRow, "AI 建议", recommendation?.explanation ?? "当前没有可按公开信息比较的具体行动。", recommendation);
+    if (recommendation?.adaptive_return) {
+      notes.push("预留后需按翻牌结果选择退币才能保证胜利，所示退法单独估值");
+    } else if (hasReservationReturn(recommendation) && !analysis.actual_operation?.after_draw) {
+      notes.push("退币建议按模拟翻牌后的访问次数选择");
+    }
     if (recommendation?.forced_loss) notes.push("对手上一手已走出必胜招，AI 仍按 MCTS 搜索结果推荐应手");
     if (usesPublicAnalysis(analysis)) notes.push("按双方公开信息重算，未使用行动方未公开的预留手牌");
   }
@@ -982,7 +1010,10 @@ function renderReplayAnalysis() {
   const publicSearch = analysis.stats.public_simulations
     ? ` + ${analysis.stats.public_simulations} 次公开局面模拟`
     : "";
-  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · ${analysis.stats.simulations} 次模拟${publicSearch} · 已访问 ${visited}/${analysis.actions.length} 个候选 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
+  const returnSearch = analysis.stats.return_simulations
+    ? ` + ${analysis.stats.return_simulations} 次独立退币模拟`
+    : "";
+  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · ${analysis.stats.simulations} 次模拟${publicSearch}${returnSearch} · 已访问 ${visited}/${analysis.actions.length} 个候选 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
   $("#replay-score-result").hidden = false;
   renderCheckmateAnalysis(analysis.checkmate);
 }
