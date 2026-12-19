@@ -70,7 +70,7 @@ class ReplayTests(unittest.TestCase):
                 decision = Decision(
                     {**command, "player_id": actor},
                     "fixture",
-                    {"nodes": 1, "elapsed_ms": 0, "simulations": 400, "samples": 1, "value": 1},
+                    {"nodes": 1, "elapsed_ms": 0, "simulations": 800, "samples": 1, "value": 1},
                 )
                 with patch("gemulator.storage.choose_action", return_value=decision):
                     state = store.ai_step(state["revision"])
@@ -487,7 +487,7 @@ class GameRecordTests(unittest.TestCase):
         if not isinstance(log, list) or len(log) < 2:
             self.fail("Expected an opening and the AI's first action in the game log.")
         self.assertEqual(actual["action"], log[1]["action"])
-        self.assertGreaterEqual(actual["visits"], 50)
+        self.assertGreaterEqual(actual["visits"], 100)
         self.assertEqual(actual["score"], round(100 * actual["q"], 2))
 
     def test_portable_record_is_opening_and_actions_only_with_regenerated_messages(self):
@@ -549,7 +549,7 @@ class GameRecordTests(unittest.TestCase):
             restored = Application()
             self.assertEqual(restored.restore_session(dict(saved, schema=schema)), dict(state, last_ai=[None, None]))
 
-    def test_retired_ai_strength_is_migrated_and_historical_scores_are_skipped(self):
+    def test_fast_strength_is_preserved_and_historical_scores_are_skipped(self):
         record = deepcopy(self.record)
         decision = {"level": "fast", "simulations": 100, "score": 13.2}
         record.update(
@@ -558,10 +558,11 @@ class GameRecordTests(unittest.TestCase):
         response = self.upload(record)
         self.assertEqual(response.status_code, 200, response.text)
         state = response.json()
-        self.assertEqual(state["ai_levels"], ["standard", "strong"])
+        self.assertEqual(state["ai_levels"], ["fast", "strong"])
         self.assertEqual(state["history_length"], 3)
         self.assertEqual(state["last_ai"], [None, None])
         saved = self.client.get("/api/record/export").json()
+        self.assertEqual(saved["ai_levels"], ["fast", "strong"])
         self.assertNotIn("ai_decisions", saved)
 
     def test_import_rebuilds_the_board_and_ignores_invalid_legacy_ai_fields(self):

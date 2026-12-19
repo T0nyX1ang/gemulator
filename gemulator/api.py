@@ -8,6 +8,7 @@ from gemulator.storage import DEFAULT_CONTROLLERS, GameStore, StaleStateError
 
 ACTIONS = {"take", "buy", "reserve", "return_tokens", "choose_noble", "pass"}
 RECORD_SCHEMA = "gemulator-record-3"
+_AI_LEVEL_OPTIONS = "、".join(SIMULATIONS)
 _METHODS = {
     "/api/state": "GET",
     "/api/replay": "GET",
@@ -100,7 +101,7 @@ def _ai_levels(levels):
         or len(levels) != 2
         or any(not isinstance(item, str) or item not in SIMULATIONS for item in levels)
     ):
-        raise RequestError("ai_levels 须按先手、后手提供两个档位，每个档位须为 standard、strong 或 extreme。")
+        raise RequestError(f"ai_levels 须按先手、后手提供两个档位，可选值为 {_AI_LEVEL_OPTIONS}。")
     return levels
 
 
@@ -121,7 +122,7 @@ def validate_new_game(body):
         raise RequestError("controllers 必须是两个 human 或 ai 组成的列表。")
     level = body.get("ai_level", "strong")
     if not isinstance(level, str) or level not in SIMULATIONS:
-        raise RequestError("ai_level 必须为 standard、strong 或 extreme。")
+        raise RequestError(f"ai_level 的可选值为 {_AI_LEVEL_OPTIONS}。")
     levels = _ai_levels(body.get("ai_levels", [level, level]))
     return dict(body, names=names, controllers=controllers, ai_level=level, ai_levels=levels)
 
@@ -152,7 +153,7 @@ def validate_analysis_cancel(body):
         if not isinstance(body[key], str) or not body[key]:
             raise RequestError(f"{key} 必须是非空字符串。")
     if not isinstance(body["level"], str) or body["level"] not in SIMULATIONS:
-        raise RequestError("level 必须为 standard、strong 或 extreme。")
+        raise RequestError(f"level 的可选值为 {_AI_LEVEL_OPTIONS}。")
     if "request_id" in body and (not isinstance(body["request_id"], str) or not 1 <= len(body["request_id"]) <= 100):
         raise RequestError("request_id 须为 1 至 100 个字符的字符串。")
     return body
@@ -193,7 +194,7 @@ def validate_position(query, analysis=False):
     if analysis:
         level = _single(query, "level", ANALYSIS_LEVEL)
         if not isinstance(level, str) or level not in SIMULATIONS:
-            raise RequestError("level 必须为 standard、strong 或 extreme。")
+            raise RequestError(f"level 的可选值为 {_AI_LEVEL_OPTIONS}。")
         arguments["level"] = level
         mode = _single(query, "mode", "actions")
         if mode != "actions":
@@ -389,16 +390,12 @@ class Application:
         initial.setdefault("revision", 1)
         initial["take_history"] = []  # Rebuild repetition counts from played turns only.
         _saved_board(initial)
-        # Translate the retired strength when restoring player preferences.
-        levels = value["ai_levels"]
-        if isinstance(levels, list):
-            levels = ["standard" if level == "fast" else level for level in levels]
         settings = validate_new_game(
             {
                 "revision": 1,
                 "names": [p["name"] for p in initial["players"]],
                 "controllers": value["controllers"],
-                "ai_levels": levels,
+                "ai_levels": value["ai_levels"],
             }
         )
         prepared = GameStore()

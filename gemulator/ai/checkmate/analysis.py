@@ -5,7 +5,7 @@ from gemulator.ai.checkmate.solver import CHECKMATE, SKIPPED, checkmate_steps, m
 from gemulator.rules import describe, legal_moves
 
 # Limits are (complete turns of the proving seat, seconds). Zero disables the timer.
-LIMITS = {"standard": (3, 10), "strong": (3, 10), "extreme": (3, 10)}
+LIMITS = {"fast": (3, 10), "standard": (3, 10), "strong": (3, 10), "extreme": (3, 10)}
 _ENDGAME_SCORE = 7
 
 

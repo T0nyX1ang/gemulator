@@ -211,7 +211,7 @@ def _check_table_layout(page):
             const live = JSON.stringify(layout());
             const original = state;
             try {
-                const item = {kind:'action', best_action:'buy', score:100, forced_win:true, visits:1600};
+                const item = {kind:'action', best_action:'buy', score:100, forced_win:true, visits:3200};
                 const cards = Object.fromEntries([...document.querySelectorAll('[data-card-id]')]
                     .map(el => [el.dataset.cardId, item]));
                 replay = {analysisStatus:'ready', analysis:{cards, decks:{1:item, 2:item, 3:item}}};
@@ -312,7 +312,7 @@ def _check_game(page, address):
     assert page.locator("#nobles .noble-name").all_text_contents() == page.evaluate(
         "state.nobles.map(({id}) => '贵族 ' + id.slice(1))"
     )
-    names = ["标准思考", "深度思考", "极限思考"]
+    names = ["快速思考", "标准思考", "深度思考", "极限思考"]
     for select in ("#ai-level-0", "#ai-level-1", "#replay-ai-level"):
         assert [s.strip() for s in page.locator(f"{select} option").all_text_contents()] == names
     assert page.locator("#ai-toggle-button").inner_text() == "开始自动对局"
@@ -340,7 +340,8 @@ def _check_game(page, address):
     page.wait_for_function("state.history_length === 1 && !busy")
     assert page.evaluate("state.bank.blue") == stock["blue"] - 1
     assert not page.evaluate("state.ai_running || state.ai_thinking")
-    page.locator("#ai-level-1").select_option("standard")
+    page.locator("#ai-level-1").select_option("fast")
+    page.wait_for_function("state.ai_levels[1] === 'fast' && savedAILevel(1) === 'fast'")
     page.wait_for_selector("#ai-step-button:enabled")
     page.locator("#board-ai-step").click()
     page.wait_for_function("!aiInFlight && state.history_length === 2")
@@ -382,9 +383,9 @@ def _check_game(page, address):
     assert selection_position() == initial_position
     _check_bank(page, stock, {})
     actual = page.evaluate("replay.analysis")
-    assert actual["stats"]["simulations"] == 400
+    assert actual["stats"]["simulations"] == 800
     assert actual["actual_operation"]["status"] == "scored"
-    assert actual["actual_operation"]["visits"] >= actual["stats"]["played_visit_floor"] == 50
+    assert actual["actual_operation"]["visits"] >= actual["stats"]["played_visit_floor"] == 100
     assert actual["win_rate"]["method"] == "mcts"
     player_row = page.locator("#replay-actual")
     best_row = page.locator("#replay-score-best")
@@ -485,6 +486,7 @@ def _check_game(page, address):
     assert evidence.locator("#replay-checkmate-first-actions li").count() == len(scored)
     page.locator("#replay-ai-level").select_option("strong")
     page.wait_for_function("replay?.analysisStatus === 'ready' && replay.analysis.level === 'strong'")
+    assert page.evaluate("replay.analysis.stats.simulations") == 1600
     assert evidence.get_attribute("open") is None
     public_report = page.evaluate("""async () => {
         const query = new URLSearchParams({step: 0, viewer: 0, game_id: state.id,
@@ -548,7 +550,7 @@ def _check_game(page, address):
         s = await post('/api/ai-step', {revision:s.revision});
         const hardest = s.last_ai[0].stats;
         let selfPlay = await post('/api/new-game', {revision:s.revision, seed:42,
-            controllers:['ai','ai'], ai_levels:['standard','standard']});
+            controllers:['ai','ai'], ai_levels:['fast','fast']});
         let turns = 0;
         while (selfPlay.phase !== 'finished' && turns++ < 180) {
             selfPlay = await post('/api/ai-step', {revision:selfPlay.revision});
@@ -558,7 +560,7 @@ def _check_game(page, address):
     }""",
         full,
     )
-    assert report["hardest"]["simulations"] == 1600 and report["hardest"]["root_candidates"] == 119
+    assert report["hardest"]["simulations"] == 3200 and report["hardest"]["root_candidates"] == 119
     assert report["phase"] == "finished" and report["winners"], report
 
 
