@@ -449,7 +449,7 @@ class CheckmateSolverTests(unittest.TestCase):
         status, line = search.after(position, move, 2)
         self.assertEqual(status, CHECKMATE)
         first = _annotated(line)[0]
-        self.assertEqual(first["action"]["followups"][0]["action"], "return_tokens")
+        self.assertEqual(first["action"]["return_tokens"], {"blue" if first["reveal"] == "c79" else "red": 1})
         self.assertIn("获得黄金 ×1，归还 ", first["explanation"])
         self.assertEqual(sum(step["action"]["action"] == "return_tokens" for step in _annotated(line)), 0)
         for color in ("blue", "red", "gold"):
@@ -657,7 +657,18 @@ class ReplayProofTests(unittest.TestCase):
                         self.play(store, "reserve", level=2)
                         self.assertEqual(store._game["phase"], "return_tokens")
                         self.play(store, "return_tokens", tokens={color: 1})
-                    self.assertTrue(store.analysis(0, level="fast")["actual_operation"]["forced_win"])
+                    report = store.analysis(0, level="fast")
+                    played = report["actual_operation"]
+                    self.assertEqual(played.get("forced_win", False), color == "red")
+                    self.assertEqual(played["win_probability"] == 1.0, color == "red")
+                    self.assertEqual(played["action"]["return_tokens"], {color: 1})
+                    self.assertEqual(played["followups"], [])
+                    self.assertTrue(report["decks"]["2"]["forced_win"])
+                    openings = report["checkmate"]["attack"]["proven_actions"]
+                    reservations = [item for item in openings if item["action"].get("level") == 2]
+                    self.assertIn(report["decks"]["2"]["action"], [item["action"] for item in reservations])
+                    self.assertTrue(any("归还 红宝石 x1" in item["explanation"] for item in reservations))
+                    self.assertFalse(any("归还 金币 x1" in item["explanation"] for item in reservations))
                     self.assertEqual(store.analysis(1, level="fast")["win_rate"]["method"], expected)
 
 
@@ -726,6 +737,7 @@ class AttackOnlyTests(unittest.TestCase):
         entry = result["log"][-1]
         self.assertEqual(entry["action"]["return_tokens"], {"blue": 1})
         self.assertEqual(entry["message"], "从 1 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1")
+        self.assertEqual(result["last_ai"][0]["action"], entry["action"])
         self.assertEqual(result["last_ai"][0]["explanation"], entry["message"])
         self.assertEqual(result["last_ai"][0]["stats"]["nodes"], 412)
         self.assertEqual(store.replay(1)["state"]["current_player"], 1)

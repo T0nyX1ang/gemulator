@@ -26,7 +26,7 @@ def _immediate(seat, move, view, nodes):
     }
 
 
-def _probe(view, limits, check_cancelled, jobs, min_depth, preferred_action, ignore_defender_blind):
+def _probe(view, limits, check_cancelled, jobs, include_openings, preferred_action, ignore_defender_blind):
     depth, seconds = limits
     seat = view["current_player"]
     if view["viewer"] != seat:
@@ -37,7 +37,8 @@ def _probe(view, limits, check_cancelled, jobs, min_depth, preferred_action, ign
         yield from checkmate_steps(
             view,
             max_depth=depth,
-            min_depth=min_depth,
+            min_depth=1 if include_openings else 2,
+            combine_reservations=include_openings,
             time_limit=seconds,
             classify=True,
             check_cancelled=check_cancelled,
@@ -77,7 +78,7 @@ def tactics_steps(
             LIMITS[level],
             check_cancelled,
             jobs,
-            1 if include_openings else 2,
+            include_openings,
             preferred_action,
             ignore_defender_blind,
         )

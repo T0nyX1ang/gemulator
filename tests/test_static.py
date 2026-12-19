@@ -551,6 +551,26 @@ def _check_game(page, address):
     (entry,) = page.evaluate("state.log.slice(1)")
     assert entry["action"] == {"action": "reserve", "player_id": 0, "level": 3, "return_tokens": {"blue": 1}}
     assert entry["message"] == "从 3 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1"
+    page.locator("#replay-button").click()
+    page.wait_for_function("replay?.step === 0 && replay.analysisStatus === 'ready'")
+    analysis = page.evaluate("replay.analysis")
+    assert analysis["actual_operation"]["action"] == entry["action"]
+    assert analysis["actual_operation"]["followups"] == []
+    assert analysis["actual_operation"]["after_draw"]
+    assert analysis["stats"]["return_simulations"] == analysis["stats"]["simulations"]
+    assert "独立退币模拟" in page.locator("#replay-score-status").inner_text()
+    assert "预留访问" in player_row.inner_text()
+    assert "退币访问" in player_row.inner_text()
+    deck = analysis["decks"]["3"]
+    (opening,) = [item for item in analysis["actions"] if item["action"].get("level") == 3]
+    assert "return_tokens" not in opening["action"]
+    assert opening["visits"] == deck["reservation_visits"]
+    assert analysis["return_options"][0]["action"] == deck["action"]
+    assert analysis["return_options"][0]["visits"] == deck["visits"]
+    assert sum(deck["action"]["return_tokens"].values()) == 1
+    assert "建议归还" in (page.locator('.deck[data-level="3"] .ai-card-rating').get_attribute("title") or "")
+    assert "归还 蓝宝石 x1" in player_row.inner_text()
+    page.locator("#replay-exit").click()
 
     report = page.evaluate(
         """async (initial) => {

@@ -38,6 +38,7 @@ from gemulator.catalog import CARDS, COLORS
 from gemulator.compat import asdict
 from gemulator.engine import new_game, snapshot
 from gemulator.rules import advance, legal_moves
+from gemulator.storage import GameStore
 from scripts.train_network import main as train_main
 from tests.scenarios import act, give_tokens, grant, mixed_reservation_position
 
@@ -136,13 +137,20 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         self.assertTrue(unvisited)
         self.assertTrue(all(item["q"] is None and item["win_probability"] is None for item in unvisited))
 
-    def test_replay_spends_floor_on_blind_reservation_before_its_return(self):
+    def test_replay_spends_floor_on_the_blind_reservation_and_recorded_return(self):
         game = engine.new_game(seed=53)
         give_tokens(game, 0, dict.fromkeys(COLORS, 2))
         game["players"][1]["reserved"] = [game["decks"]["1"].pop()]
         move = {"action": "reserve", "level": 2, "player_id": 0}
         returned = {"action": "return_tokens", "tokens": {"gold": 1}, "player_id": 0}
-        actual = {"step": 1, "through_step": 1, "action": move, "followups": [returned], "complete": True}
+        actual = {
+            "step": 1,
+            "through_step": 1,
+            "action": move,
+            "followups": [returned],
+            "complete": True,
+            "return_view": snapshot(advance(game, move)),
+        }
         model = _BatchModel()
         with patch.dict(SIMULATIONS, standard=17):
             report = analyze_position(engine.snapshot(game), "standard", model=model, actual_operation=actual)
@@ -151,10 +159,137 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         self.assertEqual(report["stats"]["simulations"], 17)
         self.assertEqual(report["stats"]["played_visit_floor"], 3)
         self.assertGreaterEqual(played["visits"], 3)
-        self.assertEqual((played["status"], played["expected"], played["followups"]), ("scored", True, [returned]))
-        self.assertEqual(played["q"], report["decks"]["2"]["q"])
+        self.assertEqual((played["status"], played["expected"], played["followups"]), ("scored", False, []))
+        self.assertEqual(played["action"], dict(move, return_tokens={"gold": 1}))
+        self.assertNotIn("return_tokens", move)
+        self.assertTrue(played["after_draw"])
+        self.assertEqual(report["stats"]["return_simulations"], 17)
+        self.assertEqual(report["stats"]["nodes"], 34)
+        self.assertEqual(report["stats"]["return_candidates"], len(report["return_options"]))
+        self.assertEqual(sum(item["visits"] for item in report["return_options"]), 16)
+        self.assertEqual(report["stats"]["root_candidates"], len(legal_moves(game)))
+        self.assertEqual([item["action"] for item in report["actions"] if item["action"].get("level") == 2], [move])
         self.assertAlmostEqual(played["win_probability"], (1 + played["q"]) / 2)
         self.assertEqual(sum(item["visits"] for item in report["actions"]), 16)
+
+    def test_replay_ranks_targets_then_searches_the_return_with_a_full_budget(self):
+        game = new_game(seed=53)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        card = game["market"]["1"][0]
+
+        class ReturnModel:
+            def predict_position(self, board, actions, slots):
+                if board["turn"] == 1:
+                    plan = opening if board["phase"] == "action" else {"action": "return_tokens", "tokens": {"red": 1}}
+                    (index,) = action_indices(board, (plan,), slots)
+                    return tuple(float(i == index) for i in actions), (0, 0)
+                # A positive value for the opponent when the mover gave up gold.
+                value = 0.6 if board["players"][0]["tokens"]["gold"] == 0 else -0.4
+                if board["current_player"] == 0:
+                    value = -value
+                return (1 / len(actions),) * len(actions), (value, -value)
+
+        for target in ({"level": 2}, {"card_id": card}):
+            # Each world expands its return node before visiting a return.
+            with self.subTest(target=target), patch.dict(SIMULATIONS, fast=7):
+                opening = dict(target, action="reserve", player_id=0)
+                recommendation = dict(opening, return_tokens={"red": 1})
+                move = dict(opening, return_tokens={"gold": 1})
+                actual = {
+                    "step": 1,
+                    "through_step": 1,
+                    "action": move,
+                    "followups": [],
+                    "complete": True,
+                    "return_view": snapshot(advance(game, opening)),
+                }
+                model = ReturnModel()
+                report = analyze_position(snapshot(game), "fast", model=model, actual_operation=actual)
+                best, played = report["recommendation"], report["actual_operation"]
+                self.assertEqual(best["action"], recommendation)
+                self.assertIn("归还 红宝石 x1", best["explanation"])
+                self.assertEqual(played["action"], move)
+                self.assertGreaterEqual(played["visits"], 1)
+                self.assertEqual((best["reservation_visits"], best["visits"]), (6, 5))
+                self.assertEqual(played["reservation_visits"], best["reservation_visits"])
+                self.assertEqual((played["visits"], report["stats"]["return_simulations"]), (1, 7))
+                self.assertEqual(sum(item["visits"] for item in report["return_options"]), 6)
+                self.assertTrue(best["after_draw"])
+                parent = report["actions"][0]
+                self.assertEqual(parent["action"], opening)
+                self.assertEqual(parent["visits"], 6)
+                self.assertEqual(sum(item["visits"] for item in parent["return_options"]), 3)
+                self.assertEqual(parent["return_options"][0]["action"], recommendation)
+                self.assertNotEqual(best["q"], parent["q"])
+                self.assertAlmostEqual(played["win_probability"], 0.2)
+                self.assertEqual(played["score"], -60.0)
+                reference = MCTSSearch(
+                    model, settings=SearchSettings(simulations=7, forced_playouts=False, max_turns=0), zero_sum_values=True
+                )
+                reply = {"action": "return_tokens", "tokens": {"gold": 1}, "player_id": 0}
+                reference.search(actual["return_view"], greedy=True, root_visit_floor=(reply, 1))
+                values = reference.root_action_values()
+                for item in report["return_options"]:
+                    reply["tokens"] = item["action"]["return_tokens"]
+                    (index,) = action_indices(reference.root.board, (reply,), reference.root.slots)
+                    self.assertEqual((item["visits"], item["q"]), values.get(index, (0, None)))
+                self.assertEqual(best["q"], report["return_options"][0]["q"])
+                option = report["decks"]["2"] if "level" in target else report["cards"][card]["alternatives"]["reserve"]
+                self.assertEqual(option["action"], recommendation)
+                self.assertEqual(option["q"], best["q"])
+                for tier in game["decks"].values():
+                    tier.reverse()
+                replay = analyze_position(snapshot(game), "fast", model=model, actual_operation=actual)
+                self.assertEqual(replay["recommendation"], best)
+                self.assertEqual(replay["actual_operation"], played)
+
+    def test_actual_replacement_changes_only_return_ratings_and_blind_draws_stay_private(self):
+        game = new_game(seed=65)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        first = game["decks"]["1"][-1]
+
+        class ReplacementModel:
+            def predict_position(self, board, actions, slots):
+                value = 0.6 if first in board["market"]["1"] else -0.6
+                if board["current_player"] == 1:
+                    value = -value
+                return (1 / len(actions),) * len(actions), (value, -value)
+
+        def report(target, viewer, inline):
+            store = GameStore(model=ReplacementModel())
+            store._game = game
+            store._start_history()
+            move = dict(target, action="reserve", player_id=0, revision=game["revision"])
+            if inline:
+                store.action(dict(move, return_tokens={"gold": 1}))
+            else:
+                pending = store.action(move)
+                store.action(
+                    {"action": "return_tokens", "tokens": {"gold": 1}, "player_id": 0, "revision": pending["revision"]}
+                )
+            with patch.dict(SIMULATIONS, fast=24):
+                return store.analysis(0, viewer=viewer, level="fast")
+
+        visible = {"card_id": game["market"]["1"][0]}
+        blind = {"level": 1}
+        left = report(visible, 0, True)
+        self.assertEqual(left["actual_operation"], report(visible, 0, False)["actual_operation"])
+        public = report(blind, 1, False)
+        game["decks"]["1"].reverse()
+        right = report(visible, 0, False)
+        for field in ("actions", "win_rate", "root_value"):
+            self.assertEqual(left[field], right[field])
+        for result in (left, right):
+            self.assertEqual(result["recommendation"]["action"]["card_id"], visible["card_id"])
+            self.assertEqual(result["recommendation"]["q"], result["return_options"][0]["q"])
+            self.assertEqual(result["stats"]["return_simulations"], 24)
+        self.assertEqual(left["actual_operation"]["score"], 60.0)
+        self.assertEqual(right["actual_operation"]["score"], -60.0)
+        self.assertTrue(public["actual_operation"]["expected"])
+        hidden = report(blind, 1, True)
+        for field in ("actual_operation", "recommendation", "return_options"):
+            self.assertEqual(public[field], hidden[field])
+        self.assertNotIn("return_view", public["actual_operation"])
 
     def test_replay_card_prefers_the_most_visited_payment_and_action(self):
         game = engine.new_game(seed=42)

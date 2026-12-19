@@ -11,7 +11,7 @@ from gemulator.ai.checkmate.analysis import ENDGAME_SCORE
 from gemulator.ai.runtime import explain_action
 from gemulator.compat import Event, Lock, OrderedDict, deepcopy, merge_maps, uuid4
 from gemulator.engine import RuleError, apply_action, default_payment, new_game, score, snapshot
-from gemulator.rules import describe, reserve_needs_return, turn_steps
+from gemulator.rules import describe, public_view, reserve_needs_return, turn_steps
 
 
 class StaleStateError(ValueError):
@@ -186,19 +186,30 @@ class GameStore:
                 "state": self._view(viewer, board=historical, step=step),
             }
 
-    def _actual_operation(self, step):
+    def _actual_operation(self, step, viewer=None):
         if step + 1 >= len(self._turn_ends):
             return None
         first, through = self._turn_ends[step] + 1, self._turn_ends[step + 1]
         before = self._history[first - 1]
         after = self._history[through]
-        return {
+        actual = {
             "step": step + 1,
             "through_step": step + 1,
             "action": deepcopy(self._entries[first]["action"]),
             "followups": [deepcopy(self._entries[i]["action"]) for i in range(first + 1, through + 1)],
             "complete": after["phase"] == "finished" or after["current_player"] != before["current_player"],
         }
+        opening = actual["action"]
+        if viewer is not None and actual["complete"] and opening["action"] == "reserve" and reserve_needs_return(before):
+            # Snapshot only what was visible at the return decision. Inline
+            # records have no intermediate history entry, so replay the draw.
+            pending = dict(self._history[first], log=[])
+            if "return_tokens" in opening:
+                draw = {k: v for k, v in opening.items() if k != "return_tokens"}
+                pending = apply_action(dict(before, log=[]), draw, record_log=False)
+            view = snapshot(pending, viewer)
+            actual["return_view"] = view if viewer == before["current_player"] else public_view(view)
+        return actual
 
     def _previous_turn(self, step, current, level):
         if not step or current["phase"] != "action":
@@ -226,6 +237,10 @@ class GameStore:
             if played.get("forced_win"):
                 previous["depth"] = played["checkmate_depth"]
                 return previous
+            reservation_depth = played.get("checkmate", {}).get("reservation_depth")
+            if reservation_depth and "after_return" in previous:
+                previous["depth"] = reservation_depth
+                return previous
         if (step - 1, actor, level) in self._analysis_cache:
             return None
         # Direct jumps and imported games have no preceding analysis cached.
@@ -233,17 +248,12 @@ class GameStore:
         return previous
 
     def _recent_decision(self, step, level, stats, previous):
-        actual = self._actual_operation(step - 1)
-        if actual is None:
-            return None
-        action = actual["action"]
-        if actual["followups"]:
-            action = dict(action, followups=actual["followups"])
+        action = self._display_entry(step)["action"]
         if previous is not None:
             level = previous["level"]
-            combined = previous["stats"].copy()
+            combined = stats.copy()
             for key in ("nodes", "simulations", "elapsed_ms"):
-                value = stats.get(key)
+                value = previous["stats"].get(key)
                 if type(value) is int:
                     prior = combined.get(key)
                     combined[key] = (prior if type(prior) is int else 0) + value
@@ -316,7 +326,7 @@ class GameStore:
                 "input": {
                     "view": snapshot(historical, viewer),
                     "level": level,
-                    "actual_operation": self._actual_operation(step),
+                    "actual_operation": self._actual_operation(step, viewer),
                     "previous_turn": self._previous_turn(step, historical, level),
                 },
             }
@@ -336,7 +346,7 @@ class GameStore:
             # A direct jump may have timed out before the recorded move was
             # proved. Discard estimates for that reply in either seat or level.
             played = result.get("actual_operation")
-            if played and played.get("forced_win"):
+            if played and (played.get("forced_win") or played.get("checkmate", {}).get("reservation_depth")):
                 for key in list(self._analysis_cache):
                     if key[0] == played["step"] and self._analysis_cache[key]["win_rate"]["method"] == "mcts":
                         del self._analysis_cache[key]

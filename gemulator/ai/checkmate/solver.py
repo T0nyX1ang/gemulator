@@ -1142,7 +1142,13 @@ def _annotated(line):
         if grouped and move["action"] in ("return_tokens", "choose_noble"):
             previous = grouped[-1]["action"]
             if previous["player_id"] == move["player_id"]:
-                grouped[-1]["action"] = dict(previous, followups=list(previous.get("followups", ())) + [move])
+                if move["action"] == "return_tokens":
+                    combined = dict(previous, return_tokens=move["tokens"])
+                    if move.get("followups"):
+                        combined["followups"] = move["followups"]
+                    grouped[-1]["action"] = combined
+                else:
+                    grouped[-1]["action"] = dict(previous, followups=list(previous.get("followups", ())) + [move])
                 continue
         grouped.append(step.copy())
     for step in grouped:
@@ -1334,6 +1340,42 @@ def played_win_steps(previous, plan, limits, check_cancelled):
         return False, search.nodes
 
 
+def _verify_reservation_returns(search, position, result, preferred):
+    """Only certify a fixed repayment when it works for every possible draw."""
+    openings = result["proven_actions"]
+    targets = {
+        (item["action"].get("card_id"), item["action"].get("level")): item
+        for item in openings
+        if item["action"]["action"] == "reserve"
+    }
+    if not targets:
+        return
+    moves = iter_legal_moves(position.board, order=("reserve", "reserve_deck"), combine_reservations=True)
+    candidates = [(move, targets.get((move.get("card_id"), move.get("level")))) for move in moves]
+    played = result.get("preferred_opening", {})
+    preferred_key = move_key(preferred) if played.get("reservation_depth") else None
+    if preferred_key:
+        candidates.sort(key=lambda pair: move_key(pair[0]) != preferred_key)
+    fixed = []
+    try:
+        for move, proof in candidates:
+            if not proof:
+                continue
+            if preferred_key and move_key(move) == preferred_key:
+                verdict = played["status"]
+            else:
+                search.check_time()
+                verdict, _ = yield from search.after_steps(position, move, proof["depth"])
+            if verdict == CHECKMATE:
+                fixed.append({"action": move, "depth": proof["depth"]})
+                proof["fixed"] = True
+    except _Limit:
+        result.update(status=UNKNOWN, reason="time", complete=False)
+    # When different draws need different returns, retain the adaptive proof
+    # for the position, without awarding 100% to an unverified pair.
+    result["proven_actions"] = [item for item in openings if not item.get("fixed")] + fixed
+
+
 def checkmate_steps(
     view,
     attacker=None,
@@ -1346,6 +1388,7 @@ def checkmate_steps(
     jobs=1,
     preferred_action=None,
     ignore_defender_blind=False,
+    combine_reservations=False,
 ):
     """Yield independent root branches and stop at the first proven depth."""
     if not 1 <= min_depth <= max_depth <= 64 or time_limit < 0:
@@ -1380,15 +1423,25 @@ def checkmate_steps(
     if max_depth < 2:
         jobs = 1
     attacking = actor == attacker
+    combine = combine_reservations and attacking and reserve_needs_return(position.board)
     proofs = {}
     preferred_answers, reach_by_depth = {}, {}
     previous_depth = 0
     depths = range(min_depth, max_depth + 1)
     try:
         if attacking and preferred_action is not None:
+            preferred = preferred_action
+            if combine and preferred["action"] == "reserve":
+                preferred = {key: value for key, value in preferred.items() if key not in ("return_tokens", "followups")}
             proofs, preferred_answers, reach_by_depth = yield from _check_preferred(
-                search, position, preferred_action, depths, result
+                search, position, preferred, depths, result
             )
+            if proofs and combine and preferred_action["action"] == "reserve" and preferred_action.get("return_tokens"):
+                # Verify the actual repayment before other openings consume the deadline.
+                played = result["preferred_opening"]
+                played.update(status=UNKNOWN, reservation_depth=played["depth"])
+                verdict, _ = yield from search.after_steps(position, preferred_action, played["depth"])
+                played["status"] = verdict
         for depth in depths:
             previous_depth = result["checked_depth"]
             search.tick()
@@ -1444,6 +1497,8 @@ def checkmate_steps(
     if result["status"] == UNKNOWN and "reason" not in result:
         result["reason"] = "hidden_information"
     result["proven_actions"] = [{"action": item["action"], "depth": item["depth"]} for item in proofs.values()]
+    if combine:
+        yield from _verify_reservation_returns(search, position, result, preferred_action)
     result.update(nodes=search.nodes, elapsed_ms=round((perf_counter() - search.started) * 1000))
     return result
 
