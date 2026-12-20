@@ -187,28 +187,29 @@ function scheduleAI() {
   }
 }
 
-// Georgia's old-style digits have different descenders. Measure once in em
-// so the same baseline works at every card size, including on iPad.
-function measureCardDigits() {
+// Measure Georgia's digit bounds in em so the centering offsets scale with the font.
+function measureCostDigits() {
   const context = document.createElement("canvas").getContext("2d");
   if (!context) return [];
   const size = 100;
   context.font = `600 ${size}px Georgia, serif`;
+  context.textAlign = "center";
   return Array.from("0123456789", (digit) => {
-    const { actualBoundingBoxAscent, actualBoundingBoxDescent } = context.measureText(digit);
-    const baseline = (actualBoundingBoxAscent - actualBoundingBoxDescent) / (2 * size);
-    if (!Number.isFinite(baseline)) return digit;
-    return `<svg aria-hidden="true"><text x="50%" y="50%" dy="${baseline}em" text-anchor="middle">${digit}</text></svg>`;
+    const ink = context.measureText(digit);
+    const x = (ink.actualBoundingBoxLeft - ink.actualBoundingBoxRight) / (2 * size);
+    const y = (ink.actualBoundingBoxAscent - ink.actualBoundingBoxDescent) / (2 * size);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return digit;
+    return `<svg class="cost-number" aria-hidden="true"><text x="50%" y="50%" dx="${x}em" dy="${y}em" text-anchor="middle">${digit}</text></svg>`;
   });
 }
 
-const cardDigits = measureCardDigits();
+const costDigits = measureCostDigits();
 
-function costChips(cost, { card = false, bonus = false } = {}) {
+function costChips(cost, { centered = false, bonus = false } = {}) {
   return TOKEN_COLORS.filter((c) => cost[c] > 0)
     .map(
       (c) =>
-        `<span class="cost-chip" data-color="${c}" style="${gemStyle(c)}" title="${GEMS[c].name}${bonus ? "永久加成" : ""} ×${cost[c]}" aria-label="${GEMS[c].name}${bonus ? "永久加成" : ""} ${cost[c]} ${bonus ? "个" : "枚"}">${card ? cardDigits[cost[c]] ?? cost[c] : cost[c]}</span>`,
+        `<span class="cost-chip" data-color="${c}" style="${gemStyle(c)}" title="${GEMS[c].name}${bonus ? "永久加成" : ""} ×${cost[c]}" aria-label="${GEMS[c].name}${bonus ? "永久加成" : ""} ${cost[c]} ${bonus ? "个" : "枚"}">${centered ? costDigits[cost[c]] ?? cost[c] : cost[c]}</span>`,
     )
     .join("");
 }
@@ -304,7 +305,7 @@ function ratingMarkup(id, deck = false) {
 function purchaseCostMarkup(cost, recommended) {
   if (!cost) return "";
   const title = recommended ? "购买方案" : "永久加成抵扣后的费用";
-  const contents = total(cost) ? costChips(cost) : '<span class="detail-caption">无需支付宝石</span>';
+  const contents = total(cost) ? costChips(cost, { centered: true }) : '<span class="detail-caption">无需支付宝石</span>';
   return `<div class="detail-section-label">${title}</div><div class="detail-costs">${contents}</div>`;
 }
 
@@ -321,7 +322,7 @@ function refreshRatingBadges() {
       ),
     );
   document
-    .querySelectorAll("#market .deck[data-level]")
+    .querySelectorAll("#market .deck[data-level], #card-detail .deck[data-level]")
     .forEach((element) =>
       element.insertAdjacentHTML(
         "beforeend",
@@ -367,7 +368,7 @@ function cardMarkup(
   return `<${tag} class="gem-card" data-card-id="${card.id}" data-bonus="${card.bonus}" style="${gemStyle(card.bonus)}" ${interactive ? `${publicView ? "data-public-card" : "data-card"}="${card.id}" aria-label="${description}"` : ""}>
     <span class="card-top"><span class="card-points"><strong>${card.points}</strong><small>声望</small></span><span class="card-bonus" title="${GEMS[card.bonus].name}永久加成">${gemIcon(card.bonus)}</span></span>
     <span class="card-center"><span class="card-level">LEVEL ${["", "Ⅰ", "Ⅱ", "Ⅲ"][card.level]}</span>${buyableMarker(card.id)}</span>
-    <span class="card-cost">${costChips(card.cost, { card: true })}</span>
+    <span class="card-cost">${costChips(card.cost, { centered: true })}</span>
     ${ratingMarkup(card.id)}
   </${tag}>`;
 }
@@ -384,7 +385,7 @@ function nobleMarkup(noble, choice = false) {
     .join("、");
   return `<${tag} class="noble${missing === 0 ? " eligible" : ""}${choice ? " noble-choice" : ""}" title="来访条件：${requirements}；获得 3 点声望。" ${choice ? `data-noble="${noble.id}"` : ""}>
     <div class="noble-header"><span class="noble-name">${icon("crown")}${escapeHTML(noble.name)}</span><span class="noble-points"><strong>3</strong><span>声望</span></span></div>
-    <div class="noble-cost">${costChips(noble.requirements, { bonus: true })}</div>
+    <div class="noble-cost">${costChips(noble.requirements, { centered: true, bonus: true })}</div>
     <div class="noble-progress">${missing === 0 ? "已满足来访条件" : `还需 ${missing} 个永久加成`}</div>
   </${tag}>`;
 }
@@ -415,11 +416,11 @@ function renderPlayers() {
       return `<section class="player-panel${active ? " active" : ""}" data-player="${player.id}" aria-label="${escapeHTML(player.name)}的信息">
       ${active ? '<span class="turn-tag">当前回合</span>' : winner ? '<span class="turn-tag">获胜者</span>' : ""}
       <div class="player-top"><span class="avatar">${player.id === 0 ? "Ⅰ" : "Ⅱ"}</span><div><div class="player-name">${escapeHTML(player.name)}</div><div class="player-position">${state.controllers?.[player.id] === "ai" ? "AI · " : ""}${player.id === 0 ? "先手商人" : "后手商人"}</div></div></div>
-      <div class="player-score"><span class="score-value"><strong>${player.score}</strong><span class="score-denominator"> / 15</span><span class="prestige-label">声望</span></span><button class="text-button collection-button" data-collection="${player.id}">发展卡 ${player.card_count} 张 ↗</button></div><div class="score-track"><span style="width:${Math.min(100, (player.score / 15) * 100)}%"></span></div>
+      <div class="player-score"><span class="score-value"><strong>${player.score}</strong><span class="score-denominator"> / 15</span><span class="prestige-label">声望</span></span></div><div class="score-track"><span style="width:${Math.min(100, (player.score / 15) * 100)}%"></span></div>
       <div class="player-resources"><div class="colored-resources"><div class="mini-label"><span>永久加成</span><span>悬停查看</span></div><div class="bonus-row">${COLORS.map((c) => `<button class="bonus-box" data-color="${c}" data-bonus-color="${c}" data-bonus-player="${player.id}" style="${gemStyle(c)}" aria-label="${escapeHTML(player.name)}的${GEMS[c].name}永久加成 ${player.bonuses[c]}，查看已购卡牌" aria-expanded="false" aria-controls="bonus-cards-popover"><span class="bonus-value">${player.bonuses[c]}</span></button>`).join("")}</div>
       <div class="mini-label"><span>持有宝石</span><span>${total(player.tokens)} / 10</span></div><div class="token-row">${COLORS.map((c) => `<span class="small-token" data-token-color="${c}" style="${gemStyle(c)}" title="${GEMS[c].name} ${player.tokens[c]} 枚"><span class="coin">${gemIcon(c)}</span><span>${player.tokens[c]}</span></span>`).join("")}</div></div><div class="player-gold small-token" data-token-color="gold" style="${gemStyle("gold")}" title="黄金 ${player.tokens.gold} 枚"><span class="gold-label">黄金</span><span class="coin">${gemIcon("gold")}</span><span>${player.tokens.gold}</span></div></div>
       <div class="player-reservations"><div class="mini-label"><span>预留卡牌</span><span>${player.reserved.length} / 3</span></div><div class="player-reserved-cards">${reservedMarkup(player)}</div></div>
-      ${player.nobles.length ? `<div class="noble-owned">${icon("crown")}已获 ${player.nobles.length} 位贵族来访</div>` : ""}
+      <div class="player-footer"><div class="noble-owned">${player.nobles.length ? `${icon("crown")}已获 ${player.nobles.length} 位贵族来访` : ""}</div><button class="text-button collection-button" data-collection="${player.id}">发展卡 ${player.card_count} 张<span class="collection-arrow" aria-hidden="true"> ↗</span></button></div>
     </section>`;
     })
     .join("");
@@ -781,23 +782,20 @@ function renderLog() {
     .reverse()
     .map((entry) => {
       const selected = replay?.step === entry.step;
+      const opening = selected && replay.stage === "return";
       const name = entry.player_id === null ? "" : `<span class="activity-name">${escapeHTML(current.players[entry.player_id].name)}</span> · `;
       function row(message, part, active) {
         const label = part === "opening" ? " · 预留" : part === "return" ? " · 退币" : "";
         return `<div class="activity-line"><button class="activity-number" data-replay-step="${entry.step}" data-replay-part="${part}" aria-label="${canJump ? "复盘操作" : "操作"} ${entry.step}${label}" ${canJump ? "" : 'disabled title="对局结束后可跳转复盘"'} ${active ? 'aria-current="step"' : ""}>${String(entry.step).padStart(2, "0")}</button><span>${name}${escapeHTML(message)}</span></div>`;
       }
       const rows = entry.parts
-        ? row(entry.parts.slice(1).join("\n"), "return", selected)
-          + row(entry.parts[0], "opening", false)
+        ? row(entry.parts.slice(1).join("\n"), "return", selected && !opening)
+          + row(entry.parts[0], "opening", opening)
         : row(entry.message, "turn", selected);
       return `<li class="${selected ? "selected-operation" : ""}">${rows}</li>`;
     })
     .join("");
   requestAnimationFrame(sizeTable);
-}
-
-function turnMessage(entry) {
-  return entry.parts?.join("\n") ?? entry.message;
 }
 
 function sizeTable() {
@@ -841,8 +839,9 @@ function renderReplayControls() {
     !replay.playing && (replay.loading || atEnd);
   $("#replay-play").textContent = replay.playing ? "暂停回放" : "自动回放";
   const entry = liveState.log[replay.step];
+  // The return-phase board already shows the reservation, but the tokens are still held.
   $("#replay-operation").textContent = entry
-    ? `${entry.player_id === null ? "" : `${liveState.players[entry.player_id].name} · `}${returning ? entry.parts?.[0] ?? entry.message : turnMessage(entry)}`
+    ? `${entry.player_id === null ? "" : `${liveState.players[entry.player_id].name} · `}${entry.parts?.[returning ? 0 : 1] ?? entry.message}`
     : "";
   renderReplayAnalysis();
 }
@@ -906,8 +905,8 @@ function renderReplayMoves() {
   const player = entry ? liveState.players[entry.player_id].name : "";
   playerRow.hidden = !entry;
   if (entry) {
-    const message = returning ? entry.parts?.slice(1).join("\n") : entry.parts?.[0];
-    renderReplayMove(playerRow, player, message ?? entry.message, actual);
+    const message = returning ? entry.parts?.[1] ?? actual?.explanation ?? "" : entry.parts?.[0] ?? entry.message;
+    renderReplayMove(playerRow, player, message, actual);
   }
   bestRow.hidden = !analysis;
   if (analysis) {
@@ -1642,7 +1641,7 @@ function openPublicCard(cardId) {
   payment = {};
   $("#card-dialog .dialog-feedback")?.remove();
   $("#card-detail").innerHTML =
-    `<p class="eyebrow">RESERVED CARD</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><p class="detail-caption">${escapeHTML(card.description)}</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div id="card-purchase-cost"></div><p class="detail-caption">由${escapeHTML(owner.name)}公开预留，仅预留者可以购买。</p>`;
+    `<p class="eyebrow">RESERVED CARD</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div id="card-purchase-cost"></div><p class="detail-caption">由${escapeHTML(owner.name)}公开预留，仅预留者可以购买。</p>`;
   showDialog("#card-dialog");
 }
 
@@ -1660,7 +1659,7 @@ function openCard(cardId) {
   const isReserved = player.reserved.some((item) => item.id === card.id);
   const hasGold = player.tokens.gold > 0;
   $("#card-detail").innerHTML =
-    `<p class="eyebrow">${isReserved ? "YOUR RESERVED CARD" : "A NEW OPPORTUNITY"}</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><p class="detail-caption">${escapeHTML(card.description)}</p><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div id="card-purchase-cost"></div>
+    `<p class="eyebrow">${isReserved ? "YOUR RESERVED CARD" : "A NEW OPPORTUNITY"}</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div id="card-purchase-cost"></div>
     ${canBuy ? `<div class="detail-section-label">本次支付${hasGold ? " · 可调整黄金的使用方式" : ""}</div><div class="payment-grid">${TOKEN_COLORS.map((c) => `<label class="payment-control" style="${gemStyle(c)}"><span class="coin">${gemIcon(c)}</span><span>${GEMS[c].name}</span><input type="number" data-payment="${c}" aria-label="支付${GEMS[c].name}数量" min="0" max="${c === "gold" ? player.tokens.gold : Math.min(card.discounted_cost[c], player.tokens[c])}" value="${payment[c]}" ${c === "gold" || !hasGold ? "readonly" : ""}></label>`).join("")}</div><p id="payment-note" class="payment-note">${hasGold ? "减少某色支付数量，系统会用等量黄金补足。" : "费用已自动扣除永久加成。"}</p>` : '<p class="detail-caption">目前宝石不足。先收集宝石，或预留这张卡牌。</p>'}
     <div class="detail-actions"><button id="card-reserve" class="button outline" ${canReserve ? "" : "disabled"}>${isReserved ? "已经预留" : player.reserved.length >= 3 ? "预留已满" : "预留卡牌"}</button><button id="card-buy" class="button primary" ${canBuy ? "" : "disabled"}>${canBuy ? "确认购买" : "暂不可购买"}${icon("arrow")}</button></div>`;
   if (replay) {
