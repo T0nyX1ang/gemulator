@@ -1751,18 +1751,20 @@ function openCard(cardId) {
   focusedCard = card;
   $("#card-dialog .dialog-feedback")?.remove();
   const canBuy =
-    !pendingTake && !pendingPurchase && state.phase === "action" && state.legal_actions.buy.includes(card.id);
+    !pendingTake && (!pendingPurchase || pendingPurchase.card.id === card.id) &&
+    state.phase === "action" && state.legal_actions.buy.includes(card.id);
+  const buyLabel = canBuy ? (pendingPurchase ? "确认购买" : "选择支付宝石") : "暂不可购买";
   const canReserve =
     !pendingTake && !pendingPurchase && state.phase === "action" && state.legal_actions.reserve.includes(card.id);
   const player = state.players[state.viewer];
   const isReserved = player.reserved.some((item) => item.id === card.id);
   const caption = replay ? "复盘模式仅供查看，返回当前牌桌后可继续对局。" :
-    pendingTake ? "请先确认归还或撤回拿取。" : pendingPurchase ? "请先确认支付或撤回购买。" :
-    !canBuy ? "目前宝石不足。先收集宝石，或预留这张卡牌。" : "";
+    pendingTake ? "请先确认归还或撤回拿取。" : canBuy ? "" :
+    pendingPurchase ? "请先确认支付或撤回购买。" : "目前宝石不足。先收集宝石，或预留这张卡牌。";
   $("#card-detail").innerHTML =
     `<p class="eyebrow">${isReserved ? "YOUR RESERVED CARD" : "A NEW OPPORTUNITY"}</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div id="card-purchase-cost"></div>
     ${caption ? `<p class="detail-caption">${caption}</p>` : ""}
-    ${replay ? "" : `<div class="detail-actions"><button id="card-reserve" class="button outline" ${canReserve ? "" : "disabled"}>${isReserved ? "已经预留" : player.reserved.length >= 3 ? "预留已满" : "预留卡牌"}</button><button id="card-buy" class="button primary" ${canBuy ? "" : "disabled"}>${canBuy ? "确认购买" : "暂不可购买"}${icon("arrow")}</button></div>`}`;
+    ${replay ? "" : `<div class="detail-actions"><button id="card-reserve" class="button outline" ${canReserve ? "" : "disabled"}>${isReserved ? "已经预留" : player.reserved.length >= 3 ? "预留已满" : "预留卡牌"}</button><button id="card-buy" class="button primary" ${canBuy ? "" : "disabled"}>${buyLabel}${icon("arrow")}</button></div>`}`;
   showDialog("#card-dialog");
 }
 
@@ -1784,6 +1786,12 @@ function beginPurchase() {
   lastTakeColor = null;
   $("#card-dialog").close();
   render();
+}
+
+function confirmPurchase() {
+  if (!pendingPurchase) return;
+  const { card, payment } = pendingPurchase;
+  act({ action: "buy", card_id: card.id, payment });
 }
 
 function renderTokenSelection(button, selector) {
@@ -2078,9 +2086,7 @@ document.addEventListener("click", (event) => {
     else resetActionSelection();
     render();
   } else if (button.id === "purchase-confirm") {
-    if (!pendingPurchase) return;
-    const { card, payment } = pendingPurchase;
-    act({ action: "buy", card_id: card.id, payment });
+    confirmPurchase();
   } else if (button.dataset.returnColor) {
     const color = button.dataset.returnColor;
     const preview = returnPreview();
@@ -2111,9 +2117,10 @@ document.addEventListener("click", (event) => {
     });
   else if (button.id === "card-reserve")
     act({ action: "reserve", card_id: focusedCard.id });
-  else if (button.id === "card-buy")
-    beginPurchase();
-  else if (button.dataset.noble)
+  else if (button.id === "card-buy") {
+    if (pendingPurchase && pendingPurchase.card.id === focusedCard?.id) confirmPurchase();
+    else beginPurchase();
+  } else if (button.dataset.noble)
     act({ action: "choose_noble", noble_id: button.dataset.noble });
   else if (button.id === "pass-button") act({ action: "pass" });
   else if (button.dataset.collection !== undefined) {
