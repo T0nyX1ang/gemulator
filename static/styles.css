@@ -850,7 +850,7 @@ select:focus-visible {
 }
 
 .gem-card.is-purchase-selected::before {
-  border: max(2px, 2.5cqw) solid var(--card-accent, var(--gem));
+  border: max(2px, 2.5cqw) solid var(--card-selected-accent, var(--card-accent, var(--gem)));
 }
 
 .gem-card:hover {
@@ -2924,8 +2924,27 @@ select:focus-visible {
   --card-accent: #b5c3cc;
 }
 
+:root[data-theme="dark"] .gem-card[data-bonus="white"] {
+  --card-selected-accent: #f5f7fa;
+}
+
 .gem-card[data-bonus="white"] .card-bonus {
   color: #647c89;
+}
+
+.gem-card[data-bonus="black"] {
+  --card-accent: #56616b;
+  --card-selected-accent: #39434d;
+  --onyx-edge: var(--card-accent);
+}
+
+:root[data-theme="dark"] .gem-card[data-bonus="black"] {
+  --card-accent: #858f9a;
+  --card-selected-accent: #a4afbb;
+}
+
+.gem-card[data-bonus="black"]:hover {
+  --card-stroke: var(--card-accent);
 }
 
 .cost-chip[data-color] {
