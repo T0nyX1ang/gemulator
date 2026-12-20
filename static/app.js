@@ -251,6 +251,7 @@ function actionWinRate(item) {
 function replayRating(id, deck = false) {
   if (
     !replay ||
+    replay.stage === "return" ||
     replay.loading ||
     replay.playing ||
     !showReplayScores ||
@@ -548,8 +549,27 @@ function confirmTake() {
 }
 
 function openPendingReturn() {
-  if (replay || state?.phase !== "return_tokens" || isAITurn()) return;
+  if (replay || state?.phase !== "return_tokens" || isAITurn() || isReservationReturn()) return;
   openReturnDialog({ action: "return_tokens" }, state.players[state.current_player].tokens, state.tokens_to_return);
+}
+
+function isReservationReturn() {
+  return state?.phase === "return_tokens" && state.log.at(-1)?.action?.action === "reserve";
+}
+
+function renderReservationReturn(body) {
+  const held = state.players[state.current_player].tokens;
+  const choices = TOKEN_COLORS.map((color) => {
+    const selected = Boolean(selectedTokens[color]);
+    const name = color === "gold" ? "金币" : GEMS[color].name;
+    return `<button class="bank-token${selected ? " is-selected" : ""}" data-reservation-return="${color}" style="${gemStyle(color)}" ${held[color] ? "" : "disabled"} aria-pressed="${selected}" aria-label="选择归还${name}">
+      <span class="coin">${gemIcon(color)}</span><span class="bank-name">${name}</span><span class="bank-quantity">持有 ${held[color]}</span>
+    </button>`;
+  }).join("");
+  body.className = "action-body take-action";
+  body.innerHTML = `<div class="bank-grid">${choices}</div>
+    <div class="take-footer"><div class="selection-summary">请选择归还 ${state.tokens_to_return} 枚宝石</div>
+    <button id="reservation-return-confirm" class="button primary take-button" ${total(selectedTokens) === state.tokens_to_return ? "" : "disabled"}>确认归还 ${icon("arrow")}</button></div>`;
 }
 
 function openReturnDialog(command, held, excess) {
@@ -572,22 +592,14 @@ function renderTakeReturn() {
   if (!pendingAction) return;
   const { command, held, excess } = pendingAction;
   const taking = command.action === "take";
-  const last = state.log.at(-1)?.action;
-  const reserved = !taking && last?.action === "reserve" && last.level
-    ? state.players[state.current_player].reserved.at(-1)
-    : null;
   const returned = total(plannedReturns);
   const title = taking ? "拿取并归还宝石" : "归还宝石";
-  let caption = taking
+  const caption = taking
     ? `选好归还 ${excess} 枚宝石后，拿取与归还一起执行。`
     : `请选择归还 ${excess} 枚宝石。`;
-  if (reserved?.id) caption = `查看本次盲抽的卡牌，然后选择归还 ${excess} 枚宝石。`;
-  else if (!taking && last?.card_id && last.action === "reserve") caption += "可先返回牌桌查看市场补牌。";
   const preview = taking
     ? `<div class="planned-take"><span>准备拿取</span>${costChips(command.tokens)}</div>`
-    : reserved?.id
-      ? `<div class="return-card-preview">${cardMarkup(reserved, { interactive: false })}</div>`
-      : "";
+    : "";
   $("#take-return-title").textContent = title;
   $("#take-return-dialog [data-close]").setAttribute("aria-label", taking ? "取消拿取" : "返回牌桌");
   $("#take-return-detail").innerHTML =
@@ -734,6 +746,10 @@ function renderAction() {
     renderReplayTakeSelector(body);
     return;
   }
+  if (isReservationReturn() && !isAITurn()) {
+    renderReservationReturn(body);
+    return;
+  }
   if (state.phase !== "action" || isAITurn()) {
     let status;
     if (isAITurn()) {
@@ -763,10 +779,19 @@ function renderLog() {
     `${canJump ? "点击序号复盘" : "对局结束后可点击序号复盘"} · 全部操作可滚动查看`;
   $("#activity").innerHTML = [...current.log]
     .reverse()
-    .map(
-      (entry) =>
-        `<li class="${replay?.step === entry.step ? "selected-operation" : ""}"><button class="activity-number" data-replay-step="${entry.step}" aria-label="${canJump ? "复盘操作" : "操作"} ${entry.step}" ${canJump ? "" : 'disabled title="对局结束后可跳转复盘"'} ${replay?.step === entry.step ? 'aria-current="step"' : ""}>${String(entry.step).padStart(2, "0")}</button><span>${entry.player_id === null ? "" : `<span class="activity-name">${escapeHTML(current.players[entry.player_id].name)}</span> · `}${escapeHTML(turnMessage(entry))}</span></li>`,
-    )
+    .map((entry) => {
+      const selected = replay?.step === entry.step;
+      const name = entry.player_id === null ? "" : `<span class="activity-name">${escapeHTML(current.players[entry.player_id].name)}</span> · `;
+      function row(message, part, active) {
+        const label = part === "opening" ? " · 预留" : part === "return" ? " · 退币" : "";
+        return `<div class="activity-line"><button class="activity-number" data-replay-step="${entry.step}" data-replay-part="${part}" aria-label="${canJump ? "复盘操作" : "操作"} ${entry.step}${label}" ${canJump ? "" : 'disabled title="对局结束后可跳转复盘"'} ${active ? 'aria-current="step"' : ""}>${String(entry.step).padStart(2, "0")}</button><span>${name}${escapeHTML(message)}</span></div>`;
+      }
+      const rows = entry.parts
+        ? row(entry.parts.slice(1).join("\n"), "return", selected)
+          + row(entry.parts[0], "opening", false)
+        : row(entry.message, "turn", selected);
+      return `<li class="${selected ? "selected-operation" : ""}">${rows}</li>`;
+    })
     .join("");
   requestAnimationFrame(sizeTable);
 }
@@ -801,6 +826,8 @@ function renderReplayControls() {
   $("#new-game-button").disabled = Boolean(replay);
   if (!replay) return;
   const last = liveState.history_length;
+  const returning = replay.stage === "return";
+  const atEnd = replay.step >= last && !returning;
   $("#replay-position").textContent =
     `${replay.step === 0 ? "初始局面" : `操作 ${replay.step}`} / ${last}${replay.loading ? " · 加载中" : ""}`;
   $("#replay-range").max = last;
@@ -809,13 +836,13 @@ function renderReplayControls() {
   $("#replay-first").disabled = $("#replay-prev").disabled =
     replay.loading || replay.step === 0;
   $("#replay-next").disabled = $("#replay-last").disabled =
-    replay.loading || replay.step >= last;
+    replay.loading || atEnd;
   $("#replay-play").disabled =
-    !replay.playing && (replay.loading || replay.step >= last);
+    !replay.playing && (replay.loading || atEnd);
   $("#replay-play").textContent = replay.playing ? "暂停回放" : "自动回放";
   const entry = liveState.log[replay.step];
   $("#replay-operation").textContent = entry
-    ? `${entry.player_id === null ? "" : `${liveState.players[entry.player_id].name} · `}${turnMessage(entry)}`
+    ? `${entry.player_id === null ? "" : `${liveState.players[entry.player_id].name} · `}${returning ? entry.parts?.[0] ?? entry.message : turnMessage(entry)}`
     : "";
   renderReplayAnalysis();
 }
@@ -864,8 +891,9 @@ function replayActualNote(actual, best) {
 function renderReplayMoves() {
   renderWinRate();
   const box = $("#replay-moves");
+  const returning = replay?.stage === "return";
   const available = replay && showReplayScores && !replay.loading && state.phase !== "finished";
-  const entry = available && liveState.log[replay.step + 1];
+  const entry = available && liveState.log[returning ? replay.step : replay.step + 1];
   const analysis = available && !replay.playing && replay.analysisStatus === "ready" ? replay.analysis : null;
   box.hidden = !entry && !analysis;
   if (box.hidden) return;
@@ -873,12 +901,13 @@ function renderReplayMoves() {
   const playerRow = $("#replay-actual");
   const bestRow = $("#replay-score-best");
   const played = entry && analysis?.actual_operation?.step === entry.step ? analysis.actual_operation : null;
-  const actual = played?.opening ?? played;
-  const recommendation = analysis?.recommendation;
+  const actual = returning ? analysis?.return_decision?.actual : played?.opening ?? played;
+  const recommendation = returning ? analysis?.return_decision?.recommendation : analysis?.recommendation;
   const player = entry ? liveState.players[entry.player_id].name : "";
   playerRow.hidden = !entry;
   if (entry) {
-    renderReplayMove(playerRow, player, entry.parts?.[0] ?? entry.message, actual);
+    const message = returning ? entry.parts?.slice(1).join("\n") : entry.parts?.[0];
+    renderReplayMove(playerRow, player, message ?? entry.message, actual);
   }
   bestRow.hidden = !analysis;
   if (analysis) {
@@ -887,24 +916,6 @@ function renderReplayMoves() {
   const note = $("#replay-move-note");
   note.textContent = replayActualNote(actual, recommendation);
   note.hidden = !note.textContent;
-
-  const returned = analysis?.return_decision;
-  const returnBox = $("#replay-return-moves");
-  returnBox.hidden = !entry?.parts;
-  if (!returnBox.hidden) {
-    const card = returned?.revealed_card;
-    const reveal = card ? ` · ${entry.action.level ? "盲抽" : "补牌"} ${card}` : "";
-    $("#replay-return-heading").textContent = `预留后的退币${reveal}`;
-    renderReplayMove($("#replay-return-actual"), player, entry.parts.slice(1).join("\n"), returned?.actual);
-    const bestReturn = $("#replay-return-best");
-    bestReturn.hidden = !returned;
-    if (returned) {
-      renderReplayMove(bestReturn, "AI 建议", returned.recommendation.explanation, returned.recommendation);
-    }
-    const returnNote = $("#replay-return-note");
-    returnNote.textContent = replayActualNote(returned?.actual, returned?.recommendation);
-    returnNote.hidden = !returnNote.textContent;
-  }
 }
 
 function checkmateStepText({ action, explanation, reveal, parts }) {
@@ -991,10 +1002,17 @@ function renderReplayAnalysis() {
     return;
   }
   if (replay.analysisStatus !== "ready") {
-    status.textContent = `${$("#replay-ai-level").selectedOptions[0].textContent} · 正在评估卡牌、宝石与盲抽选项…`;
+    status.textContent = `${$("#replay-ai-level").selectedOptions[0].textContent} · ${replay.stage === "return" ? "正在评估退币方案…" : "正在评估卡牌、宝石与盲抽选项…"}`;
     return;
   }
   const analysis = replay.analysis;
+  if (replay.stage === "return") {
+    const count = analysis.stats.return_simulations;
+    status.textContent = count
+      ? `${AI_LEVEL_NAMES[analysis.level]} · 退币 · ${count} 次模拟${analysis.cached ? " · 已缓存" : ""}`
+      : "当前没有退币评分。";
+    return;
+  }
   const visited = analysis.actions.filter((item) => item.visits > 0).length;
   const returnSearch = analysis.stats.return_simulations
     ? ` + ${analysis.stats.return_simulations} 次独立退币模拟`
@@ -1041,7 +1059,7 @@ function scheduleReplayAnalysis() {
   replay.analysisStatus = "loading";
   renderReplayAnalysis();
   const context = replay,
-    step = replay.step,
+    step = replayAnalysisStep(),
     level = replayAILevel,
     request = ++replayAnalysisRequest;
   replayAnalysisTimer = setTimeout(async () => {
@@ -1064,7 +1082,7 @@ function scheduleReplayAnalysis() {
       if (
         replay !== context ||
         request !== replayAnalysisRequest ||
-        replay.step !== step ||
+        replayAnalysisStep() !== step ||
         replay.playing
       )
         return;
@@ -1098,7 +1116,7 @@ function renderWinRate() {
   box.hidden = true;
   box.textContent = "";
   if (!replay || !showReplayScores || replay.loading || replay.playing) return;
-  let rate = replay.analysis?.win_rate;
+  let rate = replay.stage === "return" ? replay.analysis?.return_decision?.win_rate : replay.analysis?.win_rate;
   if (state.phase === "finished") {
     rate = {
       method: "terminal",
@@ -1138,13 +1156,29 @@ function exitReplay() {
   scheduleAI();
 }
 
-async function seekReplay(step, { keepPlaying = false } = {}) {
+function replayAnalysisStep() {
+  return replay.step - Number(replay.stage === "return");
+}
+
+function advanceReplay(direction, keepPlaying = false) {
+  const { step, stage } = replay;
+  if (stage === "return") {
+    return seekReplay(direction > 0 ? step : step - 1, { keepPlaying });
+  }
+  const turn = direction > 0 ? step + 1 : step;
+  if (liveState.log[turn]?.parts) return seekReplay(turn, { stage: "return", keepPlaying });
+  return seekReplay(step + direction, { keepPlaying });
+}
+
+async function seekReplay(step, { stage = null, keepPlaying = false } = {}) {
   if (!replay) return;
-  invalidateReplayAnalysis();
+  const target = Math.max(0, Math.min(liveState.history_length, step));
+  const reuse = !replay.loading && !keepPlaying && replayAnalysisStep() === target - Number(stage === "return")
+    && ["loading", "ready"].includes(replay.analysisStatus);
+  if (!reuse) invalidateReplayAnalysis();
   if (!keepPlaying) pauseReplay();
   const context = replay;
   const request = ++replayRequest;
-  const target = Math.max(0, Math.min(liveState.history_length, step));
   replay.loading = true;
   replaySelectedTokens = {};
   lastTakeColor = null;
@@ -1157,6 +1191,7 @@ async function seekReplay(step, { keepPlaying = false } = {}) {
       game_id: context.gameId,
       session_id: context.sessionId,
     });
+    if (stage) query.set("stage", stage);
     const result = await api(`/api/replay?${query}`);
     if (replay !== context || replayRequest !== request) return;
     if (
@@ -1169,10 +1204,11 @@ async function seekReplay(step, { keepPlaying = false } = {}) {
     state = result.state;
     context.viewer = state.viewer;
     replay.step = result.step;
+    replay.stage = result.stage ?? null;
     replay.loading = false;
-    if (replay.step >= liveState.history_length) pauseReplay();
+    if (replay.step >= liveState.history_length && !replay.stage) pauseReplay();
     render();
-    scheduleReplayAnalysis();
+    if (!reuse) scheduleReplayAnalysis();
     const activity = $("#activity");
     const selected = activity.querySelector(".selected-operation");
     if (selected) {
@@ -1184,7 +1220,7 @@ async function seekReplay(step, { keepPlaying = false } = {}) {
     }
     if (replay.playing)
       replayTimer = setTimeout(
-        () => seekReplay(replay.step + 1, { keepPlaying: true }),
+        () => advanceReplay(1, true),
         1000,
       );
   } catch (error) {
@@ -1639,7 +1675,7 @@ function openBlindDeck(level) {
   focusedCard = null;
   payment = {};
   $("#card-dialog .dialog-feedback")?.remove();
-  $("#card-detail").innerHTML = `<h2 id="card-modal-title">盲抽 ${level} 级发展卡</h2>
+  $("#card-detail").innerHTML = `<p class="eyebrow">A LEAP OF FAITH</p><h2 id="card-modal-title">盲抽 ${level} 级发展卡</h2>
     <div class="detail-card-preview"><div class="deck" data-level="${level}">${deckFaceMarkup(level)}</div></div>
     ${replay ? "" : `<p class="detail-caption">从牌堆顶部预留一张卡牌，只有你能查看它。${state.bank.gold > 0 ? "同时获得一枚黄金。" : "黄金库存已空，仍可预留。"}</p>
     <div class="detail-actions"><button class="button primary wide" data-blind-confirm="${level}">确认盲抽预留 ${icon("arrow")}</button></div>`}`;
@@ -1877,8 +1913,7 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (button.dataset.replayStep !== undefined) {
-    if (liveState?.phase === "finished")
-      enterReplay(Number(button.dataset.replayStep));
+    if (liveState?.phase === "finished") enterReplay(Number(button.dataset.replayStep));
     return;
   }
   if (button.id === "replay-exit") {
@@ -1890,11 +1925,11 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (button.id === "replay-prev") {
-    seekReplay(replay.step - 1);
+    advanceReplay(-1);
     return;
   }
   if (button.id === "replay-next") {
-    seekReplay(replay.step + 1);
+    advanceReplay(1);
     return;
   }
   if (button.id === "replay-last") {
@@ -1907,7 +1942,7 @@ document.addEventListener("click", (event) => {
       scheduleReplayAnalysis();
     } else {
       replay.playing = true;
-      seekReplay(replay.step + 1, { keepPlaying: true });
+      advanceReplay(1, true);
     }
     renderAction();
     renderReplayControls();
@@ -1944,7 +1979,15 @@ document.addEventListener("click", (event) => {
     openCard(button.dataset.card);
     return;
   }
-  if (button.matches(".bank-token[data-color]")) {
+  if (button.dataset.reservationReturn) {
+    if (replay || !isReservationReturn() || isAITurn()) return;
+    const color = button.dataset.reservationReturn;
+    selectedTokens = selectedTokens[color] ? {} : { [color]: 1 };
+    renderAction();
+  } else if (button.id === "reservation-return-confirm") {
+    if (!replay && isReservationReturn() && !isAITurn() && total(selectedTokens) === state.tokens_to_return)
+      act({ action: "return_tokens", tokens: selectedTokens });
+  } else if (button.matches(".bank-token[data-color]")) {
     selectedTokens = selectTakeToken(selectedTokens, color, consecutive && canTakePair(color));
     renderAction();
   } else if (button.id === "clear-selection") {

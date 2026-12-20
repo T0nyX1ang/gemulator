@@ -12,7 +12,7 @@ uv run --no-dev --extra speedup python main.py
 
 默认人类先手、AI 后手。新建对局时可切换对战模式。点击“AI 走一步”或“开始自动对局”控制 AI。每个 AI 席位的思考强度都能随时修改，正在进行的计算会按新强度重启。
 
-预留后若持有超过 10 枚宝石，可以先查看自己的盲抽牌或市场补牌，再选择归还哪枚宝石。AI 也在看到实际抽牌结果后选择归还。牌桌记事、AI 行为和复盘分别显示预留与退币，两项共用一个回合编号。选择贵族仍计入同一回合。录像继续保留分步记录，也能读取预留中已包含 `return_tokens` 的记录。
+预留后若持有超过 10 枚宝石，可以先在玩家预留区查看自己的盲抽牌，或在市场查看补牌，再在回合操作区选择归还哪枚宝石。AI 也会根据翻牌后的局面选择退币。牌桌记事的预留和退币各占一行，共用一个操作编号。复盘用「下一步」进入同编号的退币界面，查看翻牌后尚未退币的牌桌和对应建议。选择贵族仍计入同一回合。录像继续保留分步记录，也能读取预留中已包含 `return_tokens` 的记录。
 
 点击“复盘”可逐步查看牌桌记事。开启评分后，可查看当前局面的胜率，以及实际操作、购牌、预留、盲抽和换币组合的搜索估值。当前视角已证明一方必胜时，该方胜率显示为 100%，终局显示实际结果。导入记录时若有进行中的对局，须确认覆盖。导入后会自动进入复盘。
 
@@ -198,8 +198,8 @@ AI 从当前行动方视角先做一步必胜检查。先手触发终局后，�
 | 方法与路径 | 参数 |
 | --- | --- |
 | `GET /api/state` | 可选 `viewer`（`0` 或 `1`） |
-| `GET /api/replay` | `step` 从 `0` 开始，可选 `viewer`、`game_id`、`session_id` |
-| `GET /api/replay-analysis` | 同复盘接口，另可传 `level`、`request_id`，`mode` 默认为 `actions`。返回 `root_value`、`win_rate`、`actions`、`recommendation`、`actual_operation` 和 `checkmate.attack`。动作结果包含 `q`、`win_probability` 和 `visits`。预留并退币时，`actual_operation.opening` 给出翻牌前的实战预留评分，`return_decision` 给出翻牌后的实战退法、AI 推荐和可见的新牌。预留目标的模拟退法列在 `actions[].return_options`，实战翻牌后的独立搜索结果列在顶层 `return_options`，模拟次数见 `stats.return_simulations` |
+| `GET /api/replay` | `step` 从 `0` 开始，可选 `viewer`、`game_id`、`session_id`。传入 `stage=return` 查看该编号预留后、归还前的局面 |
+| `GET /api/replay-analysis` | 接受 `step`、`viewer`、`game_id`、`session_id`、`level`、`request_id`，`mode` 默认为 `actions`。返回 `root_value`、`win_rate`、`actions`、`recommendation`、`actual_operation` 和 `checkmate.attack`。动作结果包含 `q`、`win_probability` 和 `visits`。预留并退币时，`actual_operation.opening` 给出翻牌前的实战预留评分，`return_decision` 给出翻牌后的实战退法、AI 推荐、当前胜率和可见的新牌。预留目标的模拟退法列在 `actions[].return_options`，实战翻牌后的独立搜索结果列在顶层 `return_options`，模拟次数见 `stats.return_simulations` |
 | `POST /api/actions` | `revision`、`player_id`、`action`，以及行动所需的 `tokens`、`card_id`、`level`、`payment`、`noble_id` 或 `return_tokens` |
 | `POST /api/new-game` | `revision`，可选 `names`、`controllers`、`seed`、`ai_levels`。`null` 或省略种子时使用系统随机源 |
 | `POST /api/ai-step` | `revision`，可选 `automatic`（仅在自动对局启用后落子）和 `ignore_defender_blind`（默认 `true`，传入 `false` 使用严格验证） |

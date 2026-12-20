@@ -180,16 +180,40 @@ class GameStore:
             raise RuleError("复盘操作序号不存在。")
         return dict(self._history[self._turn_ends[step]], log=[])
 
-    def replay(self, step=0, viewer=None, game_id=None, session_id=None):
+    def _reservation_return_board(self, first):
+        before = self._history[first - 1]
+        opening = self._entries[first]["action"]
+        if opening["action"] != "reserve" or not reserve_needs_return(before):
+            return None
+        if "return_tokens" not in opening:
+            return dict(self._history[first], log=[])
+        draw, _ = reservation_parts(opening)
+        return apply_action(dict(before, log=[]), draw, record_log=False)
+
+    def replay(self, step=0, viewer=None, game_id=None, session_id=None, *, stage=None):
         with self._lock:
             historical = self._history_board(step, game_id, session_id)
-            return {
+            if stage == "return":
+                first = self._turn_ends[step - 1] + 1 if step else 0
+                pending = self._reservation_return_board(first) if first else None
+                if pending is None:
+                    raise RuleError("此操作没有预留后的退币阶段。")
+                historical = pending
+            view = self._view(viewer, board=historical, step=step)
+            result = {
                 "step": step,
                 "total_steps": len(self._turn_ends) - 1,
                 "game_id": self._game["id"],
                 "session_id": self._session_id,
-                "state": self._view(viewer, board=historical, step=step),
+                "state": view,
             }
+            if stage == "return":
+                entry = self._entries[first]
+                opening = entry["action"]
+                opening = {key: value for key, value in opening.items() if key != "return_tokens"}
+                view["log"][-1] = dict(entry, step=step, action=opening, message=describe(opening, self._history[first - 1]))
+                result["stage"] = stage
+            return result
 
     def _actual_operation(self, step, viewer=None):
         if step + 1 >= len(self._turn_ends):
@@ -204,16 +228,11 @@ class GameStore:
             "followups": [deepcopy(self._entries[i]["action"]) for i in range(first + 1, through + 1)],
             "complete": after["phase"] == "finished" or after["current_player"] != before["current_player"],
         }
-        opening = actual["action"]
-        if viewer is not None and actual["complete"] and opening["action"] == "reserve" and reserve_needs_return(before):
-            # Snapshot only what was visible at the return decision. Inline
-            # records have no intermediate history entry, so replay the draw.
-            pending = dict(self._history[first], log=[])
-            if "return_tokens" in opening:
-                draw = {k: v for k, v in opening.items() if k != "return_tokens"}
-                pending = apply_action(dict(before, log=[]), draw, record_log=False)
-            view = snapshot(pending, viewer)
-            actual["return_view"] = view if viewer == before["current_player"] else public_view(view)
+        if viewer is not None and actual["complete"]:
+            pending = self._reservation_return_board(first)
+            if pending is not None:
+                view = snapshot(pending, viewer)
+                actual["return_view"] = view if viewer == before["current_player"] else public_view(view)
         return actual
 
     def _previous_turn(self, step, current, level):
