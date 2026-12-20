@@ -347,10 +347,8 @@ def analyze_position_steps(
     if view["phase"] == "finished":
         return dict(result, status="finished", win_rate=_win_rate(view))
 
-    public = public_view(view)
-    belief = view if actor == viewer else public
-    public_known = _known_cards(public)
-    known = _known_cards(belief) if actor == viewer else public_known
+    belief = view if actor == viewer else public_view(view)
+    known = _known_cards(belief)
     check = None if cancelled is None else lambda: check_cancelled(cancelled)
     deferred = reserve_needs_return(belief)
     plan = None
@@ -505,18 +503,6 @@ def analyze_position_steps(
     preferred_opening = attack.pop("preferred_opening", None)
     if preferred_opening is not None and result["actual_operation"] is not None:
         result["actual_operation"]["checkmate"] = preferred_opening
-    if not forced_loss and not proofs and known != public_known:
-        # Keep the position estimate the same from both seats. Candidate Qs still use the actor's hand.
-        public_tree = _search(model, level)
-        public_floor = None
-        if floor is not None and actual_operation is not None:
-            card = actual_operation["action"].get("card_id")
-            if card is None or card in public_known:
-                public_floor = floor
-        public_decision = public_tree.search(public, cancelled=cancelled, greedy=True, root_visit_floor=public_floor).decision
-        root_value = public_tree.root_value()
-        stats["public_simulations"] = public_decision.stats["simulations"]
-        stats["nodes"] += stats["public_simulations"]
     result["root_value"] = root_value
     result["win_rate"] = _win_rate(view, root_value, attack=attack, forced_loss=forced_loss)
     stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
