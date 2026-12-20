@@ -23,6 +23,7 @@ from gemulator.rules import (
     iter_legal_moves,
     position_from_decks,
     public_view,
+    reservation_parts,
     reservations,
     reserve_needs_return,
     unseen_cards_by_level,
@@ -1156,7 +1157,11 @@ def _annotated(line):
         payment = step.pop("payment", None)
         if payment is not None:
             move = dict(move, payment=payment)
-        step["explanation"] = describe_action(move, gold=step.pop("gold", False))
+        gold = step.pop("gold", False)
+        step["explanation"] = describe_action(move, gold=gold)
+        if move["action"] == "reserve" and move.get("return_tokens"):
+            opening, reply = reservation_parts(move)
+            step["parts"] = [describe_action(opening, gold=gold), describe_action(reply)]
     return grouped
 
 

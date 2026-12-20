@@ -353,3 +353,12 @@ def describe(move, board):
             payment = default_payment(player, cid)
         move = dict(move, payment=payment)
     return describe_action(move, gold=board["bank"]["gold"] > 0)
+
+
+def reservation_parts(move):
+    """Separate the two decisions of a reservation with a token return."""
+    opening = {key: value for key, value in move.items() if key not in ("return_tokens", "followups")}
+    reply = {"action": "return_tokens", "player_id": move["player_id"], "tokens": move["return_tokens"]}
+    if move.get("followups"):
+        reply["followups"] = move["followups"]
+    return opening, reply

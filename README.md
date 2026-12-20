@@ -12,7 +12,7 @@ uv run --no-dev --extra speedup python main.py
 
 默认人类先手、AI 后手。新建对局时可切换对战模式。点击“AI 走一步”或“开始自动对局”控制 AI。每个 AI 席位的思考强度都能随时修改，正在进行的计算会按新强度重启。
 
-预留后若持有超过 10 枚宝石，可以先查看自己的盲抽牌或市场补牌，再选择归还哪枚宝石。AI 也在看到实际抽牌结果后选择归还。牌桌记事、AI 行为和复盘将预留与归还合并显示，选择贵族仍计入同一回合。录像继续保留分步记录，也能读取预留中已包含 `return_tokens` 的记录。
+预留后若持有超过 10 枚宝石，可以先查看自己的盲抽牌或市场补牌，再选择归还哪枚宝石。AI 也在看到实际抽牌结果后选择归还。牌桌记事、AI 行为和复盘分别显示预留与退币，两项共用一个回合编号。选择贵族仍计入同一回合。录像继续保留分步记录，也能读取预留中已包含 `return_tokens` 的记录。
 
 点击“复盘”可逐步查看牌桌记事。开启评分后，可查看当前局面的胜率，以及实际操作、购牌、预留、盲抽和换币组合的搜索估值。当前视角已证明一方必胜时，该方胜率显示为 100%，终局显示实际结果。导入记录时若有进行中的对局，须确认覆盖。导入后会自动进入复盘。
 
@@ -65,7 +65,7 @@ uv run --no-dev python scripts/pack_model.py "JSON_CHECKPOINT_PATH" "BINARY_CHEC
 
 满手预留并退币时，复盘分两次独立搜索，每次使用所选档位的完整预算。极限思考先用 3,200 次模拟选择预留目标，再从实战翻牌后可见的局面重新搜索 3,200 次选择退币。两次各自给实战选择保留至少 400 次访问。退币不复用第一次搜索的访问次数或 Q 值，不改变翻牌前的目标排序和当前胜率。原有必胜验证规则保持不变。
 
-界面将预留和退币合为一手，分别列出两次搜索的访问次数，整手评分与胜率取自退币后的局面。同一预留目标下，实战和 AI 建议用同一棵退币搜索树评分。其他预留目标没有实际翻牌，退法按首次搜索中的模拟翻牌估计，同一退法的 Q 按访问次数加权。对手视角看不到盲抽牌时，仍按可见信息估计。需要随翻牌改变退法才能保胜时，只有对所有可能翻牌都能保胜的固定组合才显示满分。
+复盘分别列出预留前和实战翻牌后两次决策的评分、胜率、访问次数与建议。市场卡面和盲抽牌堆展示预留前的评分。即使 AI 首选另一个目标，退币建议仍对应实战预留后的局面。对手视角看不到盲抽牌时，仍按可见信息估计。需要随翻牌改变退法才能保胜时，预留可单独证明必胜。退币评分仍以该退法通过的证明为准。
 
 本地 AI 在落子、复盘、竞技场和自对弈中使用两项防循环措施。
 
@@ -199,7 +199,7 @@ AI 从当前行动方视角先做一步必胜检查。先手触发终局后，�
 | --- | --- |
 | `GET /api/state` | 可选 `viewer`（`0` 或 `1`） |
 | `GET /api/replay` | `step` 从 `0` 开始，可选 `viewer`、`game_id`、`session_id` |
-| `GET /api/replay-analysis` | 同复盘接口，另可传 `level`、`request_id`，`mode` 默认为 `actions`。返回 `root_value`、`win_rate`、`actions`、`recommendation`、`actual_operation` 和 `checkmate.attack`。动作结果包含 `q`、`win_probability` 和 `visits`。预留目标的模拟退法列在 `actions[].return_options`，实战翻牌后独立搜索的退法列在顶层 `return_options`，模拟次数见 `stats.return_simulations`。合并结果中的 `reservation_visits` 和 `reservation_q` 对应预留目标 |
+| `GET /api/replay-analysis` | 同复盘接口，另可传 `level`、`request_id`，`mode` 默认为 `actions`。返回 `root_value`、`win_rate`、`actions`、`recommendation`、`actual_operation` 和 `checkmate.attack`。动作结果包含 `q`、`win_probability` 和 `visits`。预留并退币时，`actual_operation.opening` 给出翻牌前的实战预留评分，`return_decision` 给出翻牌后的实战退法、AI 推荐和可见的新牌。预留目标的模拟退法列在 `actions[].return_options`，实战翻牌后的独立搜索结果列在顶层 `return_options`，模拟次数见 `stats.return_simulations` |
 | `POST /api/actions` | `revision`、`player_id`、`action`，以及行动所需的 `tokens`、`card_id`、`level`、`payment`、`noble_id` 或 `return_tokens` |
 | `POST /api/new-game` | `revision`，可选 `names`、`controllers`、`seed`、`ai_levels`。`null` 或省略种子时使用系统随机源 |
 | `POST /api/ai-step` | `revision`，可选 `automatic`（仅在自动对局启用后落子）和 `ignore_defender_blind`（默认 `true`，传入 `false` 使用严格验证） |

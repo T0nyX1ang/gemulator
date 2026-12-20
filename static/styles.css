@@ -1437,6 +1437,10 @@ select:focus-visible {
   pointer-events: none;
 }
 
+.detail-card-preview > .deck {
+  aspect-ratio: var(--card-ratio);
+}
+
 .detail-title {
   font-size: 16px;
   margin: 0;
@@ -2836,6 +2840,26 @@ select:focus-visible {
 
 .replay-move:not([hidden]) + .replay-move {
   margin-top: 4px;
+}
+
+.replay-return-moves {
+  border-top: 1px solid var(--border-color, #d4dcc7);
+  margin-top: 8px;
+  padding-top: 6px;
+}
+
+#replay-checkmate-line li,
+#replay-checkmate-first-actions li {
+  white-space: pre-line;
+}
+
+.replay-ai-panel #replay-return-heading {
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+
+#ai-last-decision {
+  white-space: pre-line;
 }
 
 .replay-move-metric {

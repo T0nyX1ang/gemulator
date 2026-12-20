@@ -666,7 +666,10 @@ class ReplayProofTests(unittest.TestCase):
                     self.assertTrue(report["decks"]["2"]["forced_win"])
                     openings = report["checkmate"]["attack"]["proven_actions"]
                     reservations = [item for item in openings if item["action"].get("level") == 2]
-                    self.assertIn(report["decks"]["2"]["action"], [item["action"] for item in reservations])
+                    self.assertNotIn("return_tokens", report["decks"]["2"]["action"])
+                    self.assertTrue(played["opening"]["forced_win"])
+                    self.assertTrue(report["return_decision"]["recommendation"]["forced_win"])
+                    self.assertEqual(report["return_decision"]["actual"].get("forced_win", False), color == "red")
                     self.assertTrue(any("归还 红宝石 x1" in item["explanation"] for item in reservations))
                     self.assertFalse(any("归还 金币 x1" in item["explanation"] for item in reservations))
                     self.assertEqual(store.analysis(1, level="fast")["win_rate"]["method"], expected)

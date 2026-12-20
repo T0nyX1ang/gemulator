@@ -153,6 +153,7 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(entry["action"]["return_tokens"], {"gold": 1})
         self.assertTrue(entry["message"].startswith(f"预留 {card}（"))
         self.assertTrue(entry["message"].endswith("，获得黄金 ×1，归还 金币 x1"))
+        self.assertEqual(entry["parts"], [entry["message"].rsplit("，归还", 1)[0], "归还 金币 x1"])
         operation = store._actual_operation(0)
         if operation is None:
             self.fail("The completed reservation is missing from the replay.")

@@ -222,21 +222,26 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
                 model = ReturnModel()
                 report = analyze_position(snapshot(game), "fast", model=model, actual_operation=actual)
                 best, played = report["recommendation"], report["actual_operation"]
-                self.assertEqual(best["action"], recommendation)
-                self.assertIn("归还 红宝石 x1", best["explanation"])
+                returned = report["return_decision"]
+                self.assertEqual(best["action"], opening)
+                self.assertNotIn("归还", best["explanation"])
+                self.assertEqual(returned["recommendation"]["action"]["tokens"], {"red": 1})
+                self.assertIn("归还 红宝石 x1", returned["recommendation"]["explanation"])
+                self.assertEqual(returned["actual"]["action"]["tokens"], {"gold": 1})
                 self.assertEqual(played["action"], move)
                 self.assertGreaterEqual(played["visits"], 1)
-                self.assertEqual((best["reservation_visits"], best["visits"]), (6, 5))
-                self.assertEqual(played["reservation_visits"], best["reservation_visits"])
+                self.assertEqual((best["visits"], returned["recommendation"]["visits"]), (6, 5))
+                self.assertEqual(played["opening"]["visits"], best["visits"])
                 self.assertEqual((played["visits"], report["stats"]["return_simulations"]), (1, 7))
                 self.assertEqual(sum(item["visits"] for item in report["return_options"]), 6)
-                self.assertTrue(best["after_draw"])
+                self.assertNotIn("after_draw", best)
                 parent = report["actions"][0]
                 self.assertEqual(parent["action"], opening)
                 self.assertEqual(parent["visits"], 6)
                 self.assertEqual(sum(item["visits"] for item in parent["return_options"]), 3)
                 self.assertEqual(parent["return_options"][0]["action"], recommendation)
-                self.assertNotEqual(best["q"], parent["q"])
+                self.assertEqual(best["q"], parent["q"])
+                self.assertEqual(played["opening"]["q"], parent["q"])
                 self.assertAlmostEqual(played["win_probability"], 0.2)
                 self.assertEqual(played["score"], -60.0)
                 reference = MCTSSearch(
@@ -249,9 +254,9 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
                     reply["tokens"] = item["action"]["return_tokens"]
                     (index,) = action_indices(reference.root.board, (reply,), reference.root.slots)
                     self.assertEqual((item["visits"], item["q"]), values.get(index, (0, None)))
-                self.assertEqual(best["q"], report["return_options"][0]["q"])
+                self.assertEqual(returned["recommendation"]["q"], report["return_options"][0]["q"])
                 option = report["decks"]["2"] if "level" in target else report["cards"][card]["alternatives"]["reserve"]
-                self.assertEqual(option["action"], recommendation)
+                self.assertEqual(option["action"], opening)
                 self.assertEqual(option["q"], best["q"])
                 for tier in game["decks"].values():
                     tier.reverse()
@@ -293,18 +298,21 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         public = report(blind, 1, False)
         game["decks"]["1"].reverse()
         right = report(visible, 0, False)
-        for field in ("actions", "win_rate", "root_value"):
+        for field in ("actions", "win_rate", "root_value", "recommendation", "cards", "decks"):
             self.assertEqual(left[field], right[field])
         for result in (left, right):
             self.assertEqual(result["recommendation"]["action"]["card_id"], visible["card_id"])
-            self.assertEqual(result["recommendation"]["q"], result["return_options"][0]["q"])
+            self.assertEqual(result["return_decision"]["recommendation"]["q"], result["return_options"][0]["q"])
             self.assertEqual(result["stats"]["return_simulations"], 24)
+        self.assertEqual(left["return_decision"]["revealed_card"], first)
+        self.assertNotEqual(right["return_decision"]["revealed_card"], first)
         self.assertEqual(left["actual_operation"]["score"], 60.0)
         self.assertEqual(right["actual_operation"]["score"], -60.0)
         self.assertTrue(public["actual_operation"]["expected"])
         hidden = report(blind, 1, True)
-        for field in ("actual_operation", "recommendation", "return_options"):
+        for field in ("actual_operation", "recommendation", "return_options", "return_decision"):
             self.assertEqual(public[field], hidden[field])
+        self.assertIsNone(public["return_decision"]["revealed_card"])
         self.assertNotIn("return_view", public["actual_operation"])
 
     def test_replay_card_prefers_the_most_visited_payment_and_action(self):
