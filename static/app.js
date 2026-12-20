@@ -864,6 +864,7 @@ function replayActualNote(actual, analysis) {
     notes.push("实战操作的必胜检查未完成，评分为 MCTS 估值");
   }
   if (actual.expected) notes.push("盲抽按可见信息计算期望");
+  if (actual.after_draw) notes.push("退币按翻牌后可见的局面评分");
   const best = analysis.recommendation?.score;
   if (actual.after_draw && !analysis.recommendation?.after_draw) {
     const reply = analysis.return_options?.[0];
@@ -915,7 +916,7 @@ function renderReplayMoves() {
       notes.push("退币建议按模拟翻牌后的访问次数选择");
     }
     if (recommendation?.forced_loss) notes.push("对手上一手已走出必胜招，AI 仍按 MCTS 搜索结果推荐应手");
-    if (usesPublicAnalysis(analysis)) notes.push("按双方公开信息重算，未使用行动方未公开的预留手牌");
+    if (usesPublicAnalysis(analysis)) notes.push("当前胜率与行动评分均按双方公开信息计算");
   }
   const note = $("#replay-move-note");
   note.textContent = notes.filter(Boolean).join(" · ");
@@ -1007,13 +1008,10 @@ function renderReplayAnalysis() {
   }
   const analysis = replay.analysis;
   const visited = analysis.actions.filter((item) => item.visits > 0).length;
-  const publicSearch = analysis.stats.public_simulations
-    ? ` + ${analysis.stats.public_simulations} 次公开局面模拟`
-    : "";
   const returnSearch = analysis.stats.return_simulations
     ? ` + ${analysis.stats.return_simulations} 次独立退币模拟`
     : "";
-  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · ${analysis.stats.simulations} 次模拟${publicSearch}${returnSearch} · 已访问 ${visited}/${analysis.actions.length} 个候选 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
+  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · ${analysis.stats.simulations} 次模拟${returnSearch} · 已访问 ${visited}/${analysis.actions.length} 个候选 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
   $("#replay-score-result").hidden = false;
   renderCheckmateAnalysis(analysis.checkmate);
 }

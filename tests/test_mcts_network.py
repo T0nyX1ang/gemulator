@@ -107,16 +107,32 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_replay_public_win_rate_agrees_across_seats_without_revealing_blind_reserves(self):
+    def test_replay_win_rate_uses_the_same_search_as_action_scores(self):
         game = act(mixed_reservation_position(), "take", tokens={"red": 2})
         public_card, hidden = game["players"][1]["reserved"]
         public = engine.snapshot(game, 0)
         self.assertEqual(public["players"][1]["reserved"][0]["id"], public_card)
         self.assertTrue(public["players"][1]["reserved"][1]["hidden"])
-        shared = analyze_position(public, "standard")
-        private = analyze_position(engine.snapshot(game, 1), "standard")
-        self.assertEqual(shared["win_rate"], private["win_rate"])
-        self.assertAlmostEqual(sum(shared["win_rate"]["probabilities"]), 1)
+
+        class HandModel:
+            def predict_position(self, board, actions, slots):
+                second = 0.5 if hidden in board["players"][1]["reserved"] else -0.5
+                value = second if board["current_player"] == 1 else -second
+                return (1 / len(actions),) * len(actions), (value, -value)
+
+        model = HandModel()
+        with (
+            patch.dict(SIMULATIONS, standard=4),
+            patch.object(model, "predict_position", wraps=model.predict_position) as predict,
+        ):
+            private = analyze_position(engine.snapshot(game, 1), "standard", model=model)
+            self.assertEqual(predict.call_count, 4)
+            shared = analyze_position(public, "standard", model=model)
+        for report, root_value, probabilities in ((private, 0.5, [0.25, 0.75, 0.0]), (shared, -0.5, [0.75, 0.25, 0.0])):
+            self.assertEqual(report["root_value"], root_value)
+            self.assertEqual(report["recommendation"]["q"], root_value)
+            self.assertEqual(report["win_rate"], {"method": "mcts", "probabilities": probabilities})
+            self.assertEqual(report["stats"]["nodes"], report["stats"]["simulations"])
         self.assertNotIn(hidden, shared["cards"])
         self.assertTrue(all(item["action"].get("card_id") != hidden for item in shared["actions"]))
 
