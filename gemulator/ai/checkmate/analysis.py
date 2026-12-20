@@ -2,7 +2,7 @@
 
 from gemulator.ai.checkmate import _position, _winning_moves
 from gemulator.ai.checkmate.solver import CHECKMATE, SKIPPED, checkmate_steps, move_key, run_search, search_jobs
-from gemulator.rules import describe, legal_moves
+from gemulator.rules import describe, legal_moves, reservation_parts
 
 # Limits are (complete turns of the proving seat, seconds). Zero disables the timer.
 LIMITS = {"fast": (3, 10), "standard": (3, 10), "strong": (3, 10), "extreme": (3, 10)}
@@ -84,10 +84,11 @@ def tactics_steps(
         )
         attack["nodes"] = attack.get("nodes", 0) + nodes
     if include_openings:
-        if attack.get("proven_actions"):
-            attack["proven_actions"] = [
-                dict(item, explanation=describe(item["action"], view)) for item in attack["proven_actions"]
-            ]
+        for item in attack.get("proven_actions", ()):
+            move = item["action"]
+            item["explanation"] = describe(move, view)
+            if move["action"] == "reserve" and move.get("return_tokens"):
+                item["parts"] = [describe(part, view) for part in reservation_parts(move)]
         return {}, attack
     wins_found = attack.pop("proven_actions", ())
     if wins_found:

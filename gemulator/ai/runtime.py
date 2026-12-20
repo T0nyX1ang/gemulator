@@ -7,7 +7,7 @@ from gemulator.ai.mcts.search import SIMULATIONS, Decision, MCTSSearch, SearchSe
 from gemulator.catalog import COLORS
 from gemulator.compat import lru_cache, perf_counter, zip
 from gemulator.engine import default_payment
-from gemulator.rules import describe, legal_moves, public_view, reservations, reserve_needs_return
+from gemulator.rules import describe, legal_moves, public_view, reservation_parts, reservations, reserve_needs_return
 
 ANALYSIS_LEVEL = "extreme"
 _DEFENSE_REASONS = {
@@ -217,10 +217,6 @@ def _entry_probability(item):
 
 
 def _card_action_rank(item):
-    if "reservation_visits" in item:
-        # The real draw must never break a pre-draw tie between buying and reserving.
-        value = item["reservation_q"]
-        return item["reservation_visits"], -1.0 if value is None else _win_probability(value)
     return item["visits"], _entry_probability(item)
 
 
@@ -323,6 +319,22 @@ def _actual(actual, known, board, ratings, checkmate_depths, played_options=None
     return result
 
 
+def _return_step(item, view):
+    _, move = reservation_parts(item["action"])
+    fields = ("q", "score", "win_probability", "visits", "forced_win", "forced_loss", "checkmate_depth", "followups")
+    return dict({key: item[key] for key in fields if key in item}, action=move, explanation=describe(move, view))
+
+
+def _reservation_reveal(opening, board, view):
+    if "level" in opening:
+        return view["players"][opening["player_id"]]["reserved"][-1].get("id")
+    for tier, row in view["market"].items():
+        for card in row:
+            if card["id"] not in board["market"][tier]:
+                return card["id"]
+    return None
+
+
 def analyze_position_steps(
     view, level=ANALYSIS_LEVEL, *, model=None, cancelled=None, actual_operation=None, previous_turn=None, jobs=1
 ):
@@ -410,8 +422,7 @@ def analyze_position_steps(
             index,
         ),
     )
-    # Lock the target order before looking at the actual draw. The second
-    # tree replaces the simulated return only for the target that was played.
+    # The actual flip only supplies the separate return decision.
     played_parent = None
     if deferred and plan and plan["action"] == "reserve" and actual_operation and actual_operation["complete"]:
         (played_parent,) = action_indices(board, (plan,), slots)
@@ -435,23 +446,14 @@ def analyze_position_steps(
             )
         else:
             played_options = groups.get(played_parent, {})
-    # Rank targets by their full root visits. Only then choose a return within
-    # the selected target. Do not count child visits as more root actions.
-    actions = []
     for index in ranked:
         item = _entry(ratings[index]["action"], ratings[index], root_depths.get(index))
         result["actions"].append(item)
         if index in returns:
             item["return_options"] = returns[index]
-            best = returns[index][0]
-            if best["visits"] or best.get("forced_win"):
-                item = dict(best, reservation_visits=item["visits"], reservation_q=item["q"])
-        if index == played_parent and result.get("return_options"):
-            item = result["return_options"][0]
-        actions.append(item)
 
-    if actions:
-        best = actions[0]
+    if ranked:
+        best = _entry(ratings[ranked[0]]["action"], ratings[ranked[0]], root_depths.get(ranked[0]))
         adaptive = deferred and best["action"]["action"] == "reserve" and ranked[0] in checkmate_depths
         result["recommendation"] = dict(
             best,
@@ -462,7 +464,8 @@ def analyze_position_steps(
         result["status"] = "limited"
     stats["value"] = result["recommendation"]["score"] if result["recommendation"] else None
 
-    for item in actions:
+    for candidate in result["actions"]:
+        item = {key: value for key, value in candidate.items() if key != "return_options"}
         action = item["action"]
         cid, tier, kind = action.get("card_id"), action.get("level"), action["action"]
         if cid is not None:
@@ -473,8 +476,7 @@ def analyze_position_steps(
         elif tier is not None:
             current = result["decks"].get(str(tier))
             if current is None or _variant_rank(item) > _variant_rank(current):
-                expected = not item.get("after_draw") or actor != viewer
-                result["decks"][str(tier)] = dict(item, kind="action", expected=expected, samples=stats["samples"])
+                result["decks"][str(tier)] = dict(item, kind="action", expected=True, samples=stats["samples"])
 
     for cid, card in result["cards"].items():
         alternatives = card["alternatives"]
@@ -499,7 +501,19 @@ def analyze_position_steps(
         ):
             take_options[key] = item
     result["take_options"] = list(take_options.values())
-    result["actual_operation"] = _actual(actual_operation, known, board, ratings, checkmate_depths, played_options)
+    played = _actual(actual_operation, known, board, ratings, checkmate_depths, played_options)
+    presented = played
+    if played_parent is not None and played is not None:
+        opening = _entry(plan, ratings[played_parent], root_depths.get(played_parent))
+        presented = dict(played, opening=dict(opening, explanation=describe(plan, board)))
+        if result.get("return_options") and actual_operation is not None:
+            return_view = actual_operation["return_view"]
+            result["return_decision"] = {
+                "actual": _return_step(played, return_view),
+                "recommendation": _return_step(result["return_options"][0], return_view),
+                "revealed_card": _reservation_reveal(plan, board, return_view),
+            }
+    result["actual_operation"] = presented
     preferred_opening = attack.pop("preferred_opening", None)
     if preferred_opening is not None and result["actual_operation"] is not None:
         result["actual_operation"]["checkmate"] = preferred_opening

@@ -11,7 +11,7 @@ from gemulator.ai.checkmate.analysis import ENDGAME_SCORE
 from gemulator.ai.runtime import explain_action
 from gemulator.compat import Event, Lock, OrderedDict, deepcopy, merge_maps, uuid4
 from gemulator.engine import RuleError, apply_action, default_payment, new_game, score, snapshot
-from gemulator.rules import describe, public_view, reserve_needs_return, turn_steps
+from gemulator.rules import describe, public_view, reservation_parts, reserve_needs_return, turn_steps
 
 
 class StaleStateError(ValueError):
@@ -116,7 +116,12 @@ class GameStore:
                 messages.append(entry["message"])
         if followups:
             action = dict(action, followups=followups)
-        return dict(initial, step=step, action=action, message="\n".join(messages))
+        result = dict(initial, step=step, action=action, message="\n".join(messages))
+        if action["action"] == "reserve" and action.get("return_tokens"):
+            before = self._history[first - 1]
+            opening, reply = reservation_parts(action)
+            result["parts"] = [describe(opening, before), describe(reply, before)] + result["message"].split("\n")[1:]
+        return result
 
     def _view(self, viewer=None, *, board=None, step=None):
         last = len(self._turn_ends) - 1
@@ -248,7 +253,8 @@ class GameStore:
         return previous
 
     def _recent_decision(self, step, level, stats, previous):
-        action = self._display_entry(step)["action"]
+        entry = self._display_entry(step)
+        action = entry["action"]
         if previous is not None:
             level = previous["level"]
             combined = stats.copy()
@@ -259,21 +265,24 @@ class GameStore:
                     combined[key] = (prior if type(prior) is int else 0) + value
             stats = combined
         first = self._turn_ends[step - 1] + 1
-        explanation = explain_action(
-            action,
-            self._history[first - 1],
-            stats.get("defense"),
-            forced_win=stats.get("forced_win") is True,
-            checkmate_depth=stats.get("checkmate_depth"),
-            conditional_checkmate=stats.get("conditional_checkmate") is True,
-        )
-        return {
+        context = {
+            "defense": stats.get("defense"),
+            "forced_win": stats.get("forced_win") is True,
+            "checkmate_depth": stats.get("checkmate_depth"),
+            "conditional_checkmate": stats.get("conditional_checkmate") is True,
+        }
+        result = {
             "action": action,
-            "explanation": explanation,
+            "explanation": explain_action(action, self._history[first - 1], **context),
             "turn": self._entries[first]["turn"],
             "level": level,
             "stats": stats,
         }
+        parts = entry.get("parts")
+        if isinstance(parts, list):
+            _, reply = reservation_parts(action)
+            result["parts"] = [parts[0], explain_action(reply, self._history[first - 1], **context)] + parts[2:]
+        return result
 
     def cancel_analysis(self, step, viewer, game_id, session_id, level, request_id=None):
         with self._lock:

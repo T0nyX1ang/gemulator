@@ -506,7 +506,10 @@ def _check_game(page, address):
         assert row.is_visible() and "评分 -100.0" in row.inner_text()
         assert row.locator(".replay-move-win-rate").inner_text() == "胜率 0.0%"
     assert "AI 建议" in best_row.inner_text()
-    assert "必胜招" in page.locator("#replay-move-note").inner_text()
+    assert page.locator("#replay-move-note").inner_text() in (
+        "本次行动与 AI 建议一致",
+        "本次行动与 AI 建议评分相同",
+    )
     assert not evidence.is_visible()
     page.locator("#replay-exit").click()
     assert blind_back.is_visible() and not blind_face.count()
@@ -533,7 +536,10 @@ def _check_game(page, address):
     assert dialog.locator(".planned-take").is_visible()
     dialog.get_by_role("button", name="取消拿取").click()
 
-    page.locator('.deck[data-level="3"]').click()
+    deck_button = page.locator('#market .deck[data-level="3"]')
+    card_dialog = page.locator("#card-dialog")
+    deck_button.click()
+    assert card_dialog.locator(".detail-card-preview .deck-level").inner_text() == "LEVEL III"
     page.locator('[data-blind-confirm="3"]').click()
     preview = dialog.locator(".return-card-preview .gem-card")
     assert preview.get_attribute("data-card-id") == full["decks"]["3"][-1]
@@ -551,6 +557,9 @@ def _check_game(page, address):
     (entry,) = page.evaluate("state.log.slice(1)")
     assert entry["action"] == {"action": "reserve", "player_id": 0, "level": 3, "return_tokens": {"blue": 1}}
     assert entry["message"] == "从 3 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1"
+    log_entry = page.locator("#activity li").filter(has=page.locator('[data-replay-step="1"]'))
+    assert log_entry.locator(".activity-number").count() == 1
+    assert "\n归还 蓝宝石 x1" in log_entry.inner_text()
     page.locator("#replay-button").click()
     page.wait_for_function("replay?.step === 0 && replay.analysisStatus === 'ready'")
     analysis = page.evaluate("replay.analysis")
@@ -559,17 +568,31 @@ def _check_game(page, address):
     assert analysis["actual_operation"]["after_draw"]
     assert analysis["stats"]["return_simulations"] == analysis["stats"]["simulations"]
     assert "独立退币模拟" in page.locator("#replay-score-status").inner_text()
-    assert "预留访问" in player_row.inner_text()
-    assert "退币访问" in player_row.inner_text()
+    assert "获得黄金 ×1" in player_row.inner_text()
+    assert "归还" not in player_row.inner_text()
+    assert "归还" not in best_row.inner_text()
     deck = analysis["decks"]["3"]
     (opening,) = [item for item in analysis["actions"] if item["action"].get("level") == 3]
     assert "return_tokens" not in opening["action"]
-    assert opening["visits"] == deck["reservation_visits"]
-    assert analysis["return_options"][0]["action"] == deck["action"]
-    assert analysis["return_options"][0]["visits"] == deck["visits"]
-    assert sum(deck["action"]["return_tokens"].values()) == 1
-    assert "建议归还" in (page.locator('.deck[data-level="3"] .ai-card-rating').get_attribute("title") or "")
-    assert "归还 蓝宝石 x1" in player_row.inner_text()
+    assert (deck["q"], deck["visits"]) == (opening["q"], opening["visits"])
+    returned = analysis["return_decision"]
+    assert returned["revealed_card"] == full["decks"]["3"][-1]
+    assert returned["actual"]["action"]["tokens"] == {"blue": 1}
+    assert "归还 蓝宝石 x1" in page.locator("#replay-return-actual").inner_text()
+    assert returned["recommendation"]["explanation"] in page.locator("#replay-return-best").inner_text()
+    assert "建议归还" not in (deck_button.locator(".ai-card-rating").get_attribute("title") or "")
+    note = page.locator("#replay-move-note").inner_text()
+    assert note.startswith("本次行动") and " · " not in note
+    deck_button.click()
+    assert card_dialog.locator(".detail-card-preview .deck-level").inner_text() == "LEVEL III"
+    assert card_dialog.locator(".detail-card-preview .gem-card").count() == 0
+    assert card_dialog.locator("[data-blind-confirm]").count() == 0
+    assert "盲抽评分" in card_dialog.locator("#card-ai-details").inner_text()
+    assert page.evaluate(
+        'document.querySelector("#card-ai-details .card-ai-option").textContent === '
+        '"盲抽评分：" + formatActionScore(replay.analysis.decks[3])'
+    )
+    card_dialog.get_by_role("button", name="关闭").click()
     page.locator("#replay-exit").click()
 
     report = page.evaluate(
