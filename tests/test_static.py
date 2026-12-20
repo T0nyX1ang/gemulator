@@ -116,21 +116,6 @@ def _check_batched_predictions(page):
 
 def _check_table_layout(page):
     original = page.viewport_size
-    # Exercise both noble rows, face-up and blind reserves, and empty slots.
-    page.evaluate("""() => {
-        const original = state;
-        const card = {...state.market[1][0], cost: {white: 1, blue: 2, black: 3, red: 4}};
-        state = {...state, players: [
-            {...state.players[0], nobles: state.nobles.slice(0, 1),
-                reserved: [card, state.market[2][0]], public_reserved: [card]},
-            {...state.players[1], nobles: state.nobles.slice(1)},
-        ]};
-        renderPlayers();
-        state = original;
-        state.players[0].cards.push(card);
-        showBonusCards(document.querySelector(`[data-bonus-player="0"][data-bonus-color="${card.bonus}"]`));
-        state.players[0].cards.pop();
-    }""")
     for width, height in (
         (1536, 811),
         (1366, 650),
@@ -144,6 +129,42 @@ def _check_table_layout(page):
         (390, 900),
     ):
         page.set_viewport_size({"width": width, "height": height})
+        page.evaluate("""() => {
+            const original = state;
+            const card = {...state.market[1][0], cost: {white: 1, blue: 2, black: 3, red: 4}};
+            const players = [
+                {...state.players[0], reserved: [card, state.market[2][0]], public_reserved: [card],
+                    cards: [...state.players[0].cards, card], card_count: 10},
+                {...state.players[1], card_count: 20},
+            ];
+            const renderSeats = (nobles) => {
+                state = {...original, players: players.map((player, i) => ({...player, nobles: nobles[i]}))};
+                renderPlayers();
+                return [...document.querySelectorAll('.player-panel')].map(panel => {
+                    const {width, height, top} = panel.getBoundingClientRect();
+                    const footer = panel.querySelector('.player-footer').getBoundingClientRect();
+                    const noble = panel.querySelector('.noble-owned').getBoundingClientRect();
+                    const button = panel.querySelector('.collection-button').getBoundingClientRect();
+                    if (footer.height < 13 || Math.abs(button.right - footer.right) > 0.1 || noble.right > button.left)
+                        throw Error(`Player footer does not fit at ${innerWidth}×${innerHeight}: ` +
+                            JSON.stringify({footer, noble, button}));
+                    return [width, height, top, footer.height, button.top];
+                });
+            };
+            try {
+                const empty = JSON.stringify(renderSeats([[], []]));
+                if ([...document.querySelectorAll('.noble-owned')].some(row => row.textContent.trim()))
+                    throw Error('Noble line should be blank before a visit');
+                const first = state.nobles.slice(0, 1), second = state.nobles.slice(1);
+                for (const counts of [[first, []], [first, second]]) {
+                    if (JSON.stringify(renderSeats(counts)) !== empty)
+                        throw Error('Receiving a noble changed the player layout');
+                }
+                showBonusCards(document.querySelector(`[data-bonus-player="0"][data-bonus-color="${card.bonus}"]`));
+            } finally {
+                state = original;
+            }
+        }""")
         page.wait_for_function(
             """() => {
             const rect = selector => document.querySelector(selector).getBoundingClientRect();
@@ -157,12 +178,13 @@ def _check_table_layout(page):
                         : players.right > panel.left || Math.abs(panel.top - players.top) > 0.5) return false;
             const bottom = Math.max(players.bottom, rect('#nobles').bottom, stacked ? 0 : log.bottom);
             if (bottom - rect('#game').top > innerHeight || market.height < 43.9) return false;
-            const owned = document.querySelectorAll('.player-panel > .noble-owned');
+            const owned = document.querySelectorAll('.player-footer > .noble-owned');
             if (owned.length !== 2 || ![...owned].every((row, i) => {
                 const box = row.getBoundingClientRect();
+                const seat = row.closest('.player-panel');
                 return row.textContent.trim() === `已获 ${i + 1} 位贵族来访` && row.querySelector('svg') &&
-                    box.top >= row.parentElement.querySelector('.player-reserved-cards').getBoundingClientRect().bottom &&
-                    box.bottom <= row.parentElement.getBoundingClientRect().bottom && row.scrollWidth <= row.clientWidth;
+                    box.top >= seat.querySelector('.player-reserved-cards').getBoundingClientRect().bottom &&
+                    box.bottom <= seat.getBoundingClientRect().bottom && row.scrollWidth <= row.clientWidth;
             })) return false;
             const decks = document.querySelectorAll('.market-row > .deck');
             if (decks.length !== 3 || ![...decks].every(deck => {
@@ -210,15 +232,55 @@ def _check_table_layout(page):
             const positions = JSON.stringify(cardTextPositions());
             const live = JSON.stringify(layout());
             const original = state;
+            const detail = document.querySelector('#card-detail');
+            const dialog = detail.closest('dialog');
+            detail.innerHTML = `<div class="detail-card-preview">${cardMarkup(original.market[1][0], {interactive:false})}
+                <div class="deck" data-level="3">${deckFaceMarkup(3)}</div></div>`;
+            dialog.showModal();
+            const checkScale = (element, reference, dimensions) => {
+                const box = element.parentElement.getBoundingClientRect();
+                const base = reference.parentElement.getBoundingClientRect();
+                const ratio = box.width / base.width;
+                const actual = dimensions(element, box), expected = dimensions(reference, base);
+                // Allow for subpixel rounding on both faces before comparing their scaled geometry.
+                if (actual.some((value, i) => Math.abs(value - expected[i] * ratio) > 0.1 * (1 + ratio)))
+                    throw Error('Card proportions differ: ' + element.className + ' ' + JSON.stringify({actual, expected, ratio}));
+            };
+            const faces = document.querySelectorAll(
+                '.market .gem-card, .player-reserved-cards .gem-card, .bonus-preview-cards .gem-card, .detail-card-preview .gem-card',
+            );
+            const checkFaces = () => {
+                for (const face of faces) {
+                    const {width, height} = face.getBoundingClientRect();
+                    if (Math.abs(height - width * 9 / 8) > 0.2) throw Error('Wrong card aspect ratio');
+                    const cost = face.querySelector('.card-cost');
+                    checkScale(cost, faces[0].querySelector('.card-cost'), (el, box) => {
+                        const costs = el.getBoundingClientRect();
+                        const chip = el.firstElementChild;
+                        return [costs.left - box.left, box.bottom - costs.bottom, chip.getBoundingClientRect().width,
+                            parseFloat(getComputedStyle(chip).fontSize)];
+                    });
+                    for (const selector of ['.card-top', '.card-center']) {
+                        checkScale(face.querySelector(selector), faces[0].querySelector(selector), (el, box) => {
+                            const {left, top} = el.getBoundingClientRect();
+                            return [left - box.left, top - box.top,
+                                parseFloat(getComputedStyle(el.querySelector('strong, .card-level')).fontSize)];
+                        });
+                    }
+                }
+            };
             try {
+                checkFaces();
                 const item = {kind:'action', best_action:'buy', score:100, forced_win:true, visits:3200};
                 const cards = Object.fromEntries([...document.querySelectorAll('[data-card-id]')]
                     .map(el => [el.dataset.cardId, item]));
-                replay = {analysisStatus:'ready', analysis:{cards, decks:{1:item, 2:item, 3:item}}};
+                const loss = {...item, score:-100, forced_win:false, forced_loss:true};
+                replay = {analysisStatus:'ready', analysis:{cards, decks:{1:loss, 2:item, 3:item}}};
                 renderTurnHeading();
                 renderAction();
                 refreshRatingBadges();
                 checkBank();
+                checkFaces();
                 if (live !== JSON.stringify(layout())) throw Error('Replay resized the table');
                 if (positions !== JSON.stringify(cardTextPositions())) throw Error('Ratings moved card text');
                 for (const deck of document.querySelectorAll('.market-row > .deck')) {
@@ -256,12 +318,23 @@ def _check_table_layout(page):
                             throw Error('Reserve rating font differs from market: ' + selector);
                     }
                 }
-                for (const badge of document.querySelectorAll('#game .ai-card-rating')) {
-                    const card = badge.parentElement.getBoundingClientRect();
+                for (const badge of document.querySelectorAll('.ai-card-rating')) {
+                    const outer = badge.getBoundingClientRect();
+                    const cost = badge.parentElement.querySelector('.card-cost');
+                    if (cost && cost.getBoundingClientRect().right > outer.left)
+                        throw Error('Rating overlaps the purchase cost');
+                    const score = badge.querySelector('strong');
+                    if (!getComputedStyle(score).fontFamily.startsWith('Georgia')) throw Error('Wrong score font');
+                    checkScale(badge, marketRating, (el, box) => {
+                        const rating = el.getBoundingClientRect();
+                        return [box.right - rating.right, box.bottom - rating.bottom, rating.width, rating.height,
+                            parseFloat(getComputedStyle(el.querySelector('strong')).fontSize)];
+                    });
                     for (const field of badge.children) {
                         const box = field.getBoundingClientRect();
                         if (!box.width || field.scrollWidth > field.clientWidth + 1 ||
-                            box.right > card.right || box.bottom > card.bottom || box.top < card.top)
+                            box.left < outer.left - 0.1 || box.right > outer.right + 0.1 ||
+                            box.bottom > outer.bottom + 0.1 || box.top < outer.top - 0.1)
                             throw Error('Clipped rating: ' + field.outerHTML);
                     }
                 }
@@ -292,6 +365,8 @@ def _check_table_layout(page):
                     if (live !== JSON.stringify(layout())) throw Error('Game result resized the table');
                 }
             } finally {
+                dialog.close();
+                detail.innerHTML = '';
                 state = original;
                 replay = null;
                 renderTurnHeading();
@@ -326,6 +401,11 @@ def _check_game(page, address):
             controllers:['human','ai'], ai_levels:['standard','standard']}), {handoff:false});
     }""")
     _check_table_layout(page)
+    page.get_by_role("button", name="发展卡 0 张").first.click()
+    collection = page.locator("#collection-dialog")
+    assert collection.locator("#collection-title").inner_text() == "玩家一的发展卡 · 0 张"
+    collection.get_by_role("button", name="关闭").click()
+    assert not collection.is_visible()
     stock = page.evaluate("state.bank")
     blue = page.locator('.bank-token[data-color="blue"]')
     blue.click()
@@ -585,6 +665,7 @@ def _check_game(page, address):
     assert card_dialog.locator(".eyebrow").inner_text() == "A LEAP OF FAITH"
     assert card_dialog.locator(".detail-card-preview .deck-level").inner_text() == "LEVEL III"
     assert card_dialog.locator(".detail-card-preview .gem-card").count() == 0
+    assert card_dialog.locator(".detail-card-preview .ai-card-rating > span").inner_text() == "盲抽"
     assert card_dialog.locator("[data-blind-confirm]").count() == 0
     assert "盲抽评分" in card_dialog.locator("#card-ai-details").inner_text()
     assert page.evaluate(
@@ -597,9 +678,13 @@ def _check_game(page, address):
     page.wait_for_function("replay.stage === 'return' && replay.step === 1 && !replay.loading")
     assert page.evaluate("replay.analysis === globalThis.openingAnalysis")
     assert page.locator("#replay-position").inner_text() == "操作 1 / 1"
-    assert "获得黄金 ×1" in page.locator("#replay-operation").inner_text()
-    assert "归还" not in page.locator("#replay-operation").inner_text()
-    assert "归还 蓝宝石 x1" in page.locator(".replay-ai-panel #replay-actual").inner_text()
+    name = page.evaluate("state.players[0].name")
+    opening_summary = f"{name} · 从 3 级牌堆盲抽并预留一张卡牌，获得黄金 ×1"
+    return_summary = f"{name} · 归还 蓝宝石 x1"
+    assert page.locator("#replay-operation").inner_text() == opening_summary
+    assert log_entry.locator('[aria-current="step"]').get_attribute("data-replay-part") == "opening"
+    assert player_row.inner_text().startswith(f"{name}：归还 蓝宝石 x1")
+    assert "预留" not in player_row.inner_text()
     assert returned["recommendation"]["explanation"] in page.locator(".replay-ai-panel #replay-score-best").inner_text()
     assert page.locator("#action-body .bank-token").count() == 6
     assert not page.locator("#action-body .replay-move").count()
@@ -611,10 +696,11 @@ def _check_game(page, address):
     page.locator("#replay-next").click()
     page.wait_for_function("!replay.stage && replay.step === 1 && !replay.loading")
     assert page.evaluate("state.current_player === 1 && state.players[0].tokens.blue === 1")
-    completed_text = page.locator("#replay-operation").inner_text()
-    assert completed_text.index("获得黄金 ×1") < completed_text.index("归还 蓝宝石 x1")
+    assert page.locator("#replay-operation").inner_text() == return_summary
+    assert log_entry.locator('[aria-current="step"]').get_attribute("data-replay-part") == "return"
     page.locator("#replay-prev").click()
     page.wait_for_function("replay.stage === 'return' && replay.step === 1 && !replay.loading")
+    assert page.locator("#replay-operation").inner_text() == opening_summary
     page.locator("#replay-prev").click()
     page.wait_for_function("!replay.stage && replay.step === 0 && !replay.loading")
     page.locator("#replay-exit").click()

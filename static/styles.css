@@ -627,19 +627,41 @@ select:focus-visible {
   text-underline-offset: 3px;
 }
 
-.noble-owned {
+.player-footer {
   grid-column: 1/-1;
+  min-height: 13px;
   margin-top: 9px;
-  font-size: 9px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.noble-owned {
+  font-size: clamp(7.5px, 6cqw, 9px);
+  line-height: 1.35;
+  white-space: nowrap;
   color: var(--text-gold, #aa8f56);
   display: flex;
-  gap: 4px;
+  gap: clamp(2px, 2cqw, 4px);
   align-items: center;
 }
 
 .noble-owned svg {
-  width: 13px;
-  height: 13px;
+  width: clamp(10px, 9cqw, 13px);
+  height: clamp(10px, 9cqw, 13px);
+}
+
+.player-footer .collection-button {
+  margin-inline-start: auto;
+  font-size: clamp(7.5px, 6cqw, 10px);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+@container player (max-width: 170px) {
+  .collection-arrow {
+    display: none;
+  }
 }
 
 .nobles {
@@ -755,30 +777,48 @@ select:focus-visible {
   align-items: start;
 }
 
+/* All card faces use their own width as the unit for their contents. */
+.gem-card,
 .deck {
-  display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  --card-inset: 7cqw;
+  position: relative;
+  display: block;
   container-type: size;
-  padding: clamp(5px, 7%, 12px);
-  border: 1px solid var(--deck-border);
-  border-radius: 8px;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  aspect-ratio: var(--card-ratio);
+  padding: 0;
+  border: 0;
+  border-radius: 6%;
   overflow: hidden;
-  transition: transform 0.2s;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
-/* The replay rating shares the cell without shifting the centered deck text. */
-.deck-info,
-.deck > .ai-card-rating {
-  grid-area: 1 / 1;
+.gem-card::before,
+.deck::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1cqw solid var(--card-stroke);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.deck {
+  --card-stroke: var(--deck-border);
+  display: grid;
+  place-items: center;
+  transition: transform 0.2s;
 }
 
 .deck-info {
   display: grid;
-  align-self: center;
-  gap: .45em;
+  gap: 3cqw;
   text-align: center;
   white-space: nowrap;
-  font-size: min(14cqw, 13px);
+  font-size: 10cqw;
   line-height: 1.15;
   font-variant-numeric: tabular-nums;
 }
@@ -794,134 +834,114 @@ select:focus-visible {
 
 .gem-card {
   --gem: #5a8e71;
-  position: relative;
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
-  grid-auto-rows: max-content;
-  row-gap: 1px;
-  container-type: inline-size;
-  width: 100%;
-  min-width: 0;
-  max-width: none;
-  height: auto;
-  min-height: 0;
-  max-height: none;
-  aspect-ratio: var(--card-ratio);
-  padding: clamp(5px, 7%, 12px);
+  --card-stroke: var(--border-color, #dfdfd0);
   text-align: left;
   flex: 0 0 auto;
-  border: 1px solid var(--border-color, #dfdfd0);
-  border-top: 3px solid var(--gem);
   background: linear-gradient(145deg, color-mix(in srgb, var(--gem) 4%, var(--surface-elevated, #fffdf8)), var(--surface-elevated, #fffdf8) 68%);
-  border-radius: 8px;
-  overflow: hidden;
   isolation: isolate;
   transition:
     transform 0.18s,
-    border-color 0.18s,
     box-shadow 0.18s;
 }
 
+.gem-card::before {
+  border-top: 2.5cqw solid var(--card-accent, var(--gem));
+  transition: border-color 0.18s;
+}
+
 .gem-card:hover {
+  --card-stroke: var(--gem);
   transform: translateY(-3px);
-  border-color: var(--gem);
   box-shadow: 0 5px 15px #1e44330c;
 }
 
 .gem-card .card-top {
-  grid-column: 1/-1;
-  grid-row: 1;
-  min-width: 0;
+  position: absolute;
+  inset: 8cqw var(--card-inset) auto;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 4px;
 }
 
 .card-points {
   display: flex;
   align-items: baseline;
-  gap: 3px;
+  gap: 2cqw;
 }
 
-.gem-card .card-points strong {
-  font: clamp(15px, 23cqw, 36px) Georgia, serif;
+.card-points strong {
+  font: 24cqw/1 Georgia, serif;
   color: var(--text-strong, #405443);
-  line-height: 1;
 }
 
-.gem-card .card-points small {
-  font-size: clamp(5.5px, 6cqw, 9px);
+.card-points small {
+  font-size: 5.5cqw;
   color: var(--text-muted, #a2a48e);
 }
 
-.gem-card .card-bonus {
+.card-bonus {
   color: var(--gem);
   display: flex;
-  align-items: center;
-  gap: 1px;
-  font-size: 9px;
 }
 
-.gem-card .card-bonus svg {
-  width: clamp(14px, 22cqw, 34px);
-  height: clamp(14px, 22cqw, 34px);
+.card-bonus svg {
+  width: 22cqw;
+  height: 22cqw;
 }
 
 .gem-card .card-center {
-  grid-column: 1/-1;
-  grid-row: 2;
-  min-height: 0;
+  position: absolute;
+  top: 35cqw;
+  inset-inline: var(--card-inset);
+  height: 9cqw;
   display: flex;
   align-items: center;
-  justify-content: flex-start;
-  gap: clamp(2px, 3cqw, 6px);
+  gap: 3cqw;
   color: var(--text-muted, #acb09e);
 }
 
-.gem-card .card-center,
+.card-level,
 .deck-level {
-  font-size: clamp(6px, 7cqw, 10px);
+  font-size: 7.2cqw;
   line-height: 1.15;
-  letter-spacing: .12em;
+  letter-spacing: .09em;
   white-space: nowrap;
 }
 
-.gem-card .buyable-marker {
+.buyable-marker {
   display: inline-flex;
   align-items: center;
-  font-size: clamp(6px, 6cqw, 8px);
-  gap: 4px;
+  font-size: 6cqw;
+  gap: 2cqw;
   color: var(--text-strong, #648c5d);
-  letter-spacing: 0;
   background: var(--surface-soft, #f2f6ec);
-  border-radius: 3px;
-  padding: 2px 4px;
-  line-height: 10px;
+  border-radius: 2cqw;
+  padding: 1cqw 2cqw;
+  line-height: 1.15;
+  white-space: nowrap;
 }
 
-.buyable-marker:before {
+.buyable-marker::before {
   content: "";
-  width: 4px;
-  height: 4px;
+  width: 5cqw;
+  height: 5cqw;
   background: #6a9760;
   border-radius: 50%;
 }
 
-.gem-card .card-cost {
-  --chip-base: clamp(12px, 17cqw, 28px);
-  --chip-size: calc(var(--chip-base) * 1.14);
-  --chip-gap: clamp(2px, 3cqw, 5px);
-  grid-column: 1;
-  grid-row: 4;
+.card-cost {
+  --chip-size: 25.5cqw;
+  position: absolute;
+  bottom: var(--card-inset);
+  left: var(--card-inset);
   display: grid;
   grid-template-columns: repeat(2, var(--chip-size));
   grid-auto-rows: var(--chip-size);
-  gap: var(--chip-gap);
-  justify-self: start;
-  align-self: end;
-  min-height: 0;
+  gap: 1.5cqw;
+}
+
+.card-cost:has(> .cost-chip:only-child) {
+  grid-template-columns: var(--chip-size);
 }
 
 .cost-chip {
@@ -1169,21 +1189,23 @@ select:focus-visible {
 }
 
 .reserve-slot {
-  min-height: 86px;
+  container-type: size;
+  aspect-ratio: var(--card-ratio);
+  min-width: 0;
   border: 1px dashed var(--border-color, #d9ddcc);
-  border-radius: 6px;
+  border-radius: 6%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 7px;
   color: var(--text-muted, #c1c5b1);
   background: var(--surface-soft, #f2f3e9);
 }
 
-.reserve-slot svg {
-  width: 17px;
-  height: 17px;
+.reserve-slot > span {
+  font-size: 8cqw;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 .panel-caption {
@@ -1435,10 +1457,6 @@ select:focus-visible {
   max-width: 170px;
   margin: 20px auto 25px;
   pointer-events: none;
-}
-
-.detail-card-preview > .deck {
-  aspect-ratio: var(--card-ratio);
 }
 
 .detail-title {
@@ -1770,23 +1788,6 @@ select:focus-visible {
     height: 11px;
   }
 
-  .card-cost {
-    gap: 3px;
-  }
-
-  .card-points strong {
-    font-size: 25px;
-  }
-
-  .card-bonus svg {
-    width: 21px;
-    height: 21px;
-  }
-
-  .card-bonus {
-    font-size: 8px;
-  }
-
   .nobles {
     gap: 8px;
   }
@@ -2063,38 +2064,8 @@ select:focus-visible {
     font-size: 7px;
   }
 
-  .gem-card,
-  .deck,
   .empty-slot {
     border-radius: 6px;
-  }
-
-  .card-points strong {
-    font-size: 24px;
-  }
-
-  .card-points small {
-    font-size: 7px;
-  }
-
-  .card-bonus {
-    font-size: 7px;
-  }
-
-  .card-bonus svg {
-    width: 19px;
-    height: 19px;
-  }
-
-  .card-center {
-    min-height: 25px;
-    font-size: 7px;
-    letter-spacing: 1px;
-  }
-
-  .card-cost {
-    gap: 3px;
-    min-height: 19px;
   }
 
   .cost-chip {
@@ -2193,10 +2164,6 @@ select:focus-visible {
     min-width: 10px;
   }
 
-  .reserve-slot {
-    min-height: 83px;
-  }
-
   .panel-caption {
     font-size: 7px;
   }
@@ -2274,10 +2241,6 @@ select:focus-visible {
     font-size: 9px;
   }
 
-  .card-points small {
-    display: none;
-  }
-
   .noble .cost-chip {
     font-size: 9px;
     padding: 2px 3px;
@@ -2289,11 +2252,6 @@ select:focus-visible {
 
   .noble-name svg {
     display: none;
-  }
-
-  .card-bonus svg {
-    width: 18px;
-    height: 18px;
   }
 
   .rules-grid {
@@ -2315,16 +2273,6 @@ select:focus-visible {
 
   .player-top {
     gap: 5px;
-  }
-
-  .card-center {
-    font-size: 6px;
-  }
-
-  .buyable-marker {
-    font-size: 6px;
-    padding: 2px 3px;
-    gap: 3px;
   }
 }
 
@@ -2359,14 +2307,8 @@ select:focus-visible {
   font-size: 10px;
 }
 
-.card-points small,
-.card-center,
 .cost-chip {
   font-size: 10px;
-}
-
-.card-cost .cost-chip {
-  font-size: 12px;
 }
 
 .action-instruction {
@@ -2395,15 +2337,6 @@ select:focus-visible {
   .text-button,
   .small-token {
     font-size: 9px;
-  }
-
-  .card-points small,
-  .card-center {
-    font-size: 7px;
-  }
-
-  .card-cost .cost-chip {
-    font-size: 10px;
   }
 
   .action-hint,
@@ -2970,23 +2903,12 @@ select:focus-visible {
   grid-column: 1/-1;
   grid-row: auto;
   margin: 16px 0 12px;
-  justify-content: space-between;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 .player-score .score-value {
   display: flex;
   align-items: baseline;
   gap: 4px;
-}
-
-.player-score .collection-button {
-  margin-left: auto;
-  padding: 0;
-  font-size: 10px;
-  white-space: nowrap;
 }
 
 .player-panel .player-resources {
@@ -3087,8 +3009,8 @@ select:focus-visible {
 }
 
 .reservation-back .reserve-back-mark {
-  font: 28px Georgia, serif;
-  line-height: 1;
+  font: 28cqw/1 Georgia, serif;
+  margin-bottom: 3cqw;
 }
 
 /* Every colored gem uses the same SVG, including cards and payment dialogs. */
@@ -3111,7 +3033,7 @@ select:focus-visible {
 }
 
 .gem-card[data-bonus="white"] {
-  border-top-color: #b5c3cc;
+  --card-accent: #b5c3cc;
 }
 
 .gem-card[data-bonus="white"] .card-bonus {
@@ -3127,10 +3049,6 @@ select:focus-visible {
   font-size: 17px;
   font-weight: 600;
   line-height: 1;
-}
-
-.card-cost .cost-chip[data-color] {
-  font-size: 17px;
 }
 
 .noble .cost-chip[data-color] {
@@ -3226,18 +3144,8 @@ select:focus-visible {
     display: none;
   }
 
-  .player-score .collection-button {
-    font-size: 9px;
-  }
-
   .player-reserved-cards {
     gap: 4px;
-  }
-
-  .card-cost .cost-chip[data-color] {
-    width: 24px;
-    height: 24px;
-    font-size: 16px;
   }
 }
 
@@ -3248,8 +3156,7 @@ select:focus-visible {
     font-size: 11px;
   }
 
-  .player-panel .player-score .prestige-label,
-  .player-panel .player-score .collection-button {
+  .player-panel .player-score .prestige-label {
     font-size: 8px;
   }
 }
@@ -3306,9 +3213,7 @@ select:focus-visible {
   margin-top: 24px;
 }
 
-.market-row > .deck,
-.market-row > .empty-slot,
-.player-reserved-cards > .reserve-slot {
+.market-row > .empty-slot {
   width: 100%;
   min-width: 0;
   height: auto;
@@ -3317,80 +3222,42 @@ select:focus-visible {
   aspect-ratio: var(--card-ratio);
 }
 
-.player-reserved-cards > .reserve-slot {
-  container-type: inline-size;
-  position: relative;
-  overflow: hidden;
-  padding: clamp(5px, 7%, 12px);
-  gap: 4px;
-}
-
-.player-reserved-cards .reserve-slot > span {
-  font-size: clamp(6px, 8cqw, 10px);
-}
-
-.player-reserved-cards .reservation-back .reserve-back-mark {
-  font-size: clamp(20px, 28cqw, 38px);
-}
-
 .gem-card .card-cost .cost-chip[data-color] {
   width: var(--chip-size);
   height: var(--chip-size);
   padding: 0;
+  border-width: 0.7cqw;
   border-radius: 50%;
-  font-size: clamp(9px, 12cqw, 17px);
-  text-align: center;
+  font-size: 19.5cqw;
+}
+
+.cost-chip[data-color] > svg.cost-number {
+  display: block;
+  width: 100%;
+  height: 100%;
+  flex: none;
+  color: inherit;
+  fill: currentColor;
+  overflow: visible;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
 
-.gem-card .card-cost .cost-chip svg {
-  width: 100%;
-  height: 100%;
-  color: inherit;
-  fill: currentColor;
-  overflow: visible;
-}
-
-.market .gem-card .card-center {
-  margin-top: clamp(2px, 3cqw, 5px);
-}
-
-.market .gem-card .card-cost {
-  --chip-base: clamp(12px, 27cqw, 44px);
-  --chip-gap: clamp(1px, 1cqw, 3px);
-}
-
-.market .gem-card .card-cost:has(> .cost-chip:only-child) {
-  grid-template-columns: var(--chip-size);
-}
-
-.market .gem-card .card-cost .cost-chip[data-color] {
-  font-size: clamp(10px, 21.5cqw, 31px);
-}
-
-.gem-card > .ai-card-rating {
-  grid-column: 2;
-  grid-row: 4;
-}
-
 .ai-card-rating {
-  min-width: 0;
-  max-width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  justify-self: end;
-  align-self: end;
-  gap: 2px;
-  margin: 0;
-  padding: clamp(1px, 1cqw, 2px) 0;
-  border-radius: 6px;
+  position: absolute;
+  bottom: var(--card-inset);
+  right: var(--card-inset);
+  width: 33cqw;
+  display: grid;
+  grid-template-rows: 8.8cqw 10cqw 8cqw;
+  place-items: center;
+  gap: 0.5cqw;
+  padding: 1cqw 0;
+  border-radius: 4cqw;
   background: var(--surface-soft, #e7eee0);
   color: var(--text-strong, #365c45);
-  font-size: min(8cqw, 9px);
-  line-height: 1.2;
+  font-size: 8cqw;
+  line-height: 1.1;
   letter-spacing: 0;
   white-space: nowrap;
   text-align: center;
@@ -3402,23 +3269,14 @@ select:focus-visible {
 }
 
 .ai-card-rating .ai-card-visits {
-  max-width: 100%;
   font-size: inherit;
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
 .ai-card-rating strong {
-  max-width: 100%;
-  font: 600 min(10cqw, 17px)/1 Georgia, serif;
+  font: 600 9cqw/1 Georgia, serif;
   font-variant-numeric: lining-nums tabular-nums;
-}
-
-/* Pick the numeral face for the whole table, even when reserves are smaller. */
-@media (max-width: 1099px), (max-height: 720px) {
-  .ai-card-rating strong {
-    font-family: Arial, sans-serif;
-  }
 }
 
 .collection-modal .collection-cards {
@@ -3427,131 +3285,7 @@ select:focus-visible {
   gap: 12px;
 }
 
-@container (max-width: 90px) {
-  .card-points small {
-    display: none;
-  }
-
-  .gem-card .buyable-marker {
-    width: 4px;
-    height: 4px;
-    padding: 0;
-    gap: 0;
-    background: none;
-    font-size: 0;
-  }
-
-  .ai-card-rating {
-    padding: 0;
-    font-size: 10cqw;
-  }
-
-  .ai-card-rating strong {
-    font-size: 12cqw;
-  }
-
-  .deck-info {
-    gap: .2em;
-  }
-
-  .deck > .ai-card-rating {
-    gap: 0;
-    line-height: 1;
-  }
-
-  .market .gem-card .card-cost {
-    --chip-base: clamp(8px, 24cqw, 44px);
-  }
-
-  .market .gem-card .card-cost .cost-chip[data-color] {
-    font-size: clamp(8px, 21.5cqw, 31px);
-  }
-}
-
-@container (max-width: 48px) {
-  .market .gem-card .card-cost {
-    --chip-base: clamp(8px, 23cqw, 44px);
-  }
-}
-
-/* Keep all three reserves visible, scaling their faces inside narrow players. */
-@container player (max-width: 180px) {
-  .player-reserved-cards > .gem-card,
-  .player-reserved-cards > .reserve-slot {
-    padding: 2px;
-    gap: 1px;
-  }
-
-  .player-reserved-cards > .gem-card {
-    border-top-width: 2px;
-    row-gap: 0;
-  }
-}
-
-@container (max-width: 56px) {
-  .player-reserved-cards .card-points strong {
-    font-size: clamp(8px, 23cqw, 15px);
-  }
-
-  .player-reserved-cards .card-bonus svg {
-    width: clamp(8px, 22cqw, 14px);
-    height: clamp(8px, 22cqw, 14px);
-  }
-
-  .player-reserved-cards .card-cost {
-    --chip-base: 22cqw;
-    --chip-gap: 1px;
-  }
-
-  .player-reserved-cards .card-cost .cost-chip[data-color] {
-    font-size: clamp(5px, 16cqw, 8px);
-  }
-
-  .deck > .ai-card-rating {
-    font-size: 11cqw;
-  }
-
-  .gem-card > .ai-card-rating {
-    gap: 0;
-    font-size: 13cqw;
-    line-height: 1.1;
-  }
-
-  .ai-card-rating strong {
-    font-size: 14cqw;
-  }
-
-  .market .gem-card .card-points strong {
-    font-size: 24cqw;
-  }
-
-  .market .gem-card .card-bonus svg {
-    width: 23cqw;
-    height: 23cqw;
-  }
-
-  .market .gem-card .card-center,
-  .player-reserved-cards .gem-card .card-center {
-    margin: 1px 0 0;
-  }
-
-  .gem-card .card-center,
-  .deck-level {
-    letter-spacing: 0;
-    font-size: min(13cqw, 6px);
-  }
-
-  .player-reserved-cards .reservation-back .reserve-back-mark {
-    font-size: min(38cqw, 20px);
-  }
-
-  .player-reserved-cards .reservation-back > span:not(.reserve-back-mark) {
-    display: none;
-  }
-}
-
-.player-score .prestige-label,
-.player-score .collection-button {
+.player-score .prestige-label {
   font-size: 10px;
   line-height: 14px;
 }
@@ -3744,11 +3478,6 @@ select:focus-visible {
     grid-template-rows: minmax(0, 1fr);
   }
 
-  .play-area .gem-card,
-  .player-reserved-cards .reserve-slot {
-    container-type: size;
-  }
-
   .board > .action-panel {
     gap: clamp(7px, 1.5svh, 14px);
     padding: clamp(8px, 1.6svh, 16px) var(--table-padding);
@@ -3817,10 +3546,6 @@ select:focus-visible {
   .player-reservations {
     margin-top: var(--table-gap);
   }
-
-  .player-reserved-cards > :is(.gem-card, .reserve-slot) {
-    padding: clamp(2px, 1.6cqw, 6px);
-  }
 }
 
 @media (min-width: 900px) and (orientation: landscape) and (max-height: 1100px) {
@@ -3847,9 +3572,6 @@ select:focus-visible {
 
   .player-panel .player-score {
     grid-area: 1 / 2;
-    flex-direction: column;
-    align-items: end;
-    gap: 3px;
     margin: 0;
   }
 
@@ -3989,15 +3711,6 @@ select:focus-visible {
     font-size: 8px;
     margin-top: 3px;
   }
-
-  .board .market-row > :is(.gem-card, .deck) {
-    padding: clamp(2px, 0.65svh - 1px, 4px);
-  }
-
-  .board .market-row > .gem-card {
-    row-gap: 0;
-    border-top-width: 2px;
-  }
 }
 
 @media (max-width: 899px) and (max-height: 680px) {
@@ -4051,29 +3764,29 @@ select:focus-visible {
   }
 }
 
-/* Make room for the noble row without shrinking the reserve cards. */
+/* Keep the reserved noble row within the playable height on shorter screens. */
 @media (max-height: 880px) {
-  .players-list:has(.noble-owned) .player-panel {
+  .player-panel {
     --table-gap: 4px;
     padding-block: 6px;
     align-content: start;
   }
 
-  .players-list:has(.noble-owned) .player-reservations {
+  .player-panel .player-reservations {
     margin-top: 3px;
   }
 
-  .noble-owned {
+  .player-footer {
     margin-top: 3px;
   }
 }
 
 @media (max-height: 660px), (max-width: 899px) and (max-height: 780px) {
-  .players-list:has(.noble-owned) .player-panel {
+  .player-panel {
     padding-block: 4px;
   }
 
-  .players-list:has(.noble-owned) .mini-label {
+  .player-panel .mini-label {
     margin: 2px 0 1px;
   }
 }
