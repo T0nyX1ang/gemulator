@@ -319,6 +319,11 @@ def _claim_noble(game, noble_id, record_log=True):
         _log(game, f"{NOBLES[noble_id]['name']} 来访，获得 3 点声望")
 
 
+def result_message(game):
+    winners = "、".join(game["players"][i]["name"] for i in game["winners"])
+    return f"对局结束：{winners}获胜" if winners else "对局结束"
+
+
 def _finish_turn(game, record_log=True):
     player = game["players"][game["current_player"]]
     player["turns"] += 1
@@ -329,9 +334,7 @@ def _finish_turn(game, record_log=True):
         game["winners"] = [i for i, rank in enumerate(ranking) if rank == max(ranking)]
         game["phase"] = "finished"
         if record_log:
-            _log(
-                game, "对局结束：" + "、".join(game["players"][i]["name"] for i in game["winners"]) + "获胜", with_player=False
-            )
+            _log(game, result_message(game), with_player=False)
     else:
         game["current_player"] = 1 - game["current_player"]
         game["turn"] += 1

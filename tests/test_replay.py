@@ -241,12 +241,15 @@ class ReplayTests(unittest.TestCase):
         self.assertGreater(nobles, 0)
         self.assertGreater(state["history_length"], 30)
         self.assertEqual(len(state["log"]), len(boards))
-        self.assertIn("对局结束", state["log"][-1]["message"])
+        self.assertNotIn("对局结束", state["log"][-1]["message"])
+        winners = "、".join(state["players"][seat]["name"] for seat in state["winners"])
+        self.assertEqual(state["result_message"], f"对局结束：{winners}获胜")
         for step, board in enumerate(boards):
             historical = self.server.store.replay(step, 0)["state"]
             for key in ("players", "bank", "market", "deck_counts", "nobles", "phase", "turn", "final_round", "winners"):
                 self.assertEqual(historical[key], board[key], (step, key))
         self.assertEqual(self.client.get("/api/state").json(), state)
+        self.assertEqual(self.server.store.replay(state["history_length"], 0)["state"]["result_message"], state["result_message"])
         finished = self.server.store.analysis(state["history_length"], 0)
         self.assertEqual(finished["status"], "finished")
         self.assertIsNone(finished["recommendation"])
