@@ -342,7 +342,7 @@ def _check_table_layout(page):
                 if (new Set(chips.map(chip => chip.offsetTop)).size !== 2) throw Error('Expected two cost rows');
                 state = {...original, phase:'finished', winners:[0]};
                 for (const mode of [replay, null]) {
-                    replay = mode;
+                    replay = mode && {...mode, step: state.history_length + 1};
                     renderTurnHeading();
                     renderAction();
                     const panel = document.querySelector('.action-panel');
@@ -401,6 +401,8 @@ def _check_game(page, address):
             controllers:['human','ai'], ai_levels:['standard','standard']}), {handoff:false});
     }""")
     _check_table_layout(page)
+    start = page.locator('#activity button[data-replay-step="0"]')
+    assert start.inner_text() == "S" and start.is_disabled()
     page.get_by_role("button", name="发展卡 0 张").first.click()
     collection = page.locator("#collection-dialog")
     assert collection.locator("#collection-title").inner_text() == "玩家一的发展卡 · 0 张"
@@ -719,6 +721,7 @@ def _check_game(page, address):
         while (selfPlay.phase !== 'finished' && turns++ < 180) {
             selfPlay = await post('/api/ai-step', {revision:selfPlay.revision});
         }
+        acceptState(selfPlay, {handoff:false});
         return {hardest, phase:selfPlay.phase, turns, winners:selfPlay.winners,
             scores:selfPlay.players.map(player => player.score)};
     }""",
@@ -726,6 +729,48 @@ def _check_game(page, address):
     )
     assert report["hardest"]["simulations"] == 3200 and report["hardest"]["root_candidates"] == 119
     assert report["phase"] == "finished" and report["winners"], report
+
+    last_action = page.evaluate("liveState.history_length")
+    result = page.evaluate("liveState.result_message")
+    entries = page.locator("#activity li")
+    final_row, action_row = entries.nth(0), entries.nth(1)
+    finish = final_row.locator(".activity-number")
+    assert finish.inner_text() == "F"
+    assert result in final_row.inner_text()
+    assert action_row.locator(".activity-number").first.inner_text() == f"{last_action:02d}"
+    assert "对局结束" not in action_row.inner_text()
+    assert start.inner_text() == "S" and start.is_enabled()
+    assert page.locator(".result-summary").is_visible()
+
+    finish.click()
+    page.wait_for_function("replay && !replay.loading && replay.step === liveState.history_length + 1")
+    assert page.locator("#replay-position").inner_text() == "最终局面"
+    assert page.locator("#replay-operation").inner_text() == result
+    assert page.locator("#replay-range").get_attribute("max") == str(last_action + 1)
+    assert page.locator("#replay-next").is_disabled()
+    assert page.locator(".result-summary").is_visible()
+    terminal = page.locator("#win-rate-result").inner_text()
+    assert terminal.startswith("终局结果")
+
+    page.locator("#replay-prev").click()
+    page.wait_for_function("!replay.loading && replay.step === liveState.history_length")
+    assert f"操作 {last_action}" in page.locator("#replay-position").inner_text()
+    assert "对局结束" not in page.locator("#replay-operation").inner_text()
+    assert page.locator("#action-body .bank-token").count() == 6
+    assert not page.locator(".result-summary, .player-panel .turn-tag").count()
+    assert page.locator("#win-rate-result").is_visible()
+    assert page.locator("#win-rate-result").inner_text() == terminal
+
+    page.locator("#replay-play").click()
+    page.wait_for_function("!replay.loading && !replay.playing && replay.step === liveState.history_length + 1")
+    assert finish.get_attribute("aria-current") == "step"
+    start.click()
+    page.wait_for_function("!replay.loading && replay.step === 0")
+    assert page.locator("#replay-position").inner_text() == f"初始局面 / {last_action}"
+    assert start.get_attribute("aria-current") == "step"
+    page.locator("#replay-last").click()
+    page.wait_for_function("!replay.loading && replay.step === liveState.history_length + 1")
+    assert finish.get_attribute("aria-current") == "step"
 
 
 class StaticSiteTests(unittest.TestCase):

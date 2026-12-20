@@ -10,7 +10,7 @@ from gemulator.ai import (
 from gemulator.ai.checkmate.analysis import ENDGAME_SCORE
 from gemulator.ai.runtime import explain_action
 from gemulator.compat import Event, Lock, OrderedDict, deepcopy, merge_maps, uuid4
-from gemulator.engine import RuleError, apply_action, default_payment, new_game, score, snapshot
+from gemulator.engine import RuleError, apply_action, default_payment, new_game, result_message, score, snapshot
 from gemulator.rules import describe, public_view, reservation_parts, reserve_needs_return, turn_steps
 
 
@@ -73,7 +73,9 @@ class GameStore:
                 "turn": before["turn"],
                 "player_id": before["current_player"],
                 "action": action,
-                "message": "\n".join(entry["message"] for entry in after["log"][len(before["log"]) :]),
+                "message": "\n".join(
+                    entry["message"] for entry in after["log"][len(before["log"]) :] if entry["player_id"] is not None
+                ),
             }
         )
         self._history.append(self._board(after))
@@ -137,6 +139,8 @@ class GameStore:
             replaying = False
         log = [self._entries[0]] + [self._display_entry(i) for i in range(1, through + 1)]
         view = snapshot(board, viewer)
+        if board["phase"] == "finished":
+            view["result_message"] = result_message(board)
         if replaying:
             view["legal_actions"] = {"take": [], "buy": [], "reserve": [], "reserve_deck": [], "pass": False}
         return merge_maps(

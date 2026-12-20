@@ -406,13 +406,18 @@ function reservedMarkup(player) {
   return [...publicCards, ...blindCards, ...empty].join("");
 }
 
+function showGameResult() {
+  return state.phase === "finished" && (!replay || replay.step > state.history_length);
+}
+
 function renderPlayers() {
   hideBonusCards();
+  const result = showGameResult();
   $("#players").innerHTML = state.players
     .map((player) => {
       const active =
         player.id === state.current_player && state.phase !== "finished";
-      const winner = state.winners.includes(player.id);
+      const winner = result && state.winners.includes(player.id);
       return `<section class="player-panel${active ? " active" : ""}" data-player="${player.id}" aria-label="${escapeHTML(player.name)}的信息">
       ${active ? '<span class="turn-tag">当前回合</span>' : winner ? '<span class="turn-tag">获胜者</span>' : ""}
       <div class="player-top"><span class="avatar">${player.id === 0 ? "Ⅰ" : "Ⅱ"}</span><div><div class="player-name">${escapeHTML(player.name)}</div><div class="player-position">${state.controllers?.[player.id] === "ai" ? "AI · " : ""}${player.id === 0 ? "先手商人" : "后手商人"}</div></div></div>
@@ -499,13 +504,16 @@ function renderBoard() {
 function renderTurnHeading() {
   const heading = $("#turn-heading");
   const finished = state.phase === "finished";
-  $(".action-panel").setAttribute("aria-label", finished ? "对局结果" : "宝石选择与回合操作");
+  const result = showGameResult();
   if (finished) {
+    const title = result ? "对局结束" : replay.step === 0 ? "初始局面" : "最后一步";
+    $(".action-panel").setAttribute("aria-label", result ? "对局结果" : title);
     heading.innerHTML = `
-      <h2><span class="turn-light"></span><span>对局结束</span>${replay ? '<small>复盘</small>' : ""}</h2>
+      <h2><span class="turn-light"></span><span>${title}</span>${replay ? '<small>复盘</small>' : ""}</h2>
       ${replay ? "" : `<button class="button primary" data-new-game>再来一局 ${icon("reset")}</button>`}`;
     return;
   }
+  $(".action-panel").setAttribute("aria-label", "宝石选择与回合操作");
   const player = state.players[state.current_player];
   const finalRound = state.final_round
     ? '<span class="final-round-banner">最后一轮</span>'
@@ -726,10 +734,18 @@ function selectReplayToken(color, consecutive) {
   renderAction();
 }
 
+function bankStockMarkup() {
+  return `<div class="bank-grid">${TOKEN_COLORS.map((c) => `<span class="bank-token" style="${gemStyle(c)}"><span class="coin">${gemIcon(c)}</span><span class="bank-name">${GEMS[c].name}</span><span class="bank-quantity">${state.bank[c]}</span></span>`).join("")}</div>`;
+}
+
 function renderAction() {
   const body = $("#action-body");
   body.className = "action-body";
   if (state.phase === "finished") {
+    if (!showGameResult()) {
+      body.innerHTML = bankStockMarkup();
+      return;
+    }
     const tied = state.winners.length > 1;
     const winners = state.winners.map((i) => escapeHTML(state.players[i].name)).join("与");
     const [first, second] = state.players;
@@ -764,12 +780,23 @@ function renderAction() {
     } else {
       status = "请在下方选择一位贵族，获得 3 声望";
     }
-    body.innerHTML = `<div class="take-footer">${status}</div><div class="bank-grid">${TOKEN_COLORS.map((c) => `<span class="bank-token" style="${gemStyle(c)}"><span class="coin">${gemIcon(c)}</span><span class="bank-name">${GEMS[c].name}</span><span class="bank-quantity">${state.bank[c]}</span></span>`).join("")}</div>`;
+    body.innerHTML = `<div class="take-footer">${status}</div>${bankStockMarkup()}`;
     return;
   }
   const chosen = total(selectedTokens);
   body.className = "action-body take-action";
   body.innerHTML = `<div class="bank-grid">${takeBankMarkup(selectedTokens)}</div><div class="take-footer"><div class="selection-summary"><span>已选 <strong>${chosen}</strong> 枚</span><button id="clear-selection" class="clear-selection">清空</button></div><button id="take-confirm" class="button primary take-button" ${isValidTake() ? "" : "disabled"}>${isValidTake() ? `拿取 ${chosen} 枚` : "确认拿取"}${icon("arrow")}</button></div>${state.legal_actions.pass ? '<button id="pass-button" class="button subtle">跳过回合</button>' : ""}`;
+}
+
+function replayEnd(game) {
+  return game.history_length + Number(game.phase === "finished");
+}
+
+function replayEntry(game, step) {
+  // F presents the result of the last action without recording another action.
+  return step > game.history_length && game.phase === "finished"
+    ? { step, player_id: null, message: game.result_message }
+    : game.log[step];
 }
 
 function renderLog() {
@@ -778,15 +805,21 @@ function renderLog() {
   $("#activity-count").textContent = `${current.history_length} 次操作`;
   $(".activity-caption").textContent =
     `${canJump ? "点击序号复盘" : "对局结束后可点击序号复盘"} · 全部操作可滚动查看`;
-  $("#activity").innerHTML = [...current.log]
+  const entries = [...current.log];
+  if (canJump) entries.push(replayEntry(current, replayEnd(current)));
+  $("#activity").innerHTML = entries
     .reverse()
     .map((entry) => {
       const selected = replay?.step === entry.step;
       const opening = selected && replay.stage === "return";
+      const start = entry.step === 0;
+      const finished = entry.step > current.history_length;
+      const number = start ? "S" : finished ? "F" : String(entry.step).padStart(2, "0");
+      const description = start ? "初始局面 S" : finished ? "最终局面 F" : `操作 ${entry.step}`;
       const name = entry.player_id === null ? "" : `<span class="activity-name">${escapeHTML(current.players[entry.player_id].name)}</span> · `;
       function row(message, part, active) {
         const label = part === "opening" ? " · 预留" : part === "return" ? " · 退币" : "";
-        return `<div class="activity-line"><button class="activity-number" data-replay-step="${entry.step}" data-replay-part="${part}" aria-label="${canJump ? "复盘操作" : "操作"} ${entry.step}${label}" ${canJump ? "" : 'disabled title="对局结束后可跳转复盘"'} ${active ? 'aria-current="step"' : ""}>${String(entry.step).padStart(2, "0")}</button><span>${name}${escapeHTML(message)}</span></div>`;
+        return `<div class="activity-line"><button class="activity-number" data-replay-step="${entry.step}" data-replay-part="${part}" aria-label="${canJump ? "复盘" : ""}${description}${label}" ${canJump ? "" : 'disabled title="对局结束后可跳转复盘"'} ${active ? 'aria-current="step"' : ""}>${number}</button><span>${name}${escapeHTML(message)}</span></div>`;
       }
       const rows = entry.parts
         ? row(entry.parts.slice(1).join("\n"), "return", selected && !opening)
@@ -823,11 +856,13 @@ function renderReplayControls() {
   $("#replay-button").hidden = Boolean(replay);
   $("#new-game-button").disabled = Boolean(replay);
   if (!replay) return;
-  const last = liveState.history_length;
+  const last = replayEnd(liveState);
   const returning = replay.stage === "return";
   const atEnd = replay.step >= last && !returning;
+  const position = replay.step > liveState.history_length ? "最终局面" :
+    `${replay.step === 0 ? "初始局面" : `操作 ${replay.step}`} / ${liveState.history_length}`;
   $("#replay-position").textContent =
-    `${replay.step === 0 ? "初始局面" : `操作 ${replay.step}`} / ${last}${replay.loading ? " · 加载中" : ""}`;
+    `${position}${replay.loading ? " · 加载中" : ""}`;
   $("#replay-range").max = last;
   $("#replay-range").value = replay.step;
   $("#replay-range").disabled = Boolean(replay.preparing);
@@ -838,7 +873,7 @@ function renderReplayControls() {
   $("#replay-play").disabled =
     !replay.playing && (replay.loading || atEnd);
   $("#replay-play").textContent = replay.playing ? "暂停回放" : "自动回放";
-  const entry = liveState.log[replay.step];
+  const entry = replayEntry(liveState, replay.step);
   // The return-phase board already shows the reservation, but the tokens are still held.
   $("#replay-operation").textContent = entry
     ? `${entry.player_id === null ? "" : `${liveState.players[entry.player_id].name} · `}${entry.parts?.[returning ? 0 : 1] ?? entry.message}`
@@ -993,7 +1028,7 @@ function renderReplayAnalysis() {
     return;
   }
   if (state.phase === "finished") {
-    status.textContent = "对局已结束，请查看较早的局面评估下一步选择。";
+    status.textContent = "";
     return;
   }
   if (replay.analysisStatus === "error") {
@@ -1117,6 +1152,7 @@ function renderWinRate() {
   if (!replay || !showReplayScores || replay.loading || replay.playing) return;
   let rate = replay.stage === "return" ? replay.analysis?.return_decision?.win_rate : replay.analysis?.win_rate;
   if (state.phase === "finished") {
+    if (replay.step === 0) return;
     rate = {
       method: "terminal",
       probabilities: [...[0, 1].map((p) =>
@@ -1171,7 +1207,8 @@ function advanceReplay(direction, keepPlaying = false) {
 
 async function seekReplay(step, { stage = null, keepPlaying = false } = {}) {
   if (!replay) return;
-  const target = Math.max(0, Math.min(liveState.history_length, step));
+  const target = Math.max(0, Math.min(replayEnd(liveState), step));
+  const actionStep = Math.min(target, liveState.history_length);
   const reuse = !replay.loading && !keepPlaying && replayAnalysisStep() === target - Number(stage === "return")
     && ["loading", "ready"].includes(replay.analysisStatus);
   if (!reuse) invalidateReplayAnalysis();
@@ -1186,7 +1223,7 @@ async function seekReplay(step, { stage = null, keepPlaying = false } = {}) {
   renderReplayControls();
   try {
     const query = new URLSearchParams({
-      step: target,
+      step: actionStep,
       game_id: context.gameId,
       session_id: context.sessionId,
     });
@@ -1202,10 +1239,10 @@ async function seekReplay(step, { stage = null, keepPlaying = false } = {}) {
     }
     state = result.state;
     context.viewer = state.viewer;
-    replay.step = result.step;
+    replay.step = target > actionStep ? target : result.step;
     replay.stage = result.stage ?? null;
     replay.loading = false;
-    if (replay.step >= liveState.history_length && !replay.stage) pauseReplay();
+    if (replay.step >= replayEnd(liveState) && !replay.stage) pauseReplay();
     render();
     if (!reuse) scheduleReplayAnalysis();
     const activity = $("#activity");
@@ -1932,7 +1969,7 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (button.id === "replay-last") {
-    seekReplay(liveState.history_length);
+    seekReplay(replayEnd(liveState));
     return;
   }
   if (button.id === "replay-play") {
