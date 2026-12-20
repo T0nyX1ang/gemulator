@@ -429,7 +429,7 @@ def _check_purchase(page):
     def begin_purchase(card):
         card.click()
         assert not page.locator("#card-dialog input").count()
-        page.locator("#card-dialog #card-buy").click()
+        page.locator("#card-dialog").get_by_role("button", name="选择支付宝石", exact=True).click()
         assert not page.locator("#card-dialog").is_visible()
         assert card.evaluate("el => el.classList.contains('is-purchase-selected')")
         assert card.evaluate("el => getComputedStyle(el, '::before').borderRightColor === getComputedStyle(el, '::before').borderTopColor")
@@ -480,8 +480,10 @@ def _check_purchase(page):
 
     begin_purchase(card)
     red.click()
-    page.locator("#purchase-confirm").click()
+    card.click()
+    page.locator("#card-dialog").get_by_role("button", name="确认购买", exact=True).click()
     page.wait_for_function("!busy && state.history_length === 1 && state.current_player === 1")
+    assert not page.locator("#card-dialog").is_visible()
     assert page.evaluate("state.players[0].cards.some(card => card.id === 'c17')")
     assert page.evaluate("state.log[1].action.payment") == dict.fromkeys(COLORS, 0) | {"green": 2, "gold": 1}
     assert not page.locator(".is-purchase-selected, [data-payment-color]").count()
@@ -494,6 +496,9 @@ def _check_purchase(page):
     assert not page.locator("#players [data-payment-color]").count()
     assert page.locator("#purchase-confirm").is_enabled()
     assert page.locator(".take-footer").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    page.locator("#purchase-confirm").click()
+    page.wait_for_function("!busy && state.history_length === 1 && state.current_player === 1")
+    assert page.evaluate("state.log[1].action.payment") == dict.fromkeys(COLORS, 0) | {"green": 2, "gold": 1}
 
 
 def _check_game(page, address):
