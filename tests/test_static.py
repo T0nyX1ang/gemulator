@@ -20,7 +20,7 @@ from gemulator.catalog import COLORS
 from gemulator.engine import new_game
 from gemulator.rules import legal_moves
 from serve_static import StaticHandler, StaticServer
-from tests.scenarios import crowded_game, mixed_reservation_position
+from tests.scenarios import crowded_game, give_tokens, mixed_reservation_position
 from tests.test_checkmate import _two_turn_game
 
 
@@ -52,6 +52,31 @@ def _check_bank(page, stock, selected):
         ])
     )""")
     assert counts == {color: [count - selected.get(color, 0), selected.get(color, 0)] for color, count in stock.items()}
+
+
+def _check_return(page, stock, players, selected, taken=None):
+    taken = taken or {}
+    assert page.evaluate("state.bank") == stock
+    assert page.evaluate("state.players.map(player => player.tokens)") == players
+    counts = page.locator("#action-body [data-return-color]").evaluate_all("""buttons => Object.fromEntries(
+        buttons.map(button => [
+            button.dataset.returnColor,
+            [Number(button.querySelector('.bank-quantity').firstChild.textContent),
+             button.querySelector('.bank-count-hint').textContent,
+             Number(button.querySelector('.selected-number')?.textContent || 0)],
+        ])
+    )""")
+    held = {color: count + taken.get(color, 0) - selected.get(color, 0) for color, count in players[0].items()}
+    assert counts == {
+        color: [count - taken.get(color, 0) + selected.get(color, 0), f"持有{held[color]}", selected.get(color, 0)]
+        for color, count in stock.items()
+    }
+    seats = page.locator(".player-panel").evaluate_all("""panels => panels.map(panel => {
+        const chips = [...panel.querySelectorAll('[data-token-color]')];
+        return [Object.fromEntries(chips.map(chip => [chip.dataset.tokenColor, Number(chip.lastElementChild.textContent)])),
+            panel.querySelector('.token-row').previousElementSibling.lastElementChild.textContent];
+    })""")
+    assert seats == [[held, f"{sum(held.values())} / 10"], [players[1], f"{sum(players[1].values())} / 10"]]
 
 
 def _check_batched_predictions(page):
@@ -142,6 +167,11 @@ def _check_table_layout(page):
                 renderPlayers();
                 return [...document.querySelectorAll('.player-panel')].map(panel => {
                     const {width, height, top} = panel.getBoundingClientRect();
+                    const contentTop = Math.min(panel.querySelector('.player-top').getBoundingClientRect().top,
+                        panel.querySelector('.player-score').getBoundingClientRect().top);
+                    const tag = panel.querySelector('.turn-tag')?.getBoundingClientRect();
+                    if (contentTop - top < 12 || (tag && contentTop - tag.bottom < 1))
+                        throw Error(`Insufficient space above player information at ${innerWidth}×${innerHeight}`);
                     const footer = panel.querySelector('.player-footer').getBoundingClientRect();
                     const noble = panel.querySelector('.noble-owned').getBoundingClientRect();
                     const button = panel.querySelector('.collection-button').getBoundingClientRect();
@@ -215,6 +245,9 @@ def _check_table_layout(page):
                 const controls = document.querySelector('.take-footer').getBoundingClientRect();
                 if (heading.bottom >= bank.top || bank.bottom >= controls.top)
                     throw Error('Expected separate turn, bank and action rows');
+                const undo = document.querySelector('#undo-action');
+                if (undo && (!undo.disabled || undo.getBoundingClientRect().right > controls.right))
+                    throw Error('Idle undo should be disabled and fit in the turn controls');
                 const tokens = document.querySelectorAll('.bank-token');
                 if (tokens.length !== 6) throw Error('Expected six bank slots');
                 for (const token of tokens) {
@@ -379,6 +412,90 @@ def _check_table_layout(page):
         page.set_viewport_size(original)
 
 
+def _check_purchase(page):
+    def load_position(tokens, *, reserved=False):
+        game = new_game(seed=42)
+        give_tokens(game, 0, tokens)
+        if reserved:
+            game["market"]["1"].remove("c17")
+            game["players"][0]["reserved"].append("c17")
+        game.pop("log")
+        page.evaluate("""async initial => {
+            const record = {schema:'gemulator-record-3', initial, actions:[], controllers:['human','ai'], ai_levels:['fast','fast']};
+            const updated = await api('/api/record/import', {method:'POST', body:JSON.stringify({revision:state.revision, record})});
+            acceptState(updated, {handoff:false});
+        }""", game)
+
+    def begin_purchase(card):
+        card.click()
+        assert not page.locator("#card-dialog input").count()
+        page.locator("#card-dialog #card-buy").click()
+        assert not page.locator("#card-dialog").is_visible()
+        assert card.evaluate("el => el.classList.contains('is-purchase-selected')")
+        assert card.evaluate("el => getComputedStyle(el, '::before').borderRightColor === getComputedStyle(el, '::before').borderTopColor")
+
+    def check_payment(**paid):
+        amounts = page.locator("#action-body [data-payment-color]").evaluate_all("""buttons => Object.fromEntries(
+            buttons.map(button => {
+                const color = button.dataset.paymentColor, count = Number(button.querySelector('.selected-number')?.textContent || 0);
+                const stock = Number(button.querySelector('.bank-quantity').firstChild.textContent);
+                const seat = document.querySelector(`.player-panel.active [data-token-color="${color}"]`);
+                if (stock !== state.bank[color] + count || Number(seat.lastElementChild.textContent) !== state.players[state.current_player].tokens[color] - count)
+                    throw Error('Payment preview does not conserve tokens');
+                return [color, count];
+            })
+        )""")
+        assert {color: count for color, count in amounts.items() if count} == paid
+        assert page.locator("#action-body .selection-summary > span").inner_text() == f"消耗 {sum(paid.values())} 枚"
+        assert not page.locator("#players .selected-number").count()
+
+    load_position({"green": 2, "red": 1, "gold": 2})
+    stock = page.evaluate("state.bank")
+    page.locator('#action-body [data-color="blue"]').click()
+    card = page.locator('#market [data-card="c17"]')
+    begin_purchase(card)
+    check_payment(green=2, red=1)
+    green = page.locator('#action-body [data-payment-color="green"]')
+    red = page.locator('#action-body [data-payment-color="red"]')
+    gold = page.locator('#action-body [data-payment-color="gold"]')
+    reset = page.get_by_role("button", name="恢复默认")
+    assert gold.is_disabled() and reset.is_disabled()
+    green.click()
+    check_payment(green=1, red=1, gold=1)
+    green.click()
+    check_payment(red=1, gold=2)
+    assert red.is_disabled()
+    green.click()
+    check_payment(green=2, red=1)
+    red.click()
+    page.locator('#players [data-payment-color="green"]').click()
+    check_payment(green=1, gold=2)
+    reset.click()
+    check_payment(green=2, red=1)
+    red.click()
+    page.get_by_role("button", name="撤回动作").click()
+    assert not page.locator(".is-purchase-selected, [data-payment-color]").count()
+    assert page.evaluate("state.history_length") == 0
+    _check_bank(page, stock, {"blue": 1})
+
+    begin_purchase(card)
+    red.click()
+    page.locator("#purchase-confirm").click()
+    page.wait_for_function("!busy && state.history_length === 1 && state.current_player === 1")
+    assert page.evaluate("state.players[0].cards.some(card => card.id === 'c17')")
+    assert page.evaluate("state.log[1].action.payment") == dict.fromkeys(COLORS, 0) | {"green": 2, "gold": 1}
+    assert not page.locator(".is-purchase-selected, [data-payment-color]").count()
+
+    load_position({"green": 2, "gold": 1}, reserved=True)
+    page.set_viewport_size({"width": 320, "height": 568})
+    begin_purchase(page.locator('.player-reserved-cards [data-card="c17"]'))
+    check_payment(green=2, gold=1)
+    assert page.locator("#action-body [data-payment-color]:disabled").count() == 6
+    assert not page.locator("#players [data-payment-color]").count()
+    assert page.locator("#purchase-confirm").is_enabled()
+    assert page.locator(".take-footer").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+
+
 def _check_game(page, address):
     page.goto(address)
     page.wait_for_function("Gemulator.engine === 'micropython' && typeof state !== 'undefined' && state !== null")
@@ -410,6 +527,14 @@ def _check_game(page, address):
     assert not collection.is_visible()
     stock = page.evaluate("state.bank")
     blue = page.locator('.bank-token[data-color="blue"]')
+    undo = page.get_by_role("button", name="撤回动作")
+    assert undo.is_visible() and undo.is_disabled()
+    blue.click()
+    assert undo.is_enabled()
+    undo.click()
+    _check_bank(page, stock, {})
+    assert undo.is_visible() and undo.is_disabled()
+    assert page.evaluate("state.history_length") == 0
     blue.click()
     _check_bank(page, stock, {"blue": 1})
     blue.click()
@@ -418,15 +543,17 @@ def _check_game(page, address):
     page.locator('.bank-token[data-color="white"]').click()
     _check_bank(page, stock, {"blue": 1, "white": 1})
     page.locator('.bank-token[data-color="green"]').click()
-    page.locator(".take-button").click()
+    page.locator("#take-confirm").click()
     page.wait_for_function("state.history_length === 1 && !busy")
     assert page.evaluate("state.bank.blue") == stock["blue"] - 1
+    assert not undo.count()
     assert not page.evaluate("state.ai_running || state.ai_thinking")
     page.locator("#ai-level-1").select_option("fast")
     page.wait_for_function("state.ai_levels[1] === 'fast' && savedAILevel(1) === 'fast'")
     page.wait_for_selector("#ai-step-button:enabled")
-    page.locator("#board-ai-step").click()
+    assert page.locator("#board-ai-step").evaluate("button => { button.click(); return aiInFlight && !document.querySelector('#undo-action'); }")
     page.wait_for_function("!aiInFlight && state.history_length === 2")
+    assert undo.is_visible() and undo.is_disabled()
     stats = page.evaluate("state.last_ai[1].stats")
     assert (stats["method"], stats["backend"], stats["simulations"]) == ("mcts", "browser", 400)
     assert stats["nodes"] == 400
@@ -602,21 +729,54 @@ def _check_game(page, address):
         full["bank"][color] = 2
     full["players"][1]["reserved"].append(full["decks"]["2"].pop())
     full.pop("log")
-    page.evaluate(
-        """async (initial) => {
+    import_full = """async (initial) => {
         const s = await Gemulator.getState();
         const record = {schema:'gemulator-record-3', initial, actions:[], controllers:['human','ai'], ai_levels:['standard','standard']};
         const next = await Gemulator.request('/api/record/import', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
         acceptState(next, {handoff:false});
-    }""",
-        full,
-    )
-    for color in ("white", "green", "red"):
-        page.locator(f'.bank-token[data-color="{color}"]').click()
-    page.locator("#take-confirm").click()
-    dialog = page.locator("#take-return-dialog")
-    assert dialog.locator(".planned-take").is_visible()
-    dialog.get_by_role("button", name="取消拿取").click()
+    }"""
+    page.evaluate(import_full, full)
+    taken = {"white": 1, "green": 1, "red": 1}
+    stock, players = page.evaluate("[state.bank, state.players.map(player => player.tokens)]")
+    return_gold = page.locator('#action-body [data-return-color="gold"]')
+    return_blue = page.locator('#action-body [data-return-color="blue"]')
+    held_gold = page.locator('#players [data-return-color="gold"]')
+    held_blue = page.locator('#players [data-return-color="blue"]')
+    return_confirm = page.locator("#return-confirm")
+    for cancel in (True, False):
+        for color in taken:
+            page.locator(f'.bank-token[data-color="{color}"]').click()
+        page.locator("#take-confirm").click()
+        assert not page.locator("dialog[open]").count()
+        assert undo.is_enabled() and return_confirm.is_disabled()
+        assert page.evaluate("state.phase === 'action' && state.history_length === 0")
+        _check_return(page, stock, players, {}, taken)
+        held_blue.click()
+        return_blue.click()
+        _check_return(page, stock, players, {"blue": 2}, taken)
+        if cancel:
+            undo.click()
+            assert undo.is_visible() and undo.is_disabled()
+            _check_bank(page, stock, {})
+            assert page.evaluate("state.history_length === 0 && state.players[0].tokens") == players[0]
+            continue
+        held_blue.click()
+        _check_return(page, stock, players, {}, taken)
+        held_blue.click()
+        held_blue.click()
+        page.locator('#players [data-return-color="white"]').click()
+        returned = {"blue": 2, "white": 1}
+        _check_return(page, stock, players, returned, taken)
+        assert not page.locator("#players .selected-number").count()
+        return_confirm.click()
+        page.wait_for_function("!busy && state.current_player === 1 && state.history_length === 1")
+        assert page.evaluate("state.log[1].action") == {
+            "action": "take", "player_id": 0, "tokens": taken, "return_tokens": returned,
+        }
+        assert page.evaluate("state.bank") == {
+            color: count - taken.get(color, 0) + returned.get(color, 0) for color, count in stock.items()
+        }
+    page.evaluate(import_full, full)
 
     deck_button = page.locator('#market .deck[data-level="3"]')
     card_dialog = page.locator("#card-dialog")
@@ -626,13 +786,36 @@ def _check_game(page, address):
     page.locator('[data-blind-confirm="3"]').click()
     blind_card = page.locator(f'.player-reserved-cards .gem-card[data-card="{full["decks"]["3"][-1]}"]')
     page.wait_for_function("state.phase === 'return_tokens' && state.current_player === 0 && state.turn === 1")
-    assert not dialog.is_visible()
+    assert not page.locator("dialog[open]").count()
     assert blind_card.is_visible()
-    page.locator('#action-body [data-reservation-return="blue"]').click()
-    page.locator("#reservation-return-confirm").click()
+    assert undo.is_visible() and undo.is_disabled()
+    return_stock, players = page.evaluate("[state.bank, state.players.map(player => player.tokens)]")
+    _check_return(page, return_stock, players, {})
+    assert return_confirm.is_disabled()
+    assert not page.locator(".player-panel:not(.active) [data-return-color]").count()
+    return_blue.click()
+    _check_return(page, return_stock, players, {"blue": 1})
+    assert held_blue.get_attribute("aria-pressed") == "true"
+    held_blue.click()
+    _check_return(page, return_stock, players, {})
+    held_blue.click()
+    _check_return(page, return_stock, players, {"blue": 1})
+    held_gold.press("Space")
+    _check_return(page, return_stock, players, {"gold": 1})
+    assert undo.is_disabled()
+    assert held_gold.evaluate("el => el === document.activeElement")
+    assert not page.locator("#players .selected-number").count()
+    return_gold.click()
+    _check_return(page, return_stock, players, {})
+    assert return_confirm.is_disabled()
+    held_blue.click()
+    return_confirm.click()
     page.wait_for_function("state.current_player === 1 && state.history_length === 1")
-    assert not dialog.is_visible()
+    assert not page.locator("dialog[open]").count()
     assert blind_card.is_visible()
+    assert not page.locator("#players [data-return-color]").count()
+    assert page.evaluate("state.bank.blue") == return_stock["blue"] + 1
+    assert page.evaluate("state.players[0].tokens.blue") == players[0]["blue"] - 1
     (entry,) = page.evaluate("state.log.slice(1)")
     assert entry["action"] == {"action": "reserve", "player_id": 0, "level": 3, "return_tokens": {"blue": 1}}
     assert entry["message"] == "从 3 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1"
@@ -771,6 +954,8 @@ def _check_game(page, address):
     page.locator("#replay-last").click()
     page.wait_for_function("!replay.loading && replay.step === liveState.history_length + 1")
     assert finish.get_attribute("aria-current") == "step"
+    page.locator("#replay-exit").click()
+    _check_purchase(page)
 
 
 class StaticSiteTests(unittest.TestCase):

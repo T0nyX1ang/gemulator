@@ -41,10 +41,9 @@ let busy = false;
 let recordInFlight = false;
 let selectedTokens = {};
 let lastTakeColor = null;
-let pendingAction = null;
-let plannedReturns = {};
+let pendingTake = null;
+let pendingPurchase = null;
 let focusedCard = null;
-let payment = {};
 let toastTimeout;
 let fetching = false;
 let aiTimer;
@@ -354,7 +353,7 @@ function refreshRatingBadges() {
 }
 
 function buyableMarker(cardId) {
-  return state?.phase === "action" && state.legal_actions.buy.includes(cardId)
+  return !pendingTake && !pendingPurchase && state?.phase === "action" && state.legal_actions.buy.includes(cardId)
     ? '<span class="buyable-marker" title="可购买">可购买</span>'
     : "";
 }
@@ -365,7 +364,8 @@ function cardMarkup(
 ) {
   const description = escapeHTML(card.description);
   const tag = interactive ? "button" : "div";
-  return `<${tag} class="gem-card" data-card-id="${card.id}" data-bonus="${card.bonus}" style="${gemStyle(card.bonus)}" ${interactive ? `${publicView ? "data-public-card" : "data-card"}="${card.id}" aria-label="${description}"` : ""}>
+  const selected = interactive && card.id === pendingPurchase?.card.id;
+  return `<${tag} class="gem-card${selected ? " is-purchase-selected" : ""}" data-card-id="${card.id}" data-bonus="${card.bonus}" style="${gemStyle(card.bonus)}" ${interactive ? `${publicView ? "data-public-card" : "data-card"}="${card.id}" aria-label="${description}${selected ? "，已选购买" : ""}"` : ""}>
     <span class="card-top"><span class="card-points"><strong>${card.points}</strong><small>声望</small></span><span class="card-bonus" title="${GEMS[card.bonus].name}永久加成">${gemIcon(card.bonus)}</span></span>
     <span class="card-center"><span class="card-level">LEVEL ${["", "Ⅰ", "Ⅱ", "Ⅲ"][card.level]}</span>${buyableMarker(card.id)}</span>
     <span class="card-cost">${costChips(card.cost, { centered: true })}</span>
@@ -410,20 +410,45 @@ function showGameResult() {
   return state.phase === "finished" && (!replay || replay.step > state.history_length);
 }
 
+function playerTokenMarkup(color, count, { attribute, selected, disabled } = {}) {
+  const gold = color === "gold";
+  const tag = attribute ? "button" : "span";
+  const name = GEMS[color].name;
+  const verb = attribute === "data-return-color" ? "归还" : "调整支付";
+  const action = attribute
+    ? `type="button" ${attribute}="${color}" aria-label="${verb}${name}，持有${count}枚，已选${selected}枚" aria-pressed="${Boolean(selected)}" ${disabled ? "disabled" : ""}`
+    : "";
+  return `<${tag} class="small-token${gold ? " player-gold" : ""}" data-token-color="${color}" style="${gemStyle(color)}" title="${name} ${count} 枚" ${action}>${gold ? '<span class="gold-label">黄金</span>' : ""}<span class="coin">${gemIcon(color)}</span><span>${count}</span></${tag}>`;
+}
+
 function renderPlayers() {
   hideBonusCards();
   const result = showGameResult();
+  const returning = returnPreview();
+  const purchase = pendingPurchase ? purchasePreview() : null;
   $("#players").innerHTML = state.players
     .map((player) => {
       const active =
         player.id === state.current_player && state.phase !== "finished";
       const winner = result && state.winners.includes(player.id);
+      const preview = active ? returning : null;
+      const paying = active ? purchase : null;
+      const held = preview?.remaining ?? paying?.remaining ?? player.tokens;
+      const token = (color) => {
+        if (preview?.held[color] > 0) return playerTokenMarkup(color, held[color], {
+          attribute: "data-return-color", selected: selectedTokens[color] || 0, disabled: !canSelectReturn(color, preview),
+        });
+        if (paying?.adjustable.includes(color)) return playerTokenMarkup(color, held[color], {
+          attribute: "data-payment-color", selected: paying.payment[color],
+        });
+        return playerTokenMarkup(color, held[color]);
+      };
       return `<section class="player-panel${active ? " active" : ""}" data-player="${player.id}" aria-label="${escapeHTML(player.name)}的信息">
       ${active ? '<span class="turn-tag">当前回合</span>' : winner ? '<span class="turn-tag">获胜者</span>' : ""}
       <div class="player-top"><span class="avatar">${player.id === 0 ? "Ⅰ" : "Ⅱ"}</span><div><div class="player-name">${escapeHTML(player.name)}</div><div class="player-position">${state.controllers?.[player.id] === "ai" ? "AI · " : ""}${player.id === 0 ? "先手商人" : "后手商人"}</div></div></div>
       <div class="player-score"><span class="score-value"><strong>${player.score}</strong><span class="score-denominator"> / 15</span><span class="prestige-label">声望</span></span></div><div class="score-track"><span style="width:${Math.min(100, (player.score / 15) * 100)}%"></span></div>
       <div class="player-resources"><div class="colored-resources"><div class="mini-label"><span>永久加成</span><span>悬停查看</span></div><div class="bonus-row">${COLORS.map((c) => `<button class="bonus-box" data-color="${c}" data-bonus-color="${c}" data-bonus-player="${player.id}" style="${gemStyle(c)}" aria-label="${escapeHTML(player.name)}的${GEMS[c].name}永久加成 ${player.bonuses[c]}，查看已购卡牌" aria-expanded="false" aria-controls="bonus-cards-popover"><span class="bonus-value">${player.bonuses[c]}</span></button>`).join("")}</div>
-      <div class="mini-label"><span>持有宝石</span><span>${total(player.tokens)} / 10</span></div><div class="token-row">${COLORS.map((c) => `<span class="small-token" data-token-color="${c}" style="${gemStyle(c)}" title="${GEMS[c].name} ${player.tokens[c]} 枚"><span class="coin">${gemIcon(c)}</span><span>${player.tokens[c]}</span></span>`).join("")}</div></div><div class="player-gold small-token" data-token-color="gold" style="${gemStyle("gold")}" title="黄金 ${player.tokens.gold} 枚"><span class="gold-label">黄金</span><span class="coin">${gemIcon("gold")}</span><span>${player.tokens.gold}</span></div></div>
+      <div class="mini-label"><span>持有宝石</span><span>${total(held)} / 10</span></div><div class="token-row">${COLORS.map(token).join("")}</div></div>${token("gold")}</div>
       <div class="player-reservations"><div class="mini-label"><span>预留卡牌</span><span>${player.reserved.length} / 3</span></div><div class="player-reserved-cards">${reservedMarkup(player)}</div></div>
       <div class="player-footer"><div class="noble-owned">${player.nobles.length ? `${icon("crown")}已获 ${player.nobles.length} 位贵族来访` : ""}</div><button class="text-button collection-button" data-collection="${player.id}">发展卡 ${player.card_count} 张<span class="collection-arrow" aria-hidden="true"> ↗</span></button></div>
     </section>`;
@@ -490,7 +515,7 @@ function renderBoard() {
     .map((level) => {
       const cards = state.market[level];
       const canReserve =
-        state.phase === "action" &&
+        !pendingTake && !pendingPurchase && state.phase === "action" &&
         state.legal_actions.reserve_deck.includes(level);
       const label = replay ? `查看 ${level} 级盲抽牌堆` : `盲抽预留 ${level} 级卡牌`;
       return `<div class="market-row" aria-label="${level}级发展卡"><button class="deck" data-level="${level}" ${canReserve || replay ? "" : "disabled"} aria-label="${label}，剩余 ${state.deck_counts[level]} 张" title="${label}">
@@ -544,82 +569,120 @@ function differentTakeCount() {
 }
 
 function confirmTake() {
-  if (replay || busy || state?.phase !== "action" || isAITurn() || !isValidTake()) return;
+  if (replay || busy || pendingTake || pendingPurchase || state?.phase !== "action" || isAITurn() || !isValidTake()) return;
   const tokens = cleanTokens(selectedTokens);
   const command = { action: "take", tokens };
-  const held = { ...state.players[state.current_player].tokens };
-  for (const [color, count] of Object.entries(tokens)) held[color] += count;
-  const excess = total(held) - 10;
+  const excess = total(state.players[state.current_player].tokens) + total(tokens) - 10;
   if (excess <= 0) {
     act(command);
     return;
   }
-  openReturnDialog(command, held, excess);
+  pendingTake = command;
+  selectedTokens = {};
+  lastTakeColor = null;
+  render();
 }
 
-function openPendingReturn() {
-  if (replay || state?.phase !== "return_tokens" || isAITurn() || isReservationReturn()) return;
-  openReturnDialog({ action: "return_tokens" }, state.players[state.current_player].tokens, state.tokens_to_return);
+function resetActionSelection() {
+  pendingTake = null;
+  pendingPurchase = null;
+  selectedTokens = {};
+  lastTakeColor = null;
 }
 
-function isReservationReturn() {
-  return state?.phase === "return_tokens" && state.log.at(-1)?.action?.action === "reserve";
+function canUndoAction() {
+  return !replay && !isAITurn() && state.phase === "action" &&
+    Boolean(pendingTake || pendingPurchase || total(selectedTokens));
 }
 
-function renderReservationReturn(body) {
-  const held = state.players[state.current_player].tokens;
+function undoActionMarkup() {
+  if (isAITurn() || aiInFlight || state.ai_thinking) return "";
+  return `<button id="undo-action" class="button outline take-button" ${canUndoAction() ? "" : "disabled"}>撤回动作 ${icon("reset")}</button>`;
+}
+
+function returnPreview() {
+  if (replay || (!pendingTake && state.phase !== "return_tokens") || isAITurn()) return null;
+  const taken = pendingTake?.tokens ?? {};
+  const original = state.players[state.current_player].tokens;
+  const held = Object.fromEntries(TOKEN_COLORS.map((color) => [color, original[color] + (taken[color] || 0)]));
+  const remaining = Object.fromEntries(TOKEN_COLORS.map((color) => [color, held[color] - (selectedTokens[color] || 0)]));
+  return { taken, held, remaining, excess: total(held) - 10, selected: total(selectedTokens) };
+}
+
+function canSelectReturn(color, preview) {
+  return preview.held[color] > 0 && (preview.excess === 1 || selectedTokens[color] > 0 || preview.selected < preview.excess);
+}
+
+function bankTokenMarkup(color, { attribute, selected, stock, disabled, label, title = label, countHint }) {
+  return `<button class="bank-token${selected ? " is-selected" : ""}" ${attribute}="${color}" style="${gemStyle(color)}" ${disabled ? "disabled" : ""} title="${title}" aria-label="${label}" aria-pressed="${Boolean(selected)}">
+    <span class="coin">${gemIcon(color)}</span>
+    ${selected ? `<span class="selected-number">${selected}</span>` : ""}
+    <span class="bank-name">${GEMS[color].name}</span>
+    <span class="bank-quantity">${stock}${countHint ? `<small class="bank-count-hint">${countHint}</small>` : ""}</span>
+  </button>`;
+}
+
+function renderReturn(body, preview) {
   const choices = TOKEN_COLORS.map((color) => {
-    const selected = Boolean(selectedTokens[color]);
-    const name = color === "gold" ? "金币" : GEMS[color].name;
-    return `<button class="bank-token${selected ? " is-selected" : ""}" data-reservation-return="${color}" style="${gemStyle(color)}" ${held[color] ? "" : "disabled"} aria-pressed="${selected}" aria-label="选择归还${name}">
-      <span class="coin">${gemIcon(color)}</span><span class="bank-name">${name}</span><span class="bank-quantity">持有 ${held[color]}</span>
-    </button>`;
+    const selected = selectedTokens[color] || 0;
+    const stock = state.bank[color] - (preview.taken[color] || 0) + selected;
+    const held = preview.remaining[color];
+    return bankTokenMarkup(color, {
+      attribute: "data-return-color",
+      selected,
+      stock,
+      disabled: !canSelectReturn(color, preview),
+      label: `归还${GEMS[color].name}，库存${stock}，持有${held}，已选${selected}`,
+      countHint: `持有${held}`,
+    });
   }).join("");
   body.className = "action-body take-action";
   body.innerHTML = `<div class="bank-grid">${choices}</div>
-    <div class="take-footer"><div class="selection-summary">请选择归还 ${state.tokens_to_return} 枚宝石</div>
-    <button id="reservation-return-confirm" class="button primary take-button" ${total(selectedTokens) === state.tokens_to_return ? "" : "disabled"}>确认归还 ${icon("arrow")}</button></div>`;
+    <div class="take-footer"><div class="selection-summary">需归还 ${preview.selected} / ${preview.excess} 枚</div>
+    ${undoActionMarkup()}
+    <button id="return-confirm" class="button primary take-button" ${preview.selected === preview.excess ? "" : "disabled"}>确认归还 ${icon("arrow")}</button></div>`;
 }
 
-function openReturnDialog(command, held, excess) {
-  $("#card-dialog").close();
-  pendingAction = {
-    command,
-    held,
-    excess,
-    revision: state.revision,
-    sessionId: state.session_id,
-    gameId: state.id,
+function paymentBounds(color) {
+  const { card, payment } = pendingPurchase;
+  const held = state.players[state.current_player].tokens;
+  // The other colors are fixed, so any reduction here comes out of the remaining gold.
+  return {
+    min: Math.max(0, payment[color] + payment.gold - held.gold),
+    max: Math.min(card.discounted_cost[color], held[color]),
   };
-  plannedReturns = {};
-  renderTakeReturn();
-  $("#take-return-dialog .dialog-feedback")?.remove();
-  showDialog("#take-return-dialog");
 }
 
-function renderTakeReturn() {
-  if (!pendingAction) return;
-  const { command, held, excess } = pendingAction;
-  const taking = command.action === "take";
-  const returned = total(plannedReturns);
-  const title = taking ? "拿取并归还宝石" : "归还宝石";
-  const caption = taking
-    ? `选好归还 ${excess} 枚宝石后，拿取与归还一起执行。`
-    : `请选择归还 ${excess} 枚宝石。`;
-  const preview = taking
-    ? `<div class="planned-take"><span>准备拿取</span>${costChips(command.tokens)}</div>`
-    : "";
-  $("#take-return-title").textContent = title;
-  $("#take-return-dialog [data-close]").setAttribute("aria-label", taking ? "取消拿取" : "返回牌桌");
-  $("#take-return-detail").innerHTML =
-    `<p class="modal-intro">${caption}</p>${preview}${TOKEN_COLORS.filter(
-      (color) => held[color],
-    )
-      .map((color) => {
-        const count = plannedReturns[color] || 0;
-        return `<div class="return-control"><span class="return-color" style="${gemStyle(color)}">${gemIcon(color)}${GEMS[color].name}<span>（${taking ? "拿取后 " : "持有 "}${held[color]}）</span></span><span class="stepper"><button data-plan-return="${color}" data-delta="-1" ${count ? "" : "disabled"} aria-label="少还一枚${GEMS[color].name}">−</button><span>${count}</span><button data-plan-return="${color}" data-delta="1" ${count >= held[color] || returned >= excess ? "disabled" : ""} aria-label="多还一枚${GEMS[color].name}">+</button></span></div>`;
-      })
-      .join("")}<div class="selection-summary"><span>已选择归还</span><strong>${returned} / ${excess} 枚</strong></div><button id="take-return-confirm" class="button primary wide" ${returned === excess ? "" : "disabled"}>${taking ? "确认拿取并归还" : "确认归还"} ${icon("arrow")}</button>`;
+function purchasePreview() {
+  const { payment } = pendingPurchase;
+  const held = state.players[state.current_player].tokens;
+  const remaining = Object.fromEntries(TOKEN_COLORS.map((color) => [color, held[color] - payment[color]]));
+  const adjustable = COLORS.filter((color) => {
+    const { min, max } = paymentBounds(color);
+    return min < max;
+  });
+  return { payment, remaining, adjustable };
+}
+
+function renderPurchase(body) {
+  const { payment, remaining, adjustable } = purchasePreview();
+  const choices = TOKEN_COLORS.map((color) => {
+    const stock = state.bank[color] + payment[color];
+    return bankTokenMarkup(color, {
+      attribute: "data-payment-color",
+      selected: payment[color],
+      stock,
+      disabled: !adjustable.includes(color),
+      label: `支付${GEMS[color].name}${payment[color]}枚，库存${stock}，持有${remaining[color]}`,
+      countHint: `持有${remaining[color]}`,
+    });
+  }).join("");
+  const atDefault = TOKEN_COLORS.every((color) => payment[color] === pendingPurchase.card.suggested_payment[color]);
+  body.className = "action-body take-action";
+  body.innerHTML = `<div class="bank-grid">${choices}</div>
+    <div class="take-footer"><div class="selection-summary"><span>消耗 <strong>${total(payment)}</strong> 枚</span><button id="reset-payment" class="clear-selection" ${atDefault ? "disabled" : ""}>恢复默认</button></div>
+    ${undoActionMarkup()}
+    <button id="purchase-confirm" class="button primary take-button">确认购买 ${icon("arrow")}</button></div>`;
 }
 
 function isValidReplayTake() {
@@ -661,12 +724,7 @@ function takeBankMarkup(tokens, enabled = true) {
             ? "连续点击两次可选取同色 2 枚"
             : "库存不足 4 枚，不能取同色 2 枚";
     const label = `${replay ? "模拟选择" : ""}${GEMS[color].name}，剩余库存${remaining}，已选${selected}${canPair ? "，可取同色两枚" : ""}`;
-    return `<button class="bank-token${selected ? " is-selected" : ""}" ${attribute}="${color}" style="${gemStyle(color)}" ${disabled ? "disabled" : ""} title="${hint}" aria-label="${label}" aria-pressed="${Boolean(selected)}">
-      <span class="coin">${gemIcon(color)}</span>
-      ${selected ? `<span class="selected-number">${selected}</span>` : ""}
-      <span class="bank-name">${GEMS[color].name}</span>
-      <span class="bank-quantity">${remaining}${canPair ? '<small class="double-take-hint">可取2</small>' : ""}</span>
-    </button>`;
+    return bankTokenMarkup(color, { attribute, selected, stock: remaining, disabled, label, title: hint, countHint: canPair ? "可取2" : "" });
   }).join("");
 }
 
@@ -763,8 +821,13 @@ function renderAction() {
     renderReplayTakeSelector(body);
     return;
   }
-  if (isReservationReturn() && !isAITurn()) {
-    renderReservationReturn(body);
+  if (pendingPurchase) {
+    renderPurchase(body);
+    return;
+  }
+  const preview = returnPreview();
+  if (preview) {
+    renderReturn(body, preview);
     return;
   }
   if (state.phase !== "action" || isAITurn()) {
@@ -775,17 +838,20 @@ function renderAction() {
         : state.ai_running
           ? "AI 即将落子"
           : '<button id="board-ai-step" class="button outline">AI 走一步</button>';
-    } else if (state.phase === "return_tokens") {
-      status = `<button id="open-return-dialog" class="button outline take-button" aria-haspopup="dialog" aria-controls="take-return-dialog">归还 ${state.tokens_to_return} 枚宝石</button>`;
     } else {
       status = "请在下方选择一位贵族，获得 3 声望";
     }
-    body.innerHTML = `<div class="take-footer">${status}</div>${bankStockMarkup()}`;
+    body.innerHTML = `<div class="take-footer">${undoActionMarkup()}${status}</div>${bankStockMarkup()}`;
     return;
   }
   const chosen = total(selectedTokens);
+  const canTake = isValidTake();
+  const passing = state.legal_actions.pass;
   body.className = "action-body take-action";
-  body.innerHTML = `<div class="bank-grid">${takeBankMarkup(selectedTokens)}</div><div class="take-footer"><div class="selection-summary"><span>已选 <strong>${chosen}</strong> 枚</span><button id="clear-selection" class="clear-selection">清空</button></div><button id="take-confirm" class="button primary take-button" ${isValidTake() ? "" : "disabled"}>${isValidTake() ? `拿取 ${chosen} 枚` : "确认拿取"}${icon("arrow")}</button></div>${state.legal_actions.pass ? '<button id="pass-button" class="button subtle">跳过回合</button>' : ""}`;
+  body.innerHTML = `<div class="bank-grid">${takeBankMarkup(selectedTokens)}</div><div class="take-footer">
+    ${passing ? "" : `<div class="selection-summary"><span>已选 <strong>${chosen}</strong> 枚</span><button id="clear-selection" class="clear-selection">清空</button></div>`}
+    ${undoActionMarkup()}
+    ${passing ? '<button id="pass-button" class="button subtle">跳过回合</button>' : `<button id="take-confirm" class="button primary take-button" ${canTake ? "" : "disabled"}>${canTake ? `拿取 ${chosen} 枚` : "确认拿取"}${icon("arrow")}</button>`}</div>`;
 }
 
 function replayEnd(game) {
@@ -1182,12 +1248,10 @@ function exitReplay() {
   replayRequest++;
   replay = null;
   replaySelectedTokens = {};
-  lastTakeColor = null;
+  resetActionSelection();
   closeDialogs();
   state = liveState;
-  selectedTokens = {};
   render();
-  openPendingReturn();
   scheduleAI();
 }
 
@@ -1277,6 +1341,7 @@ async function enterReplay(step = 0) {
     return;
   }
   clearTimeout(aiTimer);
+  resetActionSelection();
   replay = {
     step: 0,
     target: step,
@@ -1410,12 +1475,11 @@ function acceptState(updated, { handoff = true } = {}) {
     replayRequest++;
     replay = null;
   }
+  const restarted = previous && previous.session_id !== updated.session_id;
+  const changed = !previous || restarted || previous.id !== updated.id || previous.revision !== updated.revision;
   state = updated;
-  selectedTokens = {};
-  lastTakeColor = null;
+  if (changed || (!pendingTake && !pendingPurchase)) resetActionSelection();
   render();
-  const restarted = previous && previous.session_id !== state.session_id;
-  const changed = !previous || restarted || previous.id !== state.id || previous.revision !== state.revision;
   if (previous && changed) closeDialogs();
   if (restarted) toast("服务已重启，已开始新的对局。");
   if (
@@ -1433,8 +1497,6 @@ function acceptState(updated, { handoff = true } = {}) {
       ? "请将设备交给这位玩家。这是本轮最后一手，回合结束后将结算胜负。"
       : "请将设备交给这位玩家，准备好后查看牌桌与自己的预留卡牌。";
     showDialog("#handoff-dialog");
-  } else if (changed || wasReplaying) {
-    openPendingReturn();
   }
   scheduleAI();
 }
@@ -1525,6 +1587,8 @@ async function refresh() {
 
 async function act(command) {
   if (replay || busy || !state || isAITurn()) return;
+  if (pendingTake && (command.action !== "take" || !command.return_tokens)) return;
+  if (pendingPurchase && (command.action !== "buy" || command.card_id !== pendingPurchase.card.id)) return;
   busy = true;
   document.body.classList.add("is-busy");
   try {
@@ -1675,7 +1739,6 @@ function openPublicCard(cardId) {
   }
   const card = owner.public_reserved.find((item) => item.id === cardId);
   focusedCard = null;
-  payment = {};
   $("#card-dialog .dialog-feedback")?.remove();
   $("#card-detail").innerHTML =
     `<p class="eyebrow">RESERVED CARD</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div id="card-purchase-cost"></div><p class="detail-caption">由${escapeHTML(owner.name)}公开预留，仅预留者可以购买。</p>`;
@@ -1687,29 +1750,24 @@ function openCard(cardId) {
   if (!card) return;
   focusedCard = card;
   $("#card-dialog .dialog-feedback")?.remove();
-  payment = { ...card.suggested_payment };
   const canBuy =
-    state.phase === "action" && state.legal_actions.buy.includes(card.id);
+    !pendingTake && !pendingPurchase && state.phase === "action" && state.legal_actions.buy.includes(card.id);
   const canReserve =
-    state.phase === "action" && state.legal_actions.reserve.includes(card.id);
+    !pendingTake && !pendingPurchase && state.phase === "action" && state.legal_actions.reserve.includes(card.id);
   const player = state.players[state.viewer];
   const isReserved = player.reserved.some((item) => item.id === card.id);
-  const hasGold = player.tokens.gold > 0;
+  const caption = replay ? "复盘模式仅供查看，返回当前牌桌后可继续对局。" :
+    pendingTake ? "请先确认归还或撤回拿取。" : pendingPurchase ? "请先确认支付或撤回购买。" :
+    !canBuy ? "目前宝石不足。先收集宝石，或预留这张卡牌。" : "";
   $("#card-detail").innerHTML =
     `<p class="eyebrow">${isReserved ? "YOUR RESERVED CARD" : "A NEW OPPORTUNITY"}</p><h2 id="card-modal-title">发展卡 ${card.id}</h2><div class="detail-card-preview">${cardMarkup(card, { interactive: false })}</div><div id="card-purchase-cost"></div>
-    ${canBuy ? `<div class="detail-section-label">本次支付${hasGold ? " · 可调整黄金的使用方式" : ""}</div><div class="payment-grid">${TOKEN_COLORS.map((c) => `<label class="payment-control" style="${gemStyle(c)}"><span class="coin">${gemIcon(c)}</span><span>${GEMS[c].name}</span><input type="number" data-payment="${c}" aria-label="支付${GEMS[c].name}数量" min="0" max="${c === "gold" ? player.tokens.gold : Math.min(card.discounted_cost[c], player.tokens[c])}" value="${payment[c]}" ${c === "gold" || !hasGold ? "readonly" : ""}></label>`).join("")}</div><p id="payment-note" class="payment-note">${hasGold ? "减少某色支付数量，系统会用等量黄金补足。" : "费用已自动扣除永久加成。"}</p>` : '<p class="detail-caption">目前宝石不足。先收集宝石，或预留这张卡牌。</p>'}
-    <div class="detail-actions"><button id="card-reserve" class="button outline" ${canReserve ? "" : "disabled"}>${isReserved ? "已经预留" : player.reserved.length >= 3 ? "预留已满" : "预留卡牌"}</button><button id="card-buy" class="button primary" ${canBuy ? "" : "disabled"}>${canBuy ? "确认购买" : "暂不可购买"}${icon("arrow")}</button></div>`;
-  if (replay) {
-    $("#card-detail .detail-actions").remove();
-    $("#card-detail > .detail-caption:last-of-type").textContent =
-      "复盘模式仅供查看，返回当前牌桌后可继续对局。";
-  }
+    ${caption ? `<p class="detail-caption">${caption}</p>` : ""}
+    ${replay ? "" : `<div class="detail-actions"><button id="card-reserve" class="button outline" ${canReserve ? "" : "disabled"}>${isReserved ? "已经预留" : player.reserved.length >= 3 ? "预留已满" : "预留卡牌"}</button><button id="card-buy" class="button primary" ${canBuy ? "" : "disabled"}>${canBuy ? "确认购买" : "暂不可购买"}${icon("arrow")}</button></div>`}`;
   showDialog("#card-dialog");
 }
 
 function openBlindDeck(level) {
   focusedCard = null;
-  payment = {};
   $("#card-dialog .dialog-feedback")?.remove();
   $("#card-detail").innerHTML = `<p class="eyebrow">A LEAP OF FAITH</p><h2 id="card-modal-title">盲抽 ${level} 级发展卡</h2>
     <div class="detail-card-preview"><div class="deck" data-level="${level}">${deckFaceMarkup(level)}</div></div>
@@ -1718,35 +1776,21 @@ function openBlindDeck(level) {
   showDialog("#card-dialog");
 }
 
-function updatePayment(input) {
-  if (!focusedCard) return;
-  const color = input.dataset.payment;
-  const value = Number(input.value);
-  payment[color] = value;
-  payment.gold = COLORS.reduce(
-    (sum, c) => sum + focusedCard.discounted_cost[c] - payment[c],
-    0,
-  );
-  const goldInput = $('[data-payment="gold"]');
-  if (goldInput) goldInput.value = payment.gold;
-  const valid =
-    COLORS.every(
-      (c) =>
-        Number.isInteger(payment[c]) &&
-        payment[c] >= 0 &&
-        payment[c] <=
-          Math.min(
-            focusedCard.discounted_cost[c],
-            state.players[state.current_player].tokens[c],
-          ),
-    ) &&
-    payment.gold >= 0 &&
-    payment.gold <= state.players[state.current_player].tokens.gold;
-  $("#card-buy").disabled = !valid;
-  $("#payment-note").textContent = valid
-    ? `本次将使用 ${payment.gold} 枚黄金，其余支付普通宝石。`
-    : "黄金或普通宝石不足，请调整支付数量。";
-  $("#payment-note").className = `payment-note${valid ? "" : " invalid"}`;
+function beginPurchase() {
+  if (replay || pendingTake || pendingPurchase || state.phase !== "action" || isAITurn()) return;
+  const card = findCard(focusedCard?.id);
+  if (!card || !state.legal_actions.buy.includes(card.id)) return;
+  pendingPurchase = { card, payment: { ...card.suggested_payment } };
+  lastTakeColor = null;
+  $("#card-dialog").close();
+  render();
+}
+
+function renderTokenSelection(button, selector) {
+  const focusScope = document.activeElement === button ? button.closest("#players, #action-body") : null;
+  renderPlayers();
+  renderAction();
+  focusScope?.querySelector(selector)?.focus({ preventScroll: true });
 }
 
 function renderRecordControls() {
@@ -1829,8 +1873,7 @@ async function importRecord(file) {
     replayRequest++;
     replay = null;
     closeDialogs();
-    focusedCard = pendingAction = null;
-    payment = plannedReturns = {};
+    focusedCard = null;
     acceptState(updated, { handoff: false });
     busy = false;
     await enterReplay(0);
@@ -1940,7 +1983,6 @@ document.addEventListener("click", (event) => {
   }
   if (button.id === "handoff-button") {
     $("#handoff-dialog").close();
-    openPendingReturn();
     return;
   }
   if (!state) return;
@@ -2015,14 +2057,44 @@ document.addEventListener("click", (event) => {
     openCard(button.dataset.card);
     return;
   }
-  if (button.dataset.reservationReturn) {
-    if (replay || !isReservationReturn() || isAITurn()) return;
-    const color = button.dataset.reservationReturn;
-    selectedTokens = selectedTokens[color] ? {} : { [color]: 1 };
+  if (button.dataset.paymentColor) {
+    const color = button.dataset.paymentColor;
+    if (!pendingPurchase || !COLORS.includes(color)) return;
+    const { min, max } = paymentBounds(color);
+    if (min === max) return;
+    const { payment } = pendingPurchase;
+    const next = payment[color] === min ? max : payment[color] - 1;
+    payment.gold += payment[color] - next;
+    payment[color] = next;
+    renderTokenSelection(button, `[data-payment-color="${color}"]`);
+  } else if (button.id === "reset-payment") {
+    if (!pendingPurchase) return;
+    pendingPurchase.payment = { ...pendingPurchase.card.suggested_payment };
+    renderPlayers();
     renderAction();
-  } else if (button.id === "reservation-return-confirm") {
-    if (!replay && isReservationReturn() && !isAITurn() && total(selectedTokens) === state.tokens_to_return)
-      act({ action: "return_tokens", tokens: selectedTokens });
+  } else if (button.id === "undo-action") {
+    if (!canUndoAction()) return;
+    if (pendingPurchase) pendingPurchase = null;
+    else resetActionSelection();
+    render();
+  } else if (button.id === "purchase-confirm") {
+    if (!pendingPurchase) return;
+    const { card, payment } = pendingPurchase;
+    act({ action: "buy", card_id: card.id, payment });
+  } else if (button.dataset.returnColor) {
+    const color = button.dataset.returnColor;
+    const preview = returnPreview();
+    if (!preview || !canSelectReturn(color, preview)) return;
+    const count = selectedTokens[color] || 0;
+    if (preview.excess === 1) selectedTokens = count ? {} : { [color]: 1 };
+    else if (preview.selected === preview.excess || count === preview.held[color]) delete selectedTokens[color];
+    else selectedTokens[color] = count + 1;
+    renderTokenSelection(button, `[data-return-color="${color}"]`);
+  } else if (button.id === "return-confirm") {
+    const preview = returnPreview();
+    if (!preview || preview.selected !== preview.excess) return;
+    const tokens = cleanTokens(selectedTokens);
+    act(pendingTake ? { ...pendingTake, return_tokens: tokens } : { action: "return_tokens", tokens });
   } else if (button.matches(".bank-token[data-color]")) {
     selectedTokens = selectTakeToken(selectedTokens, color, consecutive && canTakePair(color));
     renderAction();
@@ -2030,34 +2102,7 @@ document.addEventListener("click", (event) => {
     selectedTokens = {};
     renderAction();
   } else if (button.id === "take-confirm") confirmTake();
-  else if (button.id === "open-return-dialog") openPendingReturn();
-  else if (button.dataset.planReturn) {
-    if (!pendingAction) return;
-    const color = button.dataset.planReturn;
-    plannedReturns[color] = Math.max(
-      0,
-      Math.min(
-        pendingAction.held[color],
-        (plannedReturns[color] || 0) + Number(button.dataset.delta),
-      ),
-    );
-    renderTakeReturn();
-  } else if (button.id === "take-return-confirm") {
-    if (!pendingAction || total(plannedReturns) !== pendingAction.excess)
-      return;
-    if (
-      state.revision !== pendingAction.revision ||
-      state.session_id !== pendingAction.sessionId ||
-      state.id !== pendingAction.gameId
-    ) {
-      $("#take-return-dialog").close();
-      toast("局面已更新，请重新选择行动。", true);
-      return;
-    }
-    const command = pendingAction.command;
-    const tokens = cleanTokens(plannedReturns);
-    act(command.action === "take" ? { ...command, return_tokens: tokens } : { ...command, tokens });
-  } else if (button.matches("#market .deck[data-level]")) {
+  else if (button.matches("#market .deck[data-level]")) {
     openBlindDeck(Number(button.dataset.level));
   } else if (button.dataset.blindConfirm && !replay)
     act({
@@ -2067,7 +2112,7 @@ document.addEventListener("click", (event) => {
   else if (button.id === "card-reserve")
     act({ action: "reserve", card_id: focusedCard.id });
   else if (button.id === "card-buy")
-    act({ action: "buy", card_id: focusedCard.id, payment });
+    beginPurchase();
   else if (button.dataset.noble)
     act({ action: "choose_noble", noble_id: button.dataset.noble });
   else if (button.id === "pass-button") act({ action: "pass" });
@@ -2084,9 +2129,6 @@ document.addEventListener("click", (event) => {
   }
 });
 
-document.addEventListener("input", (event) => {
-  if (event.target.matches("[data-payment]")) updatePayment(event.target);
-});
 $("#game-mode").addEventListener("change", updateModeFields);
 $("#human-seat").addEventListener("change", updateModeFields);
 $("#record-file").addEventListener("change", (event) => {
@@ -2158,13 +2200,6 @@ $("#new-game-form").addEventListener("submit", async (event) => {
 $("#handoff-dialog").addEventListener("cancel", (event) =>
   event.preventDefault(),
 );
-$("#take-return-dialog").addEventListener("close", () => {
-  if (!$("#take-return-dialog").open) {
-    pendingAction = null;
-    plannedReturns = {};
-    $("#take-return-detail").replaceChildren();
-  }
-});
 document.querySelectorAll("dialog:not(#handoff-dialog)").forEach((dialog) => {
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) {
