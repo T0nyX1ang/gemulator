@@ -164,6 +164,18 @@ class ReplayTests(unittest.TestCase):
         imported = Application()
         self.assertEqual(imported.restore_session(record)["log"], finished["log"])
         self.assertEqual(imported.store.replay(1)["state"]["current_player"], 1)
+        middle = self.client.get("/api/replay?step=1&stage=return").json()
+        self.assertEqual((middle["step"], middle["total_steps"], middle["stage"]), (1, 1, "return"))
+        self.assertEqual(middle["state"]["phase"], "return_tokens")
+        self.assertEqual(middle["state"]["market"], pending["market"])
+        self.assertEqual(middle["state"]["players"], pending["players"])
+        self.assertNotIn("return_tokens", middle["state"]["log"][1]["action"])
+        self.assertEqual(imported.store.replay(1, stage="return")["state"]["market"], pending["market"])
+        inline = dict(record, actions=[dict(record["actions"][0], return_tokens={"gold": 1})])
+        imported.restore_session(inline)
+        rebuilt = imported.store.replay(1, stage="return")["state"]
+        self.assertEqual(rebuilt["market"], pending["market"])
+        self.assertEqual(rebuilt["players"], pending["players"])
 
     def test_complete_game_replays_every_operation_and_reports_actual_payments(self):
         state = self.server.store.reset(["甲", "乙"], 1, seed=42, controllers=["human", "human"])

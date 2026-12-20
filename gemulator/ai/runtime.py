@@ -281,7 +281,7 @@ def _return_ratings(model, level, recorded, minimum, stats, cancelled):
     stats["return_simulations"] = decision.stats["simulations"]
     stats["return_candidates"] = decision.stats["root_candidates"]
     stats["nodes"] += stats["return_simulations"]
-    return _ratings(tree).values()
+    return _ratings(tree).values(), tree.root_value()
 
 
 def _actual(actual, known, board, ratings, checkmate_depths, played_options=None):
@@ -424,12 +424,14 @@ def analyze_position_steps(
     )
     # The actual flip only supplies the separate return decision.
     played_parent = None
+    return_value = None
     if deferred and plan and plan["action"] == "reserve" and actual_operation and actual_operation["complete"]:
         (played_parent,) = action_indices(board, (plan,), slots)
         if "return_view" in actual_operation:
             parent = ratings[played_parent]
             played_options = {}
-            for rating in _return_ratings(model, level, actual_operation, minimum, stats, cancelled):
+            reply_ratings, return_value = _return_ratings(model, level, actual_operation, minimum, stats, cancelled)
+            for rating in reply_ratings:
                 move = _with_return(plan, rating["action"])
                 (index,) = action_indices(board, (move,), slots)
                 rating["forced_loss"] = forced_loss
@@ -508,10 +510,13 @@ def analyze_position_steps(
         presented = dict(played, opening=dict(opening, explanation=describe(plan, board)))
         if result.get("return_options") and actual_operation is not None:
             return_view = actual_operation["return_view"]
+            best_return = result["return_options"][0]
+            return_proof = {"status": CHECKMATE} if best_return.get("forced_win") else None
             result["return_decision"] = {
                 "actual": _return_step(played, return_view),
-                "recommendation": _return_step(result["return_options"][0], return_view),
+                "recommendation": _return_step(best_return, return_view),
                 "revealed_card": _reservation_reveal(plan, board, return_view),
+                "win_rate": _win_rate(return_view, return_value, attack=return_proof, forced_loss=forced_loss),
             }
     result["actual_operation"] = presented
     preferred_opening = attack.pop("preferred_opening", None)

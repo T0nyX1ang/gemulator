@@ -179,12 +179,20 @@ def validate_position(query, analysis=False):
     allowed = {"step", "viewer", "game_id", "session_id"}
     if analysis:
         allowed.update(("level", "request_id", "mode"))
+    else:
+        allowed.add("stage")
     if set(query) - allowed:
         raise RequestError("请求包含未知参数。")
     step = _single(query, "step", "0")
     if not isinstance(step, str) or not 1 <= len(step) <= 9 or not all("0" <= char <= "9" for char in step):
         raise RequestError("step 必须为非负整数。")
     arguments = {"step": int(step), "viewer": _viewer(query)}
+    if not analysis:
+        stage = _single(query, "stage")
+        if stage is not None:
+            if stage != "return":
+                raise RequestError("stage 仅支持 return。")
+            arguments["stage"] = stage
     for key in ("game_id", "session_id"):
         if key in query:
             value = _single(query, key)

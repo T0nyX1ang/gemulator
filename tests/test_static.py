@@ -539,27 +539,25 @@ def _check_game(page, address):
     deck_button = page.locator('#market .deck[data-level="3"]')
     card_dialog = page.locator("#card-dialog")
     deck_button.click()
+    assert card_dialog.locator(".eyebrow").inner_text() == "A LEAP OF FAITH"
     assert card_dialog.locator(".detail-card-preview .deck-level").inner_text() == "LEVEL III"
     page.locator('[data-blind-confirm="3"]').click()
-    preview = dialog.locator(".return-card-preview .gem-card")
-    assert preview.get_attribute("data-card-id") == full["decks"]["3"][-1]
-    assert preview.is_visible()
-    assert not page.locator("#action-body .gem-card, #action-body .return-control").count()
-    assert page.evaluate("state.phase === 'return_tokens' && state.current_player === 0 && state.turn === 1")
-    dialog.get_by_role("button", name="返回牌桌").click()
-    page.locator("#open-return-dialog").click()
-    assert preview.is_visible()
-    dialog.locator('[data-plan-return="blue"][data-delta="1"]').click()
-    dialog.locator("#take-return-confirm").click()
+    blind_card = page.locator(f'.player-reserved-cards .gem-card[data-card="{full["decks"]["3"][-1]}"]')
+    page.wait_for_function("state.phase === 'return_tokens' && state.current_player === 0 && state.turn === 1")
+    assert not dialog.is_visible()
+    assert blind_card.is_visible()
+    page.locator('#action-body [data-reservation-return="blue"]').click()
+    page.locator("#reservation-return-confirm").click()
     page.wait_for_function("state.current_player === 1 && state.history_length === 1")
     assert not dialog.is_visible()
-    assert page.locator(f'.player-reserved-cards .gem-card[data-card="{full["decks"]["3"][-1]}"]').is_visible()
+    assert blind_card.is_visible()
     (entry,) = page.evaluate("state.log.slice(1)")
     assert entry["action"] == {"action": "reserve", "player_id": 0, "level": 3, "return_tokens": {"blue": 1}}
     assert entry["message"] == "从 3 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1"
     log_entry = page.locator("#activity li").filter(has=page.locator('[data-replay-step="1"]'))
-    assert log_entry.locator(".activity-number").count() == 1
-    assert "\n归还 蓝宝石 x1" in log_entry.inner_text()
+    assert log_entry.locator(".activity-number").all_inner_texts() == ["01", "01"]
+    assert "归还 蓝宝石 x1" in log_entry.locator(".activity-line").nth(0).inner_text()
+    assert "获得黄金 ×1" in log_entry.locator(".activity-line").nth(1).inner_text()
     page.locator("#replay-button").click()
     page.wait_for_function("replay?.step === 0 && replay.analysisStatus === 'ready'")
     analysis = page.evaluate("replay.analysis")
@@ -578,12 +576,13 @@ def _check_game(page, address):
     returned = analysis["return_decision"]
     assert returned["revealed_card"] == full["decks"]["3"][-1]
     assert returned["actual"]["action"]["tokens"] == {"blue": 1}
-    assert "归还 蓝宝石 x1" in page.locator("#replay-return-actual").inner_text()
-    assert returned["recommendation"]["explanation"] in page.locator("#replay-return-best").inner_text()
+    assert not page.get_by_role("button", name="查看退币阶段").count()
+    assert not blind_card.count()
     assert "建议归还" not in (deck_button.locator(".ai-card-rating").get_attribute("title") or "")
     note = page.locator("#replay-move-note").inner_text()
     assert note.startswith("本次行动") and " · " not in note
     deck_button.click()
+    assert card_dialog.locator(".eyebrow").inner_text() == "A LEAP OF FAITH"
     assert card_dialog.locator(".detail-card-preview .deck-level").inner_text() == "LEVEL III"
     assert card_dialog.locator(".detail-card-preview .gem-card").count() == 0
     assert card_dialog.locator("[data-blind-confirm]").count() == 0
@@ -593,6 +592,31 @@ def _check_game(page, address):
         '"盲抽评分：" + formatActionScore(replay.analysis.decks[3])'
     )
     card_dialog.get_by_role("button", name="关闭").click()
+    page.evaluate("globalThis.openingAnalysis = replay.analysis")
+    page.locator("#replay-next").click()
+    page.wait_for_function("replay.stage === 'return' && replay.step === 1 && !replay.loading")
+    assert page.evaluate("replay.analysis === globalThis.openingAnalysis")
+    assert page.locator("#replay-position").inner_text() == "操作 1 / 1"
+    assert "获得黄金 ×1" in page.locator("#replay-operation").inner_text()
+    assert "归还" not in page.locator("#replay-operation").inner_text()
+    assert "归还 蓝宝石 x1" in page.locator(".replay-ai-panel #replay-actual").inner_text()
+    assert returned["recommendation"]["explanation"] in page.locator(".replay-ai-panel #replay-score-best").inner_text()
+    assert page.locator("#action-body .bank-token").count() == 6
+    assert not page.locator("#action-body .replay-move").count()
+    assert "当前胜率" in page.locator("#win-rate-result").inner_text()
+    assert blind_card.is_visible()
+    assert page.evaluate("state.current_player === 0 && state.phase === 'return_tokens' && state.players[0].tokens.blue === 2")
+    masked = page.evaluate("Gemulator.request('/api/replay?step=1&stage=return&viewer=1')")
+    assert masked["state"]["players"][0]["reserved"][-1] == {"hidden": True, "level": 3}
+    page.locator("#replay-next").click()
+    page.wait_for_function("!replay.stage && replay.step === 1 && !replay.loading")
+    assert page.evaluate("state.current_player === 1 && state.players[0].tokens.blue === 1")
+    completed_text = page.locator("#replay-operation").inner_text()
+    assert completed_text.index("获得黄金 ×1") < completed_text.index("归还 蓝宝石 x1")
+    page.locator("#replay-prev").click()
+    page.wait_for_function("replay.stage === 'return' && replay.step === 1 && !replay.loading")
+    page.locator("#replay-prev").click()
+    page.wait_for_function("!replay.stage && replay.step === 0 && !replay.loading")
     page.locator("#replay-exit").click()
 
     report = page.evaluate(
