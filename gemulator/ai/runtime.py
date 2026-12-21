@@ -332,13 +332,17 @@ def _replay_move(item, board, *, returning=False):
 
 
 def _replay_alternatives(options, board, *, returning=False):
-    if not options or options[0]["score"] is None:
+    if not options:
+        return []
+    best = options[0]
+    if best.get("forced_loss") or best["score"] is None or best["score"] <= -100.0:
         return []
     # Round to the same precision as action scores so the boundary stays inclusive.
-    minimum = round(options[0]["score"] - 2.0, 2)
+    minimum = round(best["score"] - 2.0, 2)
     alternatives = []
     for item in options[1:]:
-        if not item["visits"] and not item.get("forced_win"):
+        # A high MCTS estimate is not a proof, even when it rounds to 100.
+        if not item.get("forced_win") and (best.get("forced_win") or not item["visits"]):
             continue
         if item["score"] is None or item["score"] < minimum:
             continue
