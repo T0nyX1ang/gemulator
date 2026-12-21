@@ -1499,6 +1499,14 @@ select:focus-visible {
   font-size: 11px;
 }
 
+.detail-actions .button:disabled {
+  opacity: 0.55;
+}
+
+.detail-actions .button.outline:disabled {
+  background: transparent;
+}
+
 .noble-choice {
   width: 100%;
   box-shadow: 0 0 0 2px var(--green);

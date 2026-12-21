@@ -553,11 +553,23 @@ def _check_game(page, address):
     assert page.evaluate("state.bank.blue") == stock["blue"] - 1
     assert not undo.count()
     assert not page.evaluate("state.ai_running || state.ai_thinking")
+    assert page.locator("#market .deck:disabled").count() == 3
+    page.locator("#market .gem-card").first.click()
+    ai_dialog = page.locator("#card-dialog")
+    assert ai_dialog.get_by_role("button", name="预留卡牌").is_disabled()
+    assert ai_dialog.get_by_role("button", name="选择支付宝石").is_disabled()
+    ai_dialog.get_by_role("button", name="关闭").click()
     page.locator("#ai-level-1").select_option("fast")
     page.wait_for_function("state.ai_levels[1] === 'fast' && savedAILevel(1) === 'fast'")
     page.wait_for_selector("#ai-step-button:enabled")
-    assert page.locator("#board-ai-step").evaluate("button => { button.click(); return aiInFlight && !document.querySelector('#undo-action'); }")
+    assert page.locator("#board-ai-step").evaluate("""button => {
+        button.click();
+        document.querySelector('#market .gem-card').click();
+        return aiInFlight && !document.querySelector('#undo-action') &&
+            document.querySelector('#card-reserve').disabled && document.querySelector('#card-buy').disabled;
+    }""")
     page.wait_for_function("!aiInFlight && state.history_length === 2")
+    assert not ai_dialog.is_visible()
     assert undo.is_visible() and undo.is_disabled()
     stats = page.evaluate("state.last_ai[1].stats")
     assert (stats["method"], stats["backend"], stats["simulations"]) == ("mcts", "browser", 400)

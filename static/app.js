@@ -88,6 +88,10 @@ function isAITurn() {
   return state?.controllers?.[state.current_player] === "ai";
 }
 
+function aiTurnLocked() {
+  return isAITurn() || aiInFlight || state?.ai_thinking;
+}
+
 function aiLevel(player) {
   return state.ai_levels?.[player] || state.ai_level || "strong";
 }
@@ -353,7 +357,7 @@ function refreshRatingBadges() {
 }
 
 function buyableMarker(cardId) {
-  return !pendingTake && !pendingPurchase && state?.phase === "action" && state.legal_actions.buy.includes(cardId)
+  return !isAITurn() && !pendingTake && !pendingPurchase && state?.phase === "action" && state.legal_actions.buy.includes(cardId)
     ? '<span class="buyable-marker" title="可购买">可购买</span>'
     : "";
 }
@@ -515,7 +519,7 @@ function renderBoard() {
     .map((level) => {
       const cards = state.market[level];
       const canReserve =
-        !pendingTake && !pendingPurchase && state.phase === "action" &&
+        !isAITurn() && !pendingTake && !pendingPurchase && state.phase === "action" &&
         state.legal_actions.reserve_deck.includes(level);
       const label = replay ? `查看 ${level} 级盲抽牌堆` : `盲抽预留 ${level} 级卡牌`;
       return `<div class="market-row" aria-label="${level}级发展卡"><button class="deck" data-level="${level}" ${canReserve || replay ? "" : "disabled"} aria-label="${label}，剩余 ${state.deck_counts[level]} 张" title="${label}">
@@ -596,7 +600,7 @@ function canUndoAction() {
 }
 
 function undoActionMarkup() {
-  if (isAITurn() || aiInFlight || state.ai_thinking) return "";
+  if (aiTurnLocked()) return "";
   return `<button id="undo-action" class="button outline take-button" ${canUndoAction() ? "" : "disabled"}>撤回动作 ${icon("reset")}</button>`;
 }
 
@@ -1586,7 +1590,7 @@ async function refresh() {
 }
 
 async function act(command) {
-  if (replay || busy || !state || isAITurn()) return;
+  if (replay || busy || !state || aiTurnLocked()) return;
   if (pendingTake && (command.action !== "take" || !command.return_tokens)) return;
   if (pendingPurchase && (command.action !== "buy" || command.card_id !== pendingPurchase.card.id)) return;
   busy = true;
@@ -1750,15 +1754,17 @@ function openCard(cardId) {
   if (!card) return;
   focusedCard = card;
   $("#card-dialog .dialog-feedback")?.remove();
+  const aiLocked = aiTurnLocked();
+  const canAct = !aiLocked && !pendingTake && state.phase === "action";
   const canBuy =
-    !pendingTake && (!pendingPurchase || pendingPurchase.card.id === card.id) &&
-    state.phase === "action" && state.legal_actions.buy.includes(card.id);
-  const buyLabel = canBuy ? (pendingPurchase ? "确认购买" : "选择支付宝石") : "暂不可购买";
+    canAct && (!pendingPurchase || pendingPurchase.card.id === card.id) && state.legal_actions.buy.includes(card.id);
+  const buyLabel = canBuy && pendingPurchase ? "确认购买" : canBuy || aiLocked ? "选择支付宝石" : "暂不可购买";
   const canReserve =
-    !pendingTake && !pendingPurchase && state.phase === "action" && state.legal_actions.reserve.includes(card.id);
+    canAct && !pendingPurchase && state.legal_actions.reserve.includes(card.id);
   const player = state.players[state.viewer];
   const isReserved = player.reserved.some((item) => item.id === card.id);
   const caption = replay ? "复盘模式仅供查看，返回当前牌桌后可继续对局。" :
+    aiLocked ? "AI 行动期间可查看卡牌。" :
     pendingTake ? "请先确认归还或撤回拿取。" : canBuy ? "" :
     pendingPurchase ? "请先确认支付或撤回购买。" : "目前宝石不足。先收集宝石，或预留这张卡牌。";
   $("#card-detail").innerHTML =
@@ -1770,16 +1776,18 @@ function openCard(cardId) {
 
 function openBlindDeck(level) {
   focusedCard = null;
+  const canReserve = !aiTurnLocked() && !pendingTake && !pendingPurchase &&
+    state.phase === "action" && state.legal_actions.reserve_deck.includes(level);
   $("#card-dialog .dialog-feedback")?.remove();
   $("#card-detail").innerHTML = `<p class="eyebrow">A LEAP OF FAITH</p><h2 id="card-modal-title">盲抽 ${level} 级发展卡</h2>
     <div class="detail-card-preview"><div class="deck" data-level="${level}">${deckFaceMarkup(level)}</div></div>
     ${replay ? "" : `<p class="detail-caption">从牌堆顶部预留一张卡牌，只有你能查看它。${state.bank.gold > 0 ? "同时获得一枚黄金。" : "黄金库存已空，仍可预留。"}</p>
-    <div class="detail-actions"><button class="button primary wide" data-blind-confirm="${level}">确认盲抽预留 ${icon("arrow")}</button></div>`}`;
+    <div class="detail-actions"><button class="button primary wide" data-blind-confirm="${level}" ${canReserve ? "" : "disabled"}>确认盲抽预留 ${icon("arrow")}</button></div>`}`;
   showDialog("#card-dialog");
 }
 
 function beginPurchase() {
-  if (replay || pendingTake || pendingPurchase || state.phase !== "action" || isAITurn()) return;
+  if (replay || pendingTake || pendingPurchase || state.phase !== "action" || aiTurnLocked()) return;
   const card = findCard(focusedCard?.id);
   if (!card || !state.legal_actions.buy.includes(card.id)) return;
   pendingPurchase = { card, payment: { ...card.suggested_payment } };
