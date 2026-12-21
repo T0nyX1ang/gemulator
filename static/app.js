@@ -155,6 +155,9 @@ function renderAIControls() {
   $("#ai-last-decision").textContent = recent
     ? `${state.players[recent.player].name}：${recent.decision.parts?.join("\n") ?? recent.decision.explanation}`
     : "";
+  const effects = recent?.decision.effects || [];
+  $("#ai-last-effects").hidden = !effects.length;
+  $("#ai-last-effects").textContent = effects.length ? `盘面变化：${effects.join("，")}` : "";
   const stats = recent?.decision.stats || {};
   $("#ai-last-stats").textContent = [
     Number.isFinite(stats.nodes)
@@ -958,7 +961,7 @@ function usesPublicAnalysis(analysis) {
   );
 }
 
-function renderReplayMove(row, label, description, item) {
+function renderRatedMove(row, label, description, item) {
   const score = Number.isFinite(item?.score) ? formatReplayScore(item) : "";
   const winRate = actionWinRate(item);
   const visits = item ? formatAIVisits(item) : "";
@@ -1006,17 +1009,24 @@ function renderReplayMoves() {
   const bestRow = $("#replay-score-best");
   const played = entry && analysis?.actual_operation?.step === entry.step ? analysis.actual_operation : null;
   const actual = returning ? analysis?.return_decision?.actual : played?.opening ?? played;
-  const recommendation = returning ? analysis?.return_decision?.recommendation : analysis?.recommendation;
+  const decision = returning ? analysis?.return_decision : analysis;
+  const recommendation = decision?.recommendation;
   const player = entry ? liveState.players[entry.player_id].name : "";
   playerRow.hidden = !entry;
   if (entry) {
     const message = returning ? entry.parts?.[1] ?? actual?.explanation ?? "" : entry.parts?.[0] ?? entry.message;
-    renderReplayMove(playerRow, player, message, actual);
+    renderRatedMove(playerRow, player, message, actual);
   }
   bestRow.hidden = !analysis;
   if (analysis) {
-    renderReplayMove(bestRow, "AI 建议", recommendation?.explanation ?? "当前没有可按公开信息比较的具体行动。", recommendation);
+    renderRatedMove(bestRow, "AI 建议", recommendation?.explanation ?? "当前没有可按公开信息比较的具体行动。", recommendation);
   }
+  box.querySelectorAll(".replay-alternative").forEach((row, index) => {
+    const item = decision?.alternatives[index];
+    row.hidden = !item;
+    if (item) renderRatedMove(row, `AI 备选方案 ${index + 1}`, item.explanation, item);
+    else row.replaceChildren();
+  });
   const note = $("#replay-move-note");
   note.textContent = replayActualNote(actual, recommendation);
   note.hidden = !note.textContent;

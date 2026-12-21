@@ -579,6 +579,13 @@ def _check_game(page, address):
     stats = page.evaluate("state.last_ai[1].stats")
     assert (stats["method"], stats["backend"], stats["simulations"]) == ("mcts", "browser", 400)
     assert stats["nodes"] == 400
+    page.locator("#ai-analysis summary").click()
+    live = page.locator("#ai-analysis").inner_text()
+    assert "备选" not in live and "依据" not in live
+    effects = page.evaluate("state.last_ai[1].effects")
+    if effects:
+        assert "盘面变化：" + "，".join(effects) in live
+    page.locator("#ai-analysis summary").click()
 
     page.locator("#replay-button").click()
     page.locator("#replay-ai-level").select_option("standard")
@@ -623,7 +630,14 @@ def _check_game(page, address):
     assert player_row.inner_text().startswith(page.evaluate("state.players[0].name") + "：")
     assert best_row.inner_text().startswith("AI 建议：")
     assert best_row.locator("xpath=preceding-sibling::*[1]").get_attribute("id") == "replay-actual"
-    for row in (player_row, best_row):
+    alternatives = page.locator("#replay-moves .replay-alternative:visible")
+    minimum = round(actual["recommendation"]["score"] - 2.0, 2)
+    eligible = [item for item in actual["actions"][1:] if item["visits"] and item["score"] >= minimum]
+    assert alternatives.count() == len(actual["alternatives"]) == min(2, len(eligible))
+    for index, item in enumerate(actual["alternatives"]):
+        assert item["action"] == eligible[index]["action"]
+        assert alternatives.nth(index).inner_text().startswith(f"AI 备选方案 {index + 1}：{item['explanation']}")
+    for row in (player_row, best_row, *alternatives.all()):
         assert row.locator(".replay-move-score").inner_text().startswith("评分 ")
         assert row.locator(".replay-move-win-rate").inner_text().startswith("胜率 ")
         assert row.locator(".replay-move-visits").inner_text().startswith("访问 ")
@@ -896,6 +910,12 @@ def _check_game(page, address):
     assert player_row.inner_text().startswith(f"{name}：归还 蓝宝石 x1")
     assert "预留" not in player_row.inner_text()
     assert returned["recommendation"]["explanation"] in page.locator(".replay-ai-panel #replay-score-best").inner_text()
+    assert alternatives.count() == len(returned["alternatives"])
+    for index, item in enumerate(returned["alternatives"]):
+        assert item["score"] >= round(returned["recommendation"]["score"] - 2.0, 2)
+        assert item["action"]["action"] == "return_tokens"
+        assert item["explanation"] in alternatives.nth(index).inner_text()
+        assert "预留" not in alternatives.nth(index).inner_text()
     assert page.locator("#action-body .bank-token").count() == 6
     assert not page.locator("#action-body .replay-move").count()
     assert "当前胜率" in page.locator("#win-rate-result").inner_text()

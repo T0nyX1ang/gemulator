@@ -9,8 +9,19 @@ from gemulator.ai import (
 )
 from gemulator.ai.checkmate.analysis import ENDGAME_SCORE
 from gemulator.ai.runtime import explain_action
+from gemulator.catalog import CARDS, NOBLES
 from gemulator.compat import Event, Lock, OrderedDict, deepcopy, merge_maps, uuid4
-from gemulator.engine import RuleError, apply_action, default_payment, new_game, result_message, score, snapshot
+from gemulator.engine import (
+    RuleError,
+    affordable,
+    apply_action,
+    bonuses,
+    default_payment,
+    new_game,
+    result_message,
+    score,
+    snapshot,
+)
 from gemulator.rules import describe, public_view, reservation_parts, reserve_needs_return, turn_steps
 
 
@@ -19,6 +30,55 @@ class StaleStateError(ValueError):
 
 
 DEFAULT_CONTROLLERS = ("human", "ai")
+
+
+def _public_effects(before, after, action):
+    """Compare public resources against cards already visible before the turn."""
+    actor = before["current_player"]
+    old, new = before["players"][actor], after["players"][actor]
+    market = [cid for row in before["market"].values() for cid in row]
+    effects = []
+    target = action.get("card_id")
+    if target in market and affordable(before["players"][1 - actor], target):
+        effects.append(f"对手原本买得起 {target}，现在已无法从市场购买")
+    previous_score, current_score = score(old), score(new)
+    if current_score != previous_score:
+        effects.append(f"声望从 {previous_score} 升至 {current_score}")
+    for nid in new["nobles"][len(old["nobles"]) :]:
+        effects.append(NOBLES[nid]["name"] + " 来访")
+    if action["action"] == "buy" and after["phase"] == "action":
+        color = CARDS[target]["bonus"]
+        owned = bonuses(new)
+        gaps = []
+        for nid in after["nobles"]:
+            requirements = NOBLES[nid]["requirements"]
+            if owned[color] <= requirements[color]:
+                missing = sum(max(0, count - owned[c]) for c, count in requirements.items())
+                gaps.append((missing, NOBLES[nid]["name"]))
+        if gaps:
+            gap, name = min(gaps)
+            effects.append(f"距 {name} 还差 {gap} 个永久加成" if gap else f"已满足 {name} 的来访条件")
+    if after["phase"] == "action":
+        unlocked, closer = [], []
+        for cid in market + old["public_reserved"]:
+            if cid == target and action["action"] == "buy":
+                continue
+            # Default payment's gold cost is the shortfall before spending any gold.
+            was = default_payment(old, cid)["gold"] - old["tokens"]["gold"]
+            now = default_payment(new, cid)["gold"] - new["tokens"]["gold"]
+            if was > 0 and now <= 0:
+                unlocked.append(cid)
+            elif 0 < now < was:
+                closer.append((now, -CARDS[cid]["points"], cid, was))
+        if unlocked:
+            unlocked.sort(key=lambda cid: -CARDS[cid]["points"])
+            cards = "、".join(unlocked[:3])
+            more = f" 等 {len(unlocked)} 张牌" if len(unlocked) > 3 else ""
+            effects.append(f"新增可购 {cards}{more}")
+        elif closer:
+            now, _, cid, was = min(closer)
+            effects.append(f"购买 {cid} 的缺口从 {was} 枚降至 {now} 枚")
+    return effects
 
 
 class GameStore:
@@ -288,6 +348,7 @@ class GameStore:
                     combined[key] = (prior if type(prior) is int else 0) + value
             stats = combined
         first = self._turn_ends[step - 1] + 1
+        before = self._history[first - 1]
         context = {
             "defense": stats.get("defense"),
             "forced_win": stats.get("forced_win") is True,
@@ -296,7 +357,8 @@ class GameStore:
         }
         result = {
             "action": action,
-            "explanation": explain_action(action, self._history[first - 1], **context),
+            "explanation": explain_action(action, before, **context),
+            "effects": _public_effects(before, self._game, action),
             "turn": self._entries[first]["turn"],
             "level": level,
             "stats": stats,
