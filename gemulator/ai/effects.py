@@ -1,6 +1,6 @@
 """Explain a completed turn using public facts, without inspecting either blind hand."""
 
-from gemulator.catalog import CARDS, COLOR_NAMES, COLORS, NOBLES
+from gemulator.catalog import CARDS, COLOR_NAMES, COLORS, NOBLES, TOKEN_COLORS
 from gemulator.engine import (
     NOBLE_POINTS,
     TARGET_SCORE,
@@ -189,6 +189,42 @@ def _payment(old, new, rival, action, cards, nobles, bank):
     return text + f"，手中还剩 {new['tokens']['gold']} 枚黄金"
 
 
+def _return_tradeoff(hand, returned, cards, nobles):
+    """Compare one legal substitution at a time, keeping the rest of the return unchanged."""
+    held = hand["tokens"]
+    alternatives = []
+    for paid in TOKEN_COLORS:
+        if not returned.get(paid):
+            continue
+        for kept in TOKEN_COLORS:
+            if paid == kept or not held[kept]:
+                continue
+            tokens = held.copy()
+            tokens[paid] += 1
+            tokens[kept] -= 1
+            alternatives.append((paid, kept, dict(hand, tokens=tokens)))
+
+    # Prefer an immediate purchase, then the most valuable card at the same distance.
+    options = sorted((_shortfall(hand, cid), -_gain(hand, cid, nobles)[0], cid) for cid in cards)
+    for gap, _, cid in options:
+        for paid, kept, other in alternatives:
+            other_gap = _shortfall(other, cid)
+            if other_gap <= gap:
+                continue
+            card = card_description(CARDS[cid])
+            result = f"归还后仍能购买 {card}" if not gap else f"归还后购买 {card} 还差 {gap} 枚"
+            swap = f"若将归还的 1 枚{COLOR_NAMES[paid]}换成 1 枚{COLOR_NAMES[kept]}"
+            return f"{result}，{swap}，则需再补 {other_gap} 枚", cid
+
+    count = sum(gap == 0 for gap, _, _ in options)
+    if count:
+        return f"归还后仍有 {count} 张明牌可供购买", None
+    if options:
+        gap, _, cid = options[0]
+        return f"归还后距离买得起 {card_description(CARDS[cid])} 还差 {gap} 枚（已计黄金）", cid
+    return f"归还后手中保留 {held['gold']} 枚黄金", None
+
+
 def public_effects(before, after, action, stats=None):
     """Return at most three observations. No deck, blind identities or sampled lines."""
     actor = before["current_player"]
@@ -213,32 +249,22 @@ def public_effects(before, after, action, stats=None):
             add("乐观胜势", f"忽略对手购买盲预留的应手时，含本手在内 {depth} 手内可胜，尚未完成严格证明")
         else:
             add("必胜", f"含本手在内，已证明本方可在 {depth} 手内获胜")
-    gained = new["nobles"][len(old["nobles"]) :]
-    if gained or score(new) > score(old):
-        visit = f"{NOBLES[gained[0]]['name']} 来访，额外获得 {NOBLE_POINTS} 点，" if gained else ""
-        add("得分", f"{visit}声望从 {score(old)} 升至 {score(new)}")
-    if after["phase"] == "finished":
-        text = f"本方 {score(new)} 点，对手 {score(rival)} 点"
-        if score(new) == score(rival):
-            text += f"，已购发展卡 {len(new['cards'])} 比 {len(rival['cards'])}，张数较少者胜"
-        add("终局", text)
+    if after["phase"] != "action" or after["final_round"]:
         return effects
-    if after["phase"] != "action":
-        return effects
-    if after["final_round"]:
-        gap = score(new) - score(rival)
-        replies = _public_purchases(rival, remaining, nobles)
-        maximum = max([points for points, _ in replies] or [0])
-        text = f"对手最后一手需 {gap} 点追平，当前购买明牌最多可得 {maximum} 点"
-        if maximum == gap:
-            text += f"，若购牌追平，本方已购 {len(new['cards'])} 张，对手将有 {len(rival['cards']) + 1} 张"
-        add("终局", text)
-        return effects[:3]
+    returned = action.get("tokens") if kind == "return_tokens" else action.get("return_tokens")
+    if returned and any(returned.values()):
+        if kind == "take" and old["tokens"] == new["tokens"]:
+            add("退币取舍", "拿取的宝石已全部原样归还，手中宝石和库存均未改变")
+        else:
+            # A market refill is visible for the return decision, but not for the reservation.
+            detail, card = _return_tradeoff(new, returned, remaining + new["public"], nobles)
+            add("退币取舍", detail)
+            ours = [cid for cid in ours if cid != card]
     add("防守", _denial(rival, target, market, remaining, before["nobles"], nobles))
     if kind == "buy":
+        if old["slots"] == 3 and new["slots"] == 2:
+            add("恢复预留", "买下预留牌后，预留从 3 张减至 2 张，下一回合可再预留 1 张市场牌或盲抽")
         add("支付", _payment(old, new, rival, action, theirs, nobles, after["bank"]))
-    if kind == "reserve" and new["slots"] == 3:
-        add("占槽", "预留已满 3 张，买掉一张预留牌前，无法再预留市场牌或盲抽")
     add("进攻", _opportunity(old, new, rival, ours, nobles))
     if kind == "buy":
         color = CARDS[target]["bonus"]
@@ -246,12 +272,4 @@ def public_effects(before, after, action, stats=None):
         add("发展", _discount(old, new, color, ours))
     if kind == "take":
         add("控币", _supply(rival, theirs, nobles, before["bank"], after["bank"]))
-    lost = [c for c in ours if c != target and affordable(old, c) and not affordable(new, c)]
-    if lost:
-        cid = max(lost, key=lambda c: _gain(old, c, before["nobles"])[0])
-        add("代价", f"原本可购买的 {card_description(CARDS[cid])} 现在还缺 {_shortfall(new, cid)} 枚")
-    elif sum(new["tokens"].values()) == 10 and kind in ("take", "reserve"):
-        add("持币", "已持有 10 枚，再拿币时必须归还同等数量")
-    if not effects and kind == "reserve":
-        add("占槽", f"预留已占 {new['slots']} / 3 个位置，还可预留 {3 - new['slots']} 张")
     return effects[:3]

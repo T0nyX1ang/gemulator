@@ -79,11 +79,46 @@ class MCTSTests(unittest.TestCase):
         give_tokens(game, 0, dict.fromkeys(COLORS, 2))
         move = {"action": "reserve", "level": 1, "return_tokens": {"green": 1}, "player_id": 0}
         effects = public_effects(game, advance(game, move), move)
-        self.assertIn("预留已满", str(effects))
+        self.assertIn("退币取舍", effects[0])
+        self.assertIn("归还的 1 枚祖母绿换成 1 枚红宝石", effects[0])
+        self.assertNotIn("预留已满", str(effects))
+        self.assertNotIn("恢复预留", str(effects))
         for player in game["players"]:
             player["reserved"], game["decks"]["1"][:2] = game["decks"]["1"][:2], player["reserved"]
         game["decks"]["1"].reverse()
         self.assertEqual(effects, public_effects(game, advance(game, move), move))
+
+    def test_live_effects_compare_one_coin_in_a_multi_token_return(self):
+        game = new_game(seed=42)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        move = {
+            "action": "take",
+            "player_id": 0,
+            "tokens": {"white": 1, "red": 1, "black": 1},
+            "return_tokens": {"white": 1, "green": 1, "black": 1},
+        }
+        after = advance(game, move)
+        facts = public_effects(game, after, move)
+        self.assertIn("归还后仍能购买 " + engine.card_description(CARDS["c01"]), facts[0])
+        self.assertIn("归还的 1 枚钻石换成 1 枚缟玛瑙", facts[0])
+        self.assertTrue(engine.affordable(after["players"][0], "c01"))
+        alternative = advance(game, dict(move, return_tokens={"green": 1, "black": 2}))
+        self.assertFalse(engine.affordable(alternative["players"][0], "c01"))
+
+    def test_live_effects_reopen_reservations_only_on_three_to_two(self):
+        game = new_game(seed=42)
+        player = game["players"][0]
+        give_tokens(game, 0, {"red": 4, "white": 4, "blue": 2})
+        buy = {"action": "buy", "player_id": 0, "card_id": "c07"}
+        for count in (1, 2, 3):
+            player["reserved"].append(game["market"]["1"].pop(0))
+            player["public_reserved"] = player["reserved"].copy()
+            facts = public_effects(game, advance(game, buy), buy)
+            self.assertEqual("恢复预留" in str(facts), count == 3)
+            self.assertNotIn("得分 ·", str(facts))
+            self.assertNotIn("代价 ·", str(facts))
+        market_buy = dict(buy, card_id="c15")
+        self.assertNotIn("恢复预留", str(public_effects(game, advance(game, market_buy), market_buy)))
 
     def test_live_effects_count_only_one_noble_and_show_denial(self):
         for actor in (0, 1):
@@ -135,7 +170,10 @@ class MCTSTests(unittest.TestCase):
         self.assertIn("不能再双取", str(public_effects(game, advance(game, take), take)))
         give_tokens(game, 0, dict.fromkeys(("gold", "blue", "white", "green", "black"), 2))
         exchange = dict(take, return_tokens={"red": 2})
-        self.assertNotIn("不能再双取", str(public_effects(game, advance(game, exchange), exchange)))
+        self.assertEqual(
+            public_effects(game, advance(game, exchange), exchange),
+            ["退币取舍 · 拿取的宝石已全部原样归还，手中宝石和库存均未改变"],
+        )
         buy = {"action": "buy", "player_id": 0, "card_id": "c24"}
         facts = public_effects(game, advance(game, buy), buy)
         self.assertIn("贵族 04", str(facts))
@@ -338,6 +376,7 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
                 store._start_history()
                 live = store.ai_step(game["revision"])["last_ai"][0]
                 self.assertNotIn("comparisons", live)
+                self.assertIn("退币取舍", live["effects"][0])
                 self.assertEqual(live["stats"]["simulations"], 14)
                 if "level" in target:
                     self.assertNotIn(game["decks"]["2"][-1], json.dumps(live))
