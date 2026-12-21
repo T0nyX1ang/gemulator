@@ -56,7 +56,7 @@ export async function loadSimd() {
     if (!response.ok) return null;
     return await WebAssembly.compile(await response.arrayBuffer());
   } catch {
-    // Missing asset, blocked compilation or a browser without f64x2.
+    // Missing asset, blocked compilation or a browser without SIMD.
     return null;
   } finally {
     clearTimeout(timer);
@@ -73,8 +73,10 @@ function createSimd(module) {
     return null;
   }
 
-  // One scratch input and output region per predictor. The kernel rounds up
-  // to three rows, so even a partial tile fits in the 8 * 30 reserved rows.
+  // In elements of each view, input starts at 0 and output at "output".
+  // Both FP32 regions fit below the FP64 output used for norm, QKV and GELU.
+  // A partial 3-row tile still fits in the 8 * 30 reserved rows.
+  const heap32 = new Float32Array(heap.buffer);
   const maxRows = 8 * 30;
   const stride = 3 * WIDTH;
   const output = maxRows * stride;
@@ -95,18 +97,21 @@ function createSimd(module) {
     const packed = single ? singleTiles : batchTiles;
     let projection = packed.get(matrix);
     if (!projection) {
-      const columns = single ? 8 : 6;
-      const run = kernel[`${single ? "s" : "m"}${inputs}_${outputs}`];
-      if (!run || next + (inputs + 1) * outputs > heap.length) return false;
+      const columns = single ? 8 : 12;
+      const run = kernel[`${single ? "s" : "f32_"}${inputs}_${outputs}`];
+      const storage = single ? heap : heap32;
+      let cursor = next * bytes / storage.BYTES_PER_ELEMENT;
+      if (!run || cursor + (inputs + 1) * outputs > storage.length) return false;
       if (!views.has(outputs)) views.set(outputs, []);
       projection = { run, base: next * bytes, rows: views.get(outputs) };
       // Each tile starts with its biases, followed by weights in input order.
       for (let j = 0; j < outputs; j += columns) {
-        for (let c = 0; c < columns; c++) heap[next++] = bias[j + c];
+        for (let c = 0; c < columns; c++) storage[cursor++] = bias[j + c];
         for (let k = 0; k < inputs; k++) {
-          for (let c = 0; c < columns; c++) heap[next++] = weights[(j + c) * inputs + k];
+          for (let c = 0; c < columns; c++) storage[cursor++] = weights[(j + c) * inputs + k];
         }
       }
+      next = cursor * storage.BYTES_PER_ELEMENT / bytes;
       packed.set(matrix, projection);
     }
     let normBase;
@@ -122,19 +127,24 @@ function createSimd(module) {
         normWeights.set(norm, normBase);
       }
     }
-    if (resident) heap.copyWithin(0, output, output + count * inputs);
-    else if (single) heap.set(sources);
-    else for (let i = 0; i < count; i++) heap.set(sources[i], i * inputs);
     try {
-      if (norm) kernel.norm96(0, count, normBase);
-      projection.run(projection.base, count, output * bytes);
+      if (single) {
+        heap.set(sources);
+        projection.run(projection.base, count, output * bytes);
+      } else {
+        if (norm) {
+          for (let i = 0; i < count; i++) heap.set(sources[i], output + i * inputs);
+          kernel.norm96(output * bytes, count, normBase);
+        }
+        if (norm || resident) heap32.set(heap.subarray(output, output + count * inputs));
+        else for (let i = 0; i < count; i++) heap32.set(sources[i], i * inputs);
+        projection.run(projection.base, count, output * heap32.BYTES_PER_ELEMENT);
+        heap.set(heap32.subarray(output, output + count * outputs), output);
+      }
     } catch (error) {
       if (!(error instanceof WebAssembly.RuntimeError)) throw error;
       disabled = true;
-      // A trapping contraction may have overwritten part of the FFN output.
-      if (resident) {
-        for (let i = 0; i < count; i++) sources[i] = heap.slice(i * inputs, (i + 1) * inputs);
-      }
+      // The FP32 kernel never writes into its FP64 sources.
       return false;
     }
     // QKV and the expanded FFN are consumed before any other projection.

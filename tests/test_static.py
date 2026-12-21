@@ -110,19 +110,51 @@ def _check_batched_predictions(page):
         const simd = await loadSimd();
         if (!simd) throw Error('Missing SIMD kernel in generated site');
         const exports = new Set(WebAssembly.Module.exports(simd).map(item => item.name));
-        for (const name of ['m96_288', 's96_96', 's96_32', 'scores', 'values', 'norm96']) {
+        for (const name of ['s96_96', 's96_32', 'scores', 'values', 'norm96']) {
             if (!exports.has(name)) throw Error('Missing SIMD export ' + name);
         }
+        // Four rows exercise one full tile and one partial tile. Independently
+        // round every multiply and add to detect FMA or a bias-first kernel.
+        const kernel = new WebAssembly.Instance(simd).exports;
+        const heap = new Float32Array(kernel.memory.buffer);
+        for (const [width, outputs] of [[96,96], [96,288], [288,96]]) {
+            const weights = 6 * width;
+            const out = weights + (width + 1) * outputs;
+            for (let i = 0; i < out; i++) heap[i] = Math.sin(i + 1);
+            kernel['f32_' + width + '_' + outputs](weights * 4, 4, out * 4);
+            for (let row = 0; row < 4; row++) {
+                for (let col = 0; col < outputs; col++) {
+                    const bias = weights + Math.floor(col / 12) * (width + 1) * 12 + col % 12;
+                    let sum = 0;
+                    for (let k = 0; k < width; k++) {
+                        sum = Math.fround(sum + Math.fround(heap[row * width + k] * heap[bias + (k + 1) * 12]));
+                    }
+                    if (heap[out + row * outputs + col] !== Math.fround(sum + heap[bias])) {
+                        throw Error('Incorrect FP32 projection');
+                    }
+                }
+            }
+        }
+        const mixed = createPredictor(buffer, simd);
+        const reference = inputs.map(([request, entities]) => mixed(request, entities));
+        const close = (a, b) => Array.isArray(a)
+            ? a.length === b.length && a.every((x, i) => close(x, b[i]))
+            : Number.isFinite(a) && Math.abs(a - b) <= 5e-6;
+        if (!reference.every((row, i) => close(JSON.parse(row), JSON.parse(expected[i])))) {
+            throw Error('Mixed precision prediction outside FP64 tolerance');
+        }
+        if (reference.every((row, i) => row === expected[i])) throw Error('FP32 projections were not used');
         const check = module => {
             const batched = createPredictor(buffer, module);
+            const rows = module ? reference : expected;
             // Vary board boundaries and order, then exercise duplicate and cached inputs.
             return [[0,1,2,3,4,5,6,7], [7,8,8,0], [6], [7,6,0,8,1]].every((indices, batch) => {
                 const suffix = batch === 3 ? ' ' : '';
                 const results = batched.batch(indices.map(i => inputs[i][0]), indices.map(i => inputs[i][2] + suffix), table);
-                return results.length === indices.length && results.every((result, i) => result === expected[indices[i]]);
+                return results.length === indices.length && results.every((result, i) => result === rows[indices[i]]);
             });
         };
-        if (!check(simd)) throw Error('SIMD differs from scalar FP64');
+        if (!check(simd)) throw Error('Batch composition changed a mixed precision prediction');
         const originalFetch = globalThis.fetch;
         try {
             for (const response of [new Response(null, {status: 404}), new Response('invalid wasm')]) {
