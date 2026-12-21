@@ -251,6 +251,7 @@ def render(output, model_path):
         "rules",
         "storage",
         "ai/__init__",
+        "ai/effects",
         "ai/runtime",
         "ai/backend/__init__",
         "ai/backend/browser",

@@ -611,6 +611,7 @@ class MCTSSearch:
             "method": "mcts",
             "backend": getattr(self.model, "backend", "custom"),
             "value": value,
+            "selected_visits": self._root.visits[edge],
             "nodes": len(self._tree_nodes) - initial_nodes,
             "root_candidates": len(choices) if excluded else len(first_position.actions),
             "simulations": budget,
