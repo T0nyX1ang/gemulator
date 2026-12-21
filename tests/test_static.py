@@ -142,6 +142,8 @@ def _check_batched_predictions(page):
 def _check_table_layout(page):
     original = page.viewport_size
     for width, height in (
+        (2560, 1440),
+        (1920, 1080),
         (1536, 811),
         (1366, 650),
         (1180, 746),
@@ -160,15 +162,20 @@ def _check_table_layout(page):
             const players = [
                 {...state.players[0], reserved: [card, state.market[2][0]], public_reserved: [card],
                     cards: [...state.players[0].cards, card], card_count: 10},
-                {...state.players[1], card_count: 20},
+                {...state.players[1], card_count: 20, score: 15, name: '长昵称'.repeat(6)},
             ];
             const renderSeats = (nobles) => {
                 state = {...original, players: players.map((player, i) => ({...player, nobles: nobles[i]}))};
                 renderPlayers();
                 return [...document.querySelectorAll('.player-panel')].map(panel => {
                     const {width, height, top} = panel.getBoundingClientRect();
-                    const contentTop = Math.min(panel.querySelector('.player-top').getBoundingClientRect().top,
-                        panel.querySelector('.player-score').getBoundingClientRect().top);
+                    const identity = panel.querySelector('.player-top').getBoundingClientRect();
+                    const score = panel.querySelector('.player-score').getBoundingClientRect();
+                    const resources = panel.querySelector('.player-resources').getBoundingClientRect();
+                    if (identity.right > score.left || Math.abs(score.right - resources.right) > 0.5 ||
+                        Math.abs(identity.top + identity.height / 2 - score.top - score.height / 2) > 0.5)
+                        throw Error(`Player score should be on the right at ${innerWidth}×${innerHeight}`);
+                    const contentTop = Math.min(identity.top, score.top);
                     const tag = panel.querySelector('.turn-tag')?.getBoundingClientRect();
                     if (contentTop - top < 12 || (tag && contentTop - tag.bottom < 1))
                         throw Error(`Insufficient space above player information at ${innerWidth}×${innerHeight}`);
@@ -208,6 +215,19 @@ def _check_table_layout(page):
                         : players.right > panel.left || Math.abs(panel.top - players.top) > 0.5) return false;
             const bottom = Math.max(players.bottom, rect('#nobles').bottom, stacked ? 0 : log.bottom);
             if (bottom - rect('#game').top > innerHeight || market.height < 43.9) return false;
+            const nobles = rect('#nobles');
+            if (nobles.height > 51 || ![...document.querySelectorAll('#nobles .noble')].every(tile => {
+                const box = selector => tile.querySelector(selector).getBoundingClientRect();
+                const name = box('.noble-name'), points = box('.noble-points'), cost = box('.noble-cost');
+                if (!box('.noble-name svg').width || tile.scrollHeight > tile.clientHeight + 1 ||
+                    tile.scrollWidth > tile.clientWidth + 1) return false;
+                if (nobles.width >= 560) return name.right <= cost.left && cost.right <= points.left;
+                const card = tile.getBoundingClientRect();
+                const leftGap = box('.cost-chip:first-child').left - card.left;
+                const rightGap = card.right - box('.cost-chip:last-child').right;
+                return name.right <= points.left && cost.top >= Math.max(name.bottom, points.bottom)
+                    && Math.abs(leftGap - rightGap) < 1;
+            })) return false;
             const owned = document.querySelectorAll('.player-footer > .noble-owned');
             if (owned.length !== 2 || ![...owned].every((row, i) => {
                 const box = row.getBoundingClientRect();
@@ -514,6 +534,31 @@ def _check_game(page, address):
     assert page.locator("#nobles .noble-name").all_text_contents() == page.evaluate(
         "state.nobles.map(({id}) => '贵族 ' + id.slice(1))"
     )
+    assert page.locator(".colored-resources .mini-label:first-child > span:first-child").all_inner_texts() == [
+        "已购卡牌",
+        "已购卡牌",
+    ]
+    page.evaluate("""() => {
+        const noble = {name: '贵族 07', requirements: {white: 3, blue: 3, green: 3}};
+        const player = state.players[state.viewer];
+        const original = player.bonuses;
+        const tile = document.createElement('div');
+        try {
+            player.bonuses = {...original, white: 4, blue: 1, green: 2};
+            tile.innerHTML = nobleMarkup(noble);
+            if (!tile.firstChild.title.includes('钻石卡牌 x3、蓝宝石卡牌 x3、祖母绿卡牌 x3') ||
+                !tile.firstChild.title.includes('还需 蓝宝石卡牌 x2、祖母绿卡牌 x1') ||
+                tile.querySelector('.cost-chip[title]') || tile.textContent.includes('还需'))
+                throw Error('Incorrect noble requirements or remaining card counts');
+            player.bonuses = {...original, white: 4, blue: 3, green: 3};
+            tile.innerHTML = nobleMarkup(noble);
+            if (!tile.querySelector('.eligible')?.title.includes('已满足来访条件') ||
+                tile.textContent.includes('已满足来访条件'))
+                throw Error('Expected a fully satisfied noble');
+        } finally {
+            player.bonuses = original;
+        }
+    }""")
     names = ["快速思考", "标准思考", "深度思考", "极限思考"]
     for select in ("#ai-level-0", "#ai-level-1", "#replay-ai-level"):
         assert [s.strip() for s in page.locator(f"{select} option").all_text_contents()] == names
@@ -582,9 +627,26 @@ def _check_game(page, address):
     page.locator("#ai-analysis summary").click()
     live = page.locator("#ai-analysis").inner_text()
     assert "备选" not in live and "依据" not in live
+    assert "访问" not in live and "估计胜率" not in live
+    assert f"推演 {stats['nodes']} 个局面 · 耗时" in live
     effects = page.evaluate("state.last_ai[1].effects")
-    if effects:
-        assert "盘面变化：" + "，".join(effects) in live
+    assert 1 <= len(effects) <= 3
+    assert page.locator("#ai-last-effects li").all_text_contents() == [text.replace(" · ", "") for text in effects]
+    parts = ["预留 c17，获得黄金 ×1", "归还 蓝宝石 x1"]
+    decision_text = page.evaluate(
+        """parts => {
+        const decision = state.last_ai[1];
+        state.last_ai[1] = { ...decision, parts };
+        renderAIControls();
+        const text = document.querySelector("#ai-last-decision").textContent;
+        state.last_ai[1] = decision;
+        renderAIControls();
+        return text;
+    }""",
+        parts,
+    )
+    ai_name = page.evaluate("state.players[1].name")
+    assert decision_text.splitlines() == [f"{ai_name}：{action}" for action in parts]
     page.locator("#ai-analysis summary").click()
 
     page.locator("#replay-button").click()
@@ -863,7 +925,8 @@ def _check_game(page, address):
     assert entry["message"] == "从 3 级牌堆盲抽并预留一张卡牌，获得黄金 ×1，归还 蓝宝石 x1"
     log_entry = page.locator("#activity li").filter(has=page.locator('[data-replay-step="1"]'))
     assert log_entry.locator(".activity-number").all_inner_texts() == ["01", "01"]
-    assert "归还 蓝宝石 x1" in log_entry.locator(".activity-line").nth(0).inner_text()
+    name = page.evaluate("state.players[0].name")
+    assert log_entry.locator(".activity-line > span").first.inner_text() == f"{name} · 归还 蓝宝石 x1"
     assert "获得黄金 ×1" in log_entry.locator(".activity-line").nth(1).inner_text()
     page.locator("#replay-button").click()
     page.wait_for_function("replay?.step === 0 && replay.analysisStatus === 'ready'")
@@ -905,7 +968,6 @@ def _check_game(page, address):
     page.wait_for_function("replay.stage === 'return' && replay.step === 1 && !replay.loading")
     assert page.evaluate("replay.analysis === globalThis.openingAnalysis")
     assert page.locator("#replay-position").inner_text() == "操作 1 / 1"
-    name = page.evaluate("state.players[0].name")
     opening_summary = f"{name} · 从 3 级牌堆盲抽并预留一张卡牌，获得黄金 ×1"
     return_summary = f"{name} · 归还 蓝宝石 x1"
     assert page.locator("#replay-operation").inner_text() == opening_summary

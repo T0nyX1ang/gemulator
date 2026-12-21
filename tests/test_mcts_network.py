@@ -18,6 +18,7 @@ from unittest.mock import patch
 from gemulator import engine
 from gemulator.ai import analyze_position
 from gemulator.ai.backend import load_model
+from gemulator.ai.effects import public_effects
 from gemulator.ai.mcts.action_ids import IDLE_TAKE, INDEXED_ACTIONS, action_indices, noble_slots
 from gemulator.ai.mcts.board import (
     MARKET_ENTITY,
@@ -38,9 +39,9 @@ from gemulator.catalog import CARDS, COLORS
 from gemulator.compat import asdict
 from gemulator.engine import new_game, snapshot
 from gemulator.rules import advance, legal_moves
-from gemulator.storage import GameStore, _public_effects
+from gemulator.storage import GameStore
 from scripts.train_network import main as train_main
-from tests.scenarios import act, give_tokens, grant, mixed_reservation_position
+from tests.scenarios import act, give_tokens, grant, mixed_reservation_position, put_on_market
 
 
 class _FixedModel:
@@ -64,11 +65,82 @@ class MCTSTests(unittest.TestCase):
         give_tokens(game, 1, CARDS[cid]["cost"])
         move = {"action": "reserve", "card_id": cid, "player_id": 0}
         after = advance(game, move)
-        effects = _public_effects(game, after, move)
-        self.assertIn(f"对手原本买得起 {cid}", effects[0])
+        effects = public_effects(game, after, move)
+        self.assertIn(f"对手原本买得起 {engine.card_description(CARDS[cid])}", effects[0])
+        self.assertNotIn("。", "".join(effects))
         self.assertNotIn(game["decks"]["1"][-1], str(effects))
         blind = {"action": "reserve", "level": 1, "player_id": 0}
-        self.assertNotIn(game["decks"]["1"][-1], str(_public_effects(game, advance(game, blind), blind)))
+        self.assertNotIn(game["decks"]["1"][-1], str(public_effects(game, advance(game, blind), blind)))
+
+    def test_live_effects_ignore_both_blind_hands_and_the_draw(self):
+        game = new_game(seed=42)
+        for player in game["players"]:
+            player["reserved"] = [game["decks"]["1"].pop() for _ in range(2)]
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        move = {"action": "reserve", "level": 1, "return_tokens": {"green": 1}, "player_id": 0}
+        effects = public_effects(game, advance(game, move), move)
+        self.assertIn("预留已满", str(effects))
+        for player in game["players"]:
+            player["reserved"], game["decks"]["1"][:2] = game["decks"]["1"][:2], player["reserved"]
+        game["decks"]["1"].reverse()
+        self.assertEqual(effects, public_effects(game, advance(game, move), move))
+
+    def test_live_effects_count_only_one_noble_and_show_denial(self):
+        for actor in (0, 1):
+            game = new_game(seed=42)
+            game["nobles"] = ["n04", "n02"]
+            # Both nobles need one more blue bonus.
+            for cid in ("c24", "c25", "c26", "c27", "c32", "c33", "c34", "c35", "c00", "c01", "c02"):
+                grant(game, actor, cid)
+            put_on_market(game, "c31")
+            game["decks"]["1"].append(game["market"]["1"].pop())
+            give_tokens(game, actor, {"red": 2 if actor == 0 else 4})
+            if actor == 0:
+                move = {"action": "take", "player_id": 0, "tokens": {"red": 1, "white": 1, "blue": 1}}
+                give_tokens(game, 0, {"gold": 1})
+            else:
+                move = {"action": "reserve", "player_id": 0, "card_id": "c07"}
+            text = " ".join(public_effects(game, advance(game, move), move))
+            self.assertIn("共 4 点声望", text)
+            self.assertIn("贵族 04", text)
+            if actor == 1:
+                self.assertIn("无法引来", text)
+            else:
+                self.assertIn("对手仍可先预留", text)
+
+    def test_live_effects_compare_gold_with_the_default_payment(self):
+        game = new_game(seed=42)
+        for cid in ("c05", "c31"):
+            game["decks"]["1"].append(game["market"]["1"].pop(0))
+            put_on_market(game, cid)
+        give_tokens(game, 0, {"white": 1, "green": 1, "red": 1, "black": 1, "gold": 1})
+        give_tokens(game, 1, {"green": 3})
+        move = {"action": "buy", "player_id": 0, "card_id": "c05"}
+        normal = public_effects(game, advance(game, move), move)
+        self.assertNotIn("保留祖母绿", str(normal))
+        move["payment"] = {"white": 1, "red": 1, "black": 1, "gold": 1}
+        paid = public_effects(game, advance(game, move), move)
+        self.assertIn("保留祖母绿", str(paid))
+        self.assertIn("一次拿齐 " + engine.card_description(CARDS["c31"]), str(paid))
+        self.assertNotIn("。", "".join(paid))
+        give_tokens(game, 1, {"gold": 1})
+        self.assertNotIn("一次拿齐 c31", str(public_effects(game, advance(game, move), move)))
+
+    def test_live_effects_use_final_stock_and_compare_noble_and_discount_progress(self):
+        game = new_game(seed=42)
+        game["decks"]["1"].append(game["market"]["1"].pop())
+        put_on_market(game, "c24")
+        game["nobles"] = ["n04"]
+        take = {"action": "take", "player_id": 0, "tokens": {"red": 2}}
+        self.assertIn("不能再双取", str(public_effects(game, advance(game, take), take)))
+        give_tokens(game, 0, dict.fromkeys(("gold", "blue", "white", "green", "black"), 2))
+        exchange = dict(take, return_tokens={"red": 2})
+        self.assertNotIn("不能再双取", str(public_effects(game, advance(game, exchange), exchange)))
+        buy = {"action": "buy", "player_id": 0, "card_id": "c24"}
+        facts = public_effects(game, advance(game, buy), buy)
+        self.assertIn("贵族 04", str(facts))
+        self.assertIn("还需 钻石卡牌 x3、蓝宝石卡牌 x4，对手还差 8 张", str(facts))
+        self.assertIn("各少付 1 枚", str(facts))
 
     def test_search_records_bind_fields_and_round_trip(self):
         settings = SearchSettings(32, 2, leaf_batch_size=4)
@@ -269,6 +341,10 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
                 self.assertEqual(live["stats"]["simulations"], 14)
                 if "level" in target:
                     self.assertNotIn(game["decks"]["2"][-1], json.dumps(live))
+                    self.assertNotIn("selected_visits", live["stats"])
+                else:
+                    # Live search has no reserved visit for the recorded alternative.
+                    self.assertEqual(live["stats"]["selected_visits"], 6)
                 report = analyze_position(snapshot(game), "fast", model=model, actual_operation=actual)
                 best, played = report["recommendation"], report["actual_operation"]
                 returned = report["return_decision"]

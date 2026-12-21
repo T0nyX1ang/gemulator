@@ -242,7 +242,7 @@ def describe_action(move, *, gold=False):
             color, points = COLOR_NAMES[card["bonus"]], card["points"]
             paid = _token_text(move.get("payment") or {}) or "0 枚宝石"
             face = _card_face(card)
-            return f"购买 {cid}（{face}，支付：{paid}）；获得 1 个{color}永久加成和 {points} 点声望"
+            return f"购买 {cid}（{face}，支付：{paid}）；获得 1 张{color}卡牌和 {points} 点声望"
         detail = f"预留 {card_description(card)}"
     elif kind == "reserve":
         detail = f"从 {move['level']} 级牌堆盲抽并预留一张卡牌"

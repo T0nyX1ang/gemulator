@@ -29,6 +29,7 @@ from gemulator.ai.checkmate.solver import (
     move_key,
     solve_checkmate,
 )
+from gemulator.ai.effects import public_effects
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.search import SIMULATIONS, Decision
 from gemulator.catalog import CARDS, COLORS
@@ -132,7 +133,8 @@ class CheckmateSolverTests(unittest.TestCase):
         self.assertEqual(searched["max_depth"], CHECKMATE_LIMITS["standard"][0])
 
     def test_proves_and_recommends_the_shortest_win_across_both_turns(self):
-        view = engine.snapshot(_two_turn_game())
+        game = _two_turn_game()
+        view = engine.snapshot(game)
         self.assertEqual(solve_checkmate(view, max_depth=1)["status"], NO_CHECKMATE)
         result = solve_checkmate(view, max_depth=2, time_limit=0)
         self.assertEqual((result["status"], result["depth"], result["checked_depth"]), (CHECKMATE, 2, 1))
@@ -147,6 +149,9 @@ class CheckmateSolverTests(unittest.TestCase):
                 report = analyze_position(view, "standard", model=model, actual_operation=actual)
         self.assertEqual(max(call.args[2] for call in searches.call_args_list), 2)
         self.assertEqual(decision.stats["checkmate_depth"], 2)
+        facts = public_effects(game, advance(game, decision.action), decision.action, decision.stats)
+        self.assertIn("2 手内获胜", facts[0])
+        self.assertNotIn("c23", str(facts))
         self.assertEqual(report["recommendation"]["action"], decision.action)
         self.assertEqual(report["recommendation"]["score"], 100.0)
         self.assertEqual(report["checkmate"]["attack"]["depth"], 2)
@@ -798,6 +803,11 @@ class WinningMoveTests(unittest.TestCase):
             replay = analyze_position(view, "standard", model=_TakeFirstModel())
         self.assertEqual(decision.action, buy)
         self.assertTrue(decision.stats["conditional_checkmate"])
+        facts = public_effects(game, advance(game, decision.action), decision.action, decision.stats)
+        self.assertIn("乐观胜势", facts[0])
+        self.assertIn("追平", facts[-1])
+        self.assertNotIn(second["reserved"][0], str(facts))
+        self.assertNotIn("必胜", str(facts))
         self.assertFalse(decision.stats["forced_win"])
         self.assertIsNone(decision.stats["value"])
         self.assertNotEqual(replay["checkmate"]["attack"]["status"], CHECKMATE)

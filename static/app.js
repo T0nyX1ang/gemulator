@@ -152,12 +152,21 @@ function renderAIControls() {
     .filter((item) => item.decision)
     .sort((a, b) => b.decision.turn - a.decision.turn)[0];
   $("#ai-analysis").hidden = !recent;
-  $("#ai-last-decision").textContent = recent
-    ? `${state.players[recent.player].name}：${recent.decision.parts?.join("\n") ?? recent.decision.explanation}`
-    : "";
+  const actions = recent ? recent.decision.parts ?? [recent.decision.explanation] : [];
+  $("#ai-last-decision").textContent = actions
+    .map(action => `${state.players[recent.player].name}：${action}`)
+    .join("\n");
   const effects = recent?.decision.effects || [];
-  $("#ai-last-effects").hidden = !effects.length;
-  $("#ai-last-effects").textContent = effects.length ? `盘面变化：${effects.join("，")}` : "";
+  const list = $("#ai-last-effects");
+  list.hidden = !effects.length;
+  list.replaceChildren(...effects.map(text => {
+    const [label, detail] = text.split(" · ");
+    const row = document.createElement("li");
+    const tag = document.createElement("strong");
+    tag.textContent = label;
+    row.append(tag, detail);
+    return row;
+  }));
   const stats = recent?.decision.stats || {};
   $("#ai-last-stats").textContent = [
     Number.isFinite(stats.nodes)
@@ -211,12 +220,17 @@ function measureCostDigits() {
 
 const costDigits = measureCostDigits();
 
-function costChips(cost, { centered = false, bonus = false } = {}) {
+function cardCount(color, count) {
+  return `${GEMS[color].name}卡牌 x${count}`;
+}
+
+function costChips(cost, { centered = false, cards = false } = {}) {
   return TOKEN_COLORS.filter((c) => cost[c] > 0)
-    .map(
-      (c) =>
-        `<span class="cost-chip" data-color="${c}" style="${gemStyle(c)}" title="${GEMS[c].name}${bonus ? "永久加成" : ""} ×${cost[c]}" aria-label="${GEMS[c].name}${bonus ? "永久加成" : ""} ${cost[c]} ${bonus ? "个" : "枚"}">${centered ? costDigits[cost[c]] ?? cost[c] : cost[c]}</span>`,
-    )
+    .map((c) => {
+      const title = cards ? "" : ` title="${GEMS[c].name} ×${cost[c]}"`;
+      const label = cards ? `${GEMS[c].name}卡牌 ${cost[c]} 张` : `${GEMS[c].name} ${cost[c]} 枚`;
+      return `<span class="cost-chip" data-color="${c}" style="${gemStyle(c)}"${title} aria-label="${label}">${centered ? costDigits[cost[c]] ?? cost[c] : cost[c]}</span>`;
+    })
     .join("");
 }
 
@@ -310,7 +324,7 @@ function ratingMarkup(id, deck = false) {
 
 function purchaseCostMarkup(cost, recommended) {
   if (!cost) return "";
-  const title = recommended ? "购买方案" : "永久加成抵扣后的费用";
+  const title = recommended ? "购买方案" : "已购卡牌抵扣后的费用";
   const contents = total(cost) ? costChips(cost, { centered: true }) : '<span class="detail-caption">无需支付宝石</span>';
   return `<div class="detail-section-label">${title}</div><div class="detail-costs">${contents}</div>`;
 }
@@ -373,7 +387,7 @@ function cardMarkup(
   const tag = interactive ? "button" : "div";
   const selected = interactive && card.id === pendingPurchase?.card.id;
   return `<${tag} class="gem-card${selected ? " is-purchase-selected" : ""}" data-card-id="${card.id}" data-bonus="${card.bonus}" style="${gemStyle(card.bonus)}" ${interactive ? `${publicView ? "data-public-card" : "data-card"}="${card.id}" aria-label="${description}${selected ? "，已选购买" : ""}"` : ""}>
-    <span class="card-top"><span class="card-points"><strong>${card.points}</strong><small>声望</small></span><span class="card-bonus" title="${GEMS[card.bonus].name}永久加成">${gemIcon(card.bonus)}</span></span>
+    <span class="card-top"><span class="card-points"><strong>${card.points}</strong><small>声望</small></span><span class="card-bonus" title="${GEMS[card.bonus].name}卡牌">${gemIcon(card.bonus)}</span></span>
     <span class="card-center"><span class="card-level">LEVEL ${["", "Ⅰ", "Ⅱ", "Ⅲ"][card.level]}</span>${buyableMarker(card.id)}</span>
     <span class="card-cost">${costChips(card.cost, { centered: true })}</span>
     ${ratingMarkup(card.id)}
@@ -382,18 +396,17 @@ function cardMarkup(
 
 function nobleMarkup(noble, choice = false) {
   const player = state.players[state.viewer];
-  const missing = COLORS.reduce(
-    (sum, c) => sum + Math.max(0, noble.requirements[c] - player.bonuses[c]),
-    0,
-  );
+  const colors = COLORS.filter(c => noble.requirements[c]);
+  const requirements = colors.map(c => cardCount(c, noble.requirements[c])).join("、");
+  const missing = colors
+    .filter(c => noble.requirements[c] > player.bonuses[c])
+    .map(c => cardCount(c, noble.requirements[c] - player.bonuses[c]));
+  const progress = missing.length ? `还需 ${missing.join("、")}` : "已满足来访条件";
   const tag = choice ? "button" : "div";
-  const requirements = COLORS.filter((color) => noble.requirements[color])
-    .map((color) => `${GEMS[color].name}永久加成 ×${noble.requirements[color]}`)
-    .join("、");
-  return `<${tag} class="noble${missing === 0 ? " eligible" : ""}${choice ? " noble-choice" : ""}" title="来访条件：${requirements}；获得 3 点声望。" ${choice ? `data-noble="${noble.id}"` : ""}>
-    <div class="noble-header"><span class="noble-name">${icon("crown")}${escapeHTML(noble.name)}</span><span class="noble-points"><strong>3</strong><span>声望</span></span></div>
-    <div class="noble-cost">${costChips(noble.requirements, { centered: true, bonus: true })}</div>
-    <div class="noble-progress">${missing === 0 ? "已满足来访条件" : `还需 ${missing} 个永久加成`}</div>
+  return `<${tag} class="noble${missing.length ? "" : " eligible"}${choice ? " noble-choice" : ""}" title="来访条件：${requirements}&#10;${progress}&#10;获得 3 点声望" ${choice ? `data-noble="${noble.id}"` : ""}>
+    <span class="noble-name">${icon("crown")}${escapeHTML(noble.name)}</span>
+    <div class="noble-cost">${costChips(noble.requirements, { centered: true, cards: true })}</div>
+    <span class="noble-points"><strong>3</strong><span>声望</span></span>
   </${tag}>`;
 }
 
@@ -453,8 +466,8 @@ function renderPlayers() {
       return `<section class="player-panel${active ? " active" : ""}" data-player="${player.id}" aria-label="${escapeHTML(player.name)}的信息">
       ${active ? '<span class="turn-tag">当前回合</span>' : winner ? '<span class="turn-tag">获胜者</span>' : ""}
       <div class="player-top"><span class="avatar">${player.id === 0 ? "Ⅰ" : "Ⅱ"}</span><div><div class="player-name">${escapeHTML(player.name)}</div><div class="player-position">${state.controllers?.[player.id] === "ai" ? "AI · " : ""}${player.id === 0 ? "先手商人" : "后手商人"}</div></div></div>
-      <div class="player-score"><span class="score-value"><strong>${player.score}</strong><span class="score-denominator"> / 15</span><span class="prestige-label">声望</span></span></div><div class="score-track"><span style="width:${Math.min(100, (player.score / 15) * 100)}%"></span></div>
-      <div class="player-resources"><div class="colored-resources"><div class="mini-label"><span>永久加成</span><span>悬停查看</span></div><div class="bonus-row">${COLORS.map((c) => `<button class="bonus-box" data-color="${c}" data-bonus-color="${c}" data-bonus-player="${player.id}" style="${gemStyle(c)}" aria-label="${escapeHTML(player.name)}的${GEMS[c].name}永久加成 ${player.bonuses[c]}，查看已购卡牌" aria-expanded="false" aria-controls="bonus-cards-popover"><span class="bonus-value">${player.bonuses[c]}</span></button>`).join("")}</div>
+      <div class="player-score"><span class="score-value"><strong>${player.score}</strong><span class="score-denominator"> / 15</span><span class="prestige-label">声望</span></span></div>
+      <div class="player-resources"><div class="colored-resources"><div class="mini-label"><span>已购卡牌</span><span>悬停查看</span></div><div class="bonus-row">${COLORS.map((c) => `<button class="bonus-box" data-color="${c}" data-bonus-color="${c}" data-bonus-player="${player.id}" style="${gemStyle(c)}" aria-label="${escapeHTML(player.name)}已购${GEMS[c].name}卡牌 ${player.bonuses[c]} 张，查看已购卡牌" aria-expanded="false" aria-controls="bonus-cards-popover"><span class="bonus-value">${player.bonuses[c]}</span></button>`).join("")}</div>
       <div class="mini-label"><span>持有宝石</span><span>${total(held)} / 10</span></div><div class="token-row">${COLORS.map(token).join("")}</div></div>${token("gold")}</div>
       <div class="player-reservations"><div class="mini-label"><span>预留卡牌</span><span>${player.reserved.length} / 3</span></div><div class="player-reserved-cards">${reservedMarkup(player)}</div></div>
       <div class="player-footer"><div class="noble-owned">${player.nobles.length ? `${icon("crown")}已获 ${player.nobles.length} 位贵族来访` : ""}</div><button class="text-button collection-button" data-collection="${player.id}">发展卡 ${player.card_count} 张<span class="collection-arrow" aria-hidden="true"> ↗</span></button></div>
@@ -502,7 +515,7 @@ function showBonusCards(anchor) {
   const player = state.players[Number(anchor.dataset.bonusPlayer)];
   const color = anchor.dataset.bonusColor;
   const cards = player.cards.filter((card) => card.bonus === color);
-  popover.innerHTML = `<div class="bonus-popover-heading"><strong id="bonus-cards-title">${escapeHTML(player.name)} · ${GEMS[color].name}加成 · ${cards.length} 张</strong><button class="text-button" data-close-bonus aria-label="关闭已购卡牌">×</button></div><div class="bonus-preview-cards">${cards.length ? cards.map((card) => cardMarkup(card, { interactive: false })).join("") : '<p class="collection-empty">尚未购买此颜色的发展卡。</p>'}</div>`;
+  popover.innerHTML = `<div class="bonus-popover-heading"><strong id="bonus-cards-title">${escapeHTML(player.name)} · ${GEMS[color].name}卡牌 · ${cards.length} 张</strong><button class="text-button" data-close-bonus aria-label="关闭已购卡牌">×</button></div><div class="bonus-preview-cards">${cards.length ? cards.map((card) => cardMarkup(card, { interactive: false })).join("") : '<p class="collection-empty">尚未购买此颜色的发展卡。</p>'}</div>`;
   anchor.setAttribute("aria-expanded", "true");
   popover.hidden = false;
   positionBonusCards();

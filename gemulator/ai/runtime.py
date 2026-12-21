@@ -101,6 +101,7 @@ def choose_action_steps(view, level="strong", *, model=None, cancelled=None, job
         ratings = _ratings(tree, only=win_ids)
         best = max(win_ids, key=lambda i: (_evaluated_q(ratings[i]), ratings[i]["visits"], -i))
         decision.action = win_ids[best]
+        decision.stats["selected_visits"] = ratings[best]["visits"]
         decision.stats.update(value=1.0 if forced else ratings[best]["q"], forced_win=forced, checkmate_depth=win_depth)
         if conditional:
             decision.stats["conditional_checkmate"] = True
