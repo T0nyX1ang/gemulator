@@ -19,7 +19,7 @@ from gemulator import engine
 from gemulator.ai import analyze_position
 from gemulator.ai.backend import load_model
 from gemulator.ai.effects import public_effects
-from gemulator.ai.mcts.action_ids import IDLE_TAKE, INDEXED_ACTIONS, action_indices, noble_slots
+from gemulator.ai.mcts.action_ids import IDLE_TAKE, INDEXED_ACTIONS, action_indices, indexed_moves, noble_slots
 from gemulator.ai.mcts.board import (
     MARKET_ENTITY,
     encode_entity_board,
@@ -38,7 +38,7 @@ from gemulator.ai.training.evolve import _play, _promoted
 from gemulator.catalog import CARDS, COLORS
 from gemulator.compat import asdict
 from gemulator.engine import new_game, snapshot
-from gemulator.rules import advance, legal_moves
+from gemulator.rules import _take_move, advance, legal_moves
 from gemulator.storage import GameStore
 from scripts.train_network import main as train_main
 from tests.scenarios import act, give_tokens, grant, mixed_reservation_position, put_on_market
@@ -617,6 +617,29 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         self.assertEqual(len(tree._root.children), 1)
         opponent = next(iter(tree._root.children.values()))
         self.assertEqual([reveal for a, reveal in opponent.children if a == buy_id], [(cheap, None)])
+        for (node, _), position in tree._positions.items():
+            if node is opponent:
+                for local, action in enumerate(position.actions):
+                    edge = node.edges[action]
+                    self.assertEqual(position.indices[edge], local)
+                    self.assertEqual(position.choices[local][0], edge)
+
+    def test_indexed_moves_preserve_rules_order_through_market_gaps_and_returns(self):
+        game = new_game(seed=31)
+        game["market"]["1"].pop()
+        game["decks"]["1"].clear()
+        give_tokens(game, 0, {"blue": 2, "red": 3, "green": 2, "white": 1, "gold": 2})
+        for target in ({"level": 2}, {"card_id": game["market"]["3"][1]}):
+            reserve = {"action": "reserve", "player_id": 0, **target}
+            pending = advance(game, reserve)
+            self.assertEqual(pending["phase"], "return_tokens")
+            for board in (game, pending, advance(pending, legal_moves(pending)[0])):
+                moves = legal_moves(board)
+                slots = noble_slots(board)
+                takes, plans, actions = indexed_moves(board, slots)
+                pickups = tuple(_take_move(board["current_player"], taken, paid) for taken, paid, _ in takes)
+                self.assertEqual(pickups + plans, moves)
+                self.assertEqual(actions, action_indices(board, moves, slots))
 
     def test_full_hand_actions_and_hidden_reservations(self):
         game = engine.new_game(seed=53)
@@ -800,6 +823,7 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         slots = noble_slots(game)
         indices = action_indices(game, moves, slots)
         self.assertEqual(len(set(indices)), 4)
+        self.assertEqual(indexed_moves(game, slots)[2], action_indices(game, legal_moves(game), slots))
         for move in moves:
             after = advance(game, move)
             followups = move["followups"]

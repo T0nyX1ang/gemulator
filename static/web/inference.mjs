@@ -81,11 +81,13 @@ function createSimd(module) {
   const bytes = heap.BYTES_PER_ELEMENT;
   let next = 2 * output;
   const singleTiles = new WeakMap(), batchTiles = new WeakMap();
+  const normWeights = new WeakMap();
   const views = new Map();
   let disabled = false;
   let lastBatch = null;
 
-  function project(matrix, sources, results, single = false) {
+  function project(matrix, sources, results, single = false, norm = null) {
+    const resident = !single && sources === lastBatch && matrix.inputs === stride;
     lastBatch = null;
     const count = single ? 1 : sources.length;
     if (disabled || count > maxRows) return false;
@@ -107,21 +109,44 @@ function createSimd(module) {
       }
       packed.set(matrix, projection);
     }
-    if (single) heap.set(sources);
+    let normBase;
+    if (norm) {
+      if (!kernel.norm96 || inputs !== WIDTH) return false;
+      normBase = normWeights.get(norm);
+      if (normBase === undefined) {
+        if (next + 2 * WIDTH > heap.length) return false;
+        normBase = next * bytes;
+        heap.set(norm[0], next);
+        heap.set(norm[1], next + WIDTH);
+        next += 2 * WIDTH;
+        normWeights.set(norm, normBase);
+      }
+    }
+    if (resident) heap.copyWithin(0, output, output + count * inputs);
+    else if (single) heap.set(sources);
     else for (let i = 0; i < count; i++) heap.set(sources[i], i * inputs);
     try {
+      if (norm) kernel.norm96(0, count, normBase);
       projection.run(projection.base, count, output * bytes);
     } catch (error) {
       if (!(error instanceof WebAssembly.RuntimeError)) throw error;
       disabled = true;
+      // A trapping contraction may have overwritten part of the FFN output.
+      if (resident) {
+        for (let i = 0; i < count; i++) sources[i] = heap.slice(i * inputs, (i + 1) * inputs);
+      }
       return false;
     }
+    // QKV and the expanded FFN are consumed before any other projection.
+    // Keep their rows in Wasm, including for the scalar attention fallback.
+    const keep = !single && outputs === stride;
     for (let i = 0; i < count; i++) {
       const start = output + i * outputs;
-      const target = single ? results : results[i];
-      target.set(projection.rows[i] ??= heap.subarray(start, start + outputs));
+      const view = projection.rows[i] ??= heap.subarray(start, start + outputs);
+      if (keep) results[i] = view;
+      else (single ? results : results[i]).set(view);
     }
-    if (!single) lastBatch = results;
+    if (keep) lastBatch = results;
     return true;
   }
 
@@ -151,7 +176,7 @@ function createSimd(module) {
   return { project, attend };
 }
 
-function linearMany(matrix, sources) {
+function linearMany(matrix, sources, norm = null, scratch = null) {
   if (!sources.length) return [];
   const { inputs, outputs, weights, bias } = matrix;
   const grouped = sources.length - sources.length % 4;
@@ -161,7 +186,8 @@ function linearMany(matrix, sources) {
   const rows = matrix.rows ??= [];
   while (rows.length < sources.length) rows.push(new Float64Array(outputs));
   const results = rows.slice(0, sources.length);
-  if (matrix.simd && matrix.simd.project(matrix, sources, results)) return results;
+  if (matrix.simd && matrix.simd.project(matrix, sources, results, false, norm)) return results;
+  if (norm) sources = sources.map((row, i) => layerNorm(row, norm, scratch[i]));
   for (let row = 0; row < outputs; row += 2) {
     const offset = row * inputs;
     for (let first = 0; first < grouped; first += 4) {
@@ -368,7 +394,7 @@ function createEntityContext(read, affine, simd) {
     const indices = rows.map((_, i) => i);
     for (const [layer, block] of blocks.entries()) {
       const active = layer === blocks.length - 1 ? outputs : indices;
-      const qkv = linearMany(block.qkv, rows.map((entity, i) => layerNorm(entity, block.norm1, scratch[i])));
+      const qkv = linearMany(block.qkv, rows, block.norm1, scratch);
       // Projections span all boards, but each query sees only its own keys and values.
       const queries = [];
       for (const { start, end, ratings } of ranges) {
@@ -384,7 +410,8 @@ function createEntityContext(read, affine, simd) {
       }
       const attended = linearMany(block.project, queries);
       attended.forEach((vector, i) => addResidual(vector, rows[active[i]]));
-      const expanded = linearMany(block.expand, attended.map((v, i) => layerNorm(v, block.norm2, scratch[i]))).map(activate);
+      const expanded = linearMany(block.expand, attended, block.norm2, scratch);
+      expanded.forEach(activate);
       const updated = linearMany(block.contract, expanded);
       updated.forEach((vector, i) => { rows[active[i]] = addResidual(vector, attended[i]); });
     }

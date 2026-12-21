@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -217,11 +218,44 @@ def _attention_values():
     return _sized(code + b"\x0b")
 
 
+def _layer_norm():
+    """Normalize 96-wide rows in place before the QKV and FFN projections."""
+    row, count, weights, end, cursor, limit, w, mean, variance, delta, scale, means, scales = range(13)
+    code = bytearray(b"\x03\x04\x7f\x04\x7c\x02\x7b")  # four i32, four f64, two v128
+    width = 96
+    size = width * F64
+    add, sub, mul, div, sqrt = b"\xa0", b"\xa1", b"\xa2", b"\xa3", b"\x9f"
+    load, splat, sub_pair = b"\x2b\x03\x00", b"\xfd\x14", b"\xfd\xf1\x01"
+
+    def number(value):
+        return b"\x44" + struct.pack("<d", value)
+
+    code += _get(row) + _get(count) + _const(size) + MUL + ADD + _set(end) + LOOP
+    code += _get(row) + _const(size) + ADD + _set(limit)
+    # Match layerNorm's scalar reductions, including division before addition.
+    code += _get(row) + _set(cursor) + number(0) + _set(mean) + LOOP
+    code += _get(mean) + _get(cursor) + load + number(width) + div + add + _set(mean)
+    code += _advance(cursor, F64) + _get(cursor) + _get(limit) + REPEAT_IF_LESS
+    code += _get(row) + _set(cursor) + number(0) + _set(variance) + LOOP
+    code += _get(cursor) + load + _get(mean) + sub + _set(delta)
+    code += _get(variance) + _get(delta) + _get(delta) + mul + add + _set(variance)
+    code += _advance(cursor, F64) + _get(cursor) + _get(limit) + REPEAT_IF_LESS
+    code += number(1) + _get(variance) + number(width) + div + number(1e-5) + add + sqrt + div + _set(scale)
+    # Only the independent affine outputs are vectorized.
+    code += _get(mean) + splat + _set(means) + _get(scale) + splat + _set(scales)
+    code += _get(row) + _set(cursor) + _get(weights) + _set(w) + LOOP
+    code += _get(cursor) + _load(cursor, 0) + _get(means) + sub_pair + _get(scales) + F64X2_MUL
+    code += _load(w, 0) + F64X2_MUL + _load(w, width // 2) + F64X2_ADD + b"\xfd\x0b\x04\x00"
+    code += _advance(w, 16) + _advance(cursor, 16) + _get(cursor) + _get(limit) + REPEAT_IF_LESS
+    code += _get(limit) + _set(row) + _get(row) + _get(end) + REPEAT_IF_LESS
+    return _sized(code + b"\x0b")
+
+
 def build_simd():
     """All kernels take three i32 parameters and write to shared scratch memory."""
     functions = {f"m{i}_{o}": _projection(i, o, 3, 3) for i, o in SIMD_BATCH}
     functions.update({f"s{i}_{o}": _projection(i, o, 1, 4) for i, o in SIMD_SINGLE})
-    functions.update(scores=_attention_scores(), values=_attention_values())
+    functions.update(scores=_attention_scores(), values=_attention_values(), norm96=_layer_norm())
     count = len(functions)
     exports = _sized(b"memory") + b"\x02\x00"
     for index, name in enumerate(functions):

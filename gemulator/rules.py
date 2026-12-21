@@ -11,7 +11,6 @@ from gemulator.engine import (
     _discounted_cost,
     _eligible_noble_ids,
     _legal_take_counts,
-    _payment_for_cost,
     _reservable_cards,
     _token_counts,
     apply_action,
@@ -229,10 +228,10 @@ def _purchase_plans(actor, cards, owned, holdings, resource_variants=True):
         yield buy
         if resource_variants and holdings[-1]:
             costs = _discounted_cost(owned, cid)
-            standard = _token_counts(_payment_for_cost(holdings, costs))
-            for paid in _payments(costs, holdings):
-                if paid != standard:
-                    yield dict(buy, payment=dict(zip(TOKEN_COLORS, paid, strict=True)))
+            # _payments tries the maximum ordinary payment in each color
+            # first. That first combination is the implicit default above.
+            for paid in _payments(costs, holdings)[1:]:
+                yield dict(buy, payment=dict(zip(TOKEN_COLORS, paid, strict=True)))
 
 
 def _move_plans(game, actor, player, owned, holdings, order, distinct, buy_cards, resource_variants):
