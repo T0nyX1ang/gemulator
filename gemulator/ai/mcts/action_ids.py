@@ -2,8 +2,17 @@
 
 from gemulator.catalog import COLORS, TOKEN_COLORS
 from gemulator.compat import combinations, zip
-from gemulator.engine import _token_counts, default_payment, eligible_nobles, token_vector_code
-from gemulator.rules import _MOVE_ORDER, _take_options, iter_legal_moves, legal_moves
+from gemulator.engine import (
+    _buyable_cards,
+    _can_pass,
+    _card_totals,
+    _eligible_noble_ids,
+    _reservable_cards,
+    _token_counts,
+    default_payment,
+    token_vector_code,
+)
+from gemulator.rules import _purchase_plans, _take_options, _with_noble_choices, legal_moves
 
 
 def _counts(indices, size):
@@ -64,7 +73,7 @@ _CHOOSE_NOBLE = (_PASS + 1) * _NOBLE_CHOICES
 # All unchanged take/return combinations share the zero-delta action ID.
 _TAKE_IDS = {token_vector_code(vector): (_TAKE + index) * _NOBLE_CHOICES for index, vector in enumerate(_EXCHANGES)}
 IDLE_TAKE = _TAKE_IDS[0]
-_OTHER_MOVES = tuple(kind for kind in _MOVE_ORDER if kind != "take")
+_RESERVE_IDS = tuple((_RESERVE + slot * _RESERVE_VARIANTS) * _NOBLE_CHOICES for slot in range(15))
 INDEXED_ACTIONS = _CHOOSE_NOBLE + 3
 ACTION_ENCODING = "gemulator-turns-v1"
 # Order of the checkpoint's noble rows, expressed in BGA IDs.
@@ -100,28 +109,57 @@ def repeated_takes(view):
     return {_TAKE_IDS[delta] for _, _, delta in _take_options(view["bank"], held) if current + delta in repeated}
 
 
+def _card_slots(game, player):
+    slots = {
+        card: 4 * level + slot for level, tier in enumerate(("1", "2", "3")) for slot, card in enumerate(game["market"][tier])
+    }
+    for slot, card in enumerate(player["reserved"], 12):
+        slots[card] = slot
+    return slots
+
+
 def indexed_moves(game, nobles):
     """Keep the take prefix compact until the search actually follows an edge."""
-    player = game["players"][game["current_player"]]
-    if game["phase"] != "action" or len(eligible_nobles(game)) > 1:
+    actor = game["current_player"]
+    player = game["players"][actor]
+    owned = _card_totals(tuple(player["cards"]))[0]
+    remaining = tuple(game["nobles"])
+    if game["phase"] != "action" or len(_eligible_noble_ids(owned, remaining)) > 1:
         # A choice of noble can add followups even to a pickup.
         moves = legal_moves(game)
         return (), moves, action_indices(game, moves, nobles)
-    takes = _take_options(game["bank"], _token_counts(player["tokens"]))
-    moves = tuple(iter_legal_moves(game, order=_OTHER_MOVES))
-    actions = tuple(_TAKE_IDS[delta] for _, _, delta in takes) + action_indices(game, moves, nobles)
-    return takes, moves, actions
+    held = _token_counts(player["tokens"])
+    takes = _take_options(game["bank"], held)
+    actions = [_TAKE_IDS[delta] for _, _, delta in takes]
+    slots = _card_slots(game, player)
+    purchases = _purchase_plans(actor, _buyable_cards(game, player), owned, held)
+    moves = list(_with_noble_choices(purchases, actor, owned, remaining))
+    if moves:
+        _append_indices(moves, nobles, player, slots, actions)
+    # No noble choice or return can be attached to these reservations.
+    # Emit their fixed IDs directly, without decoding each new move again.
+    for card in _reservable_cards(game, player, "reserve"):
+        moves.append({"action": "reserve", "player_id": actor, "card_id": card})
+        actions.append(_RESERVE_IDS[slots[card]])
+    for level in _reservable_cards(game, player, "reserve_deck"):
+        moves.append({"action": "reserve", "player_id": actor, "level": level})
+        actions.append(_RESERVE_IDS[11 + level])
+    if not actions and _can_pass(game, player):
+        moves.append({"action": "pass", "player_id": actor})
+        actions.append(_PASS * _NOBLE_CHOICES)
+    return takes, tuple(moves), tuple(actions)
 
 
 def action_indices(game, moves, nobles):
     """Convert legal plans to unique action IDs before the policy is evaluated."""
     player = game["players"][game["current_player"]]
-    market = {
-        card: 4 * level + slot for level, tier in enumerate(("1", "2", "3")) for slot, card in enumerate(game["market"][tier])
-    }
-    reserved = {card: 12 + slot for slot, card in enumerate(player["reserved"])}
-    defaults = {}
     result = []
+    _append_indices(moves, nobles, player, _card_slots(game, player), result)
+    return tuple(result)
+
+
+def _append_indices(moves, nobles, player, slots, result):
+    defaults = {}
     for move in moves:
         kind = move["action"]
         if kind == "choose_noble":
@@ -134,7 +172,7 @@ def action_indices(game, moves, nobles):
                 break
         if kind == "buy":
             card = move["card_id"]
-            slot = reserved[card] if card in reserved else market[card]
+            slot = slots[card]
             variant = 0
             if "payment" in move:
                 if card not in defaults:
@@ -144,7 +182,7 @@ def action_indices(game, moves, nobles):
                 variant = _PAYMENT_ID[replaced]
             base = slot * _PAYMENT_COUNT + variant
         elif kind == "reserve":
-            slot = 11 + move["level"] if "level" in move else market[move["card_id"]]
+            slot = 11 + move["level"] if "level" in move else slots[move["card_id"]]
             returned = move.get("return_tokens")
             variant = next((i for i, color in enumerate(TOKEN_COLORS, 1) if returned.get(color)), 0) if returned else 0
             base = _RESERVE + slot * _RESERVE_VARIANTS + variant
@@ -161,4 +199,3 @@ def action_indices(game, moves, nobles):
         else:
             raise ValueError(f"Cannot index MCTS action {kind}.")
         result.append(base * _NOBLE_CHOICES + noble)
-    return tuple(result)

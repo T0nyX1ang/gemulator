@@ -110,7 +110,7 @@ def _check_batched_predictions(page):
         const simd = await loadSimd();
         if (!simd) throw Error('Missing SIMD kernel in generated site');
         const exports = new Set(WebAssembly.Module.exports(simd).map(item => item.name));
-        for (const name of ['m96_288', 's96_96', 's96_32', 'scores', 'values']) {
+        for (const name of ['m96_288', 's96_96', 's96_32', 'scores', 'values', 'norm96']) {
             if (!exports.has(name)) throw Error('Missing SIMD export ' + name);
         }
         const check = module => {

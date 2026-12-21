@@ -163,7 +163,7 @@ class _Position:
         self.slots = nobles
         self.takes, self.other_moves, self.actions = moves
         self.choices = []
-        self.indices = {}
+        self.indices = range(len(self.actions))
 
     def move(self, index):
         if index < len(self.takes):
@@ -179,11 +179,12 @@ class _Position:
 class _Node:
     """Shared statistics for one path of events visible to the root observer."""
 
-    __slots__ = ("actor", "edges", "visits", "edge_q", "children", "q", "n", "evaluations", "virtual", "in_flight")
+    __slots__ = ("actor", "_actions", "_edges", "visits", "edge_q", "children", "q", "n", "evaluations", "virtual", "in_flight")
 
     def __init__(self, actor):
         self.actor = actor
-        self.edges = {}
+        self._actions = ()
+        self._edges = None
         self.visits = []
         self.edge_q = []
         self.children = {}
@@ -191,18 +192,37 @@ class _Node:
         self.n = self.evaluations = self.in_flight = 0
         self.virtual = None
 
-    def policy(self, actions, priors):
+    @property
+    def edges(self):
+        # Most nodes see just one legal list. Only build the reverse mapping
+        # for root lookups or when another private hand changes that list.
+        if self._edges is None:
+            self._edges = {action: i for i, action in enumerate(self._actions)}
+        return self._edges
+
+    def bind_policy(self, position, priors):
+        actions = position.actions
         if len(priors) != len(actions):
             raise ValueError("Expected one prior per legal move.")
-        choices = []
-        for action, prior in zip(actions, priors, strict=True):
-            index = self.edges.get(action)
+        if not self.evaluations:
+            self._actions = actions
+            self.visits = [0] * len(actions)
+            self.edge_q = [0.0] * len(actions)
+        if actions == self._actions:
+            position.choices = list(enumerate(priors))
+            return
+
+        edges = self.edges
+        indices = {}
+        for local, action in enumerate(actions):
+            index = edges.get(action)
             if index is None:
-                index = self.edges[action] = len(self.visits)
+                index = edges[action] = len(self.visits)
                 self.visits.append(0)
                 self.edge_q.append(0.0)
-            choices.append((index, prior))
-        return tuple(choices)
+            position.choices.append((index, priors[local]))
+            indices[index] = local
+        position.indices = indices
 
     def reserve(self, index):
         if self.virtual is None:
@@ -227,10 +247,24 @@ class _Node:
         visits = self.n + self.evaluations - 1 + self.in_flight
         explore = settings.cpuct * math.sqrt(visits)
         explore_fpu = settings.cpuct * math.sqrt(visits + 1e-8)
-        forced = settings.forced_playouts_k * iteration
         best, highest = 0, -math.inf
         counts, values, virtual = self.visits, self.edge_q, self.virtual
         best_unvisited = -math.inf
+        if not force and virtual is None:
+            for i, prior in choices:
+                count = counts[i]
+                if count:
+                    urgency = values[i] + explore * prior / (count + 1)
+                elif prior > best_unvisited:
+                    best_unvisited = prior
+                    urgency = fpu + explore_fpu * prior
+                else:
+                    continue
+                if urgency > highest:
+                    best, highest = i, urgency
+            return best
+
+        forced = settings.forced_playouts_k * iteration
         for i, prior in choices:
             count = counts[i]
             if virtual is not None and i in virtual:
@@ -327,8 +361,7 @@ class MCTSSearch:
             values = value, -value
         if noise:
             priors = self._noise(priors)
-        position.choices.extend(node.policy(position.actions, priors))
-        position.indices = {index: i for i, (index, _) in enumerate(position.choices)}
+        node.bind_policy(position, priors)
         self._positions[key] = position
         node.evaluations += 1
         node.update_value(values)
@@ -376,9 +409,10 @@ class MCTSSearch:
             path.append((node, edge))
             child = children.get(edge)
             if child is None:
-                move = position.move(position.indices[edge])
+                local = position.indices[edge]
+                move = position.move(local)
                 board, revealed = self._transition(board, move, seed, observer)
-                action = position.actions[position.indices[edge]]
+                action = position.actions[local]
                 key = action, revealed
                 child = node.children.get(key)
                 if child is None:
@@ -522,7 +556,9 @@ class MCTSSearch:
         visits_by_world = [minimum // len(seeds) + int(slot < minimum % len(seeds)) for slot in range(len(seeds))]
         predict_batch = getattr(self.model, "predict_batch", None)
         batch_size = self.settings.leaf_batch_size
-        pending = {} if predict_batch is not None and batch_size > 1 else None
+        # MicroPython dict order depends on node addresses. Back up leaves in
+        # selection order so allocator changes cannot perturb floating sums.
+        pending = OrderedDict() if predict_batch is not None and batch_size > 1 else None
         allowed_ids = set()
         first_position = None
         try:
