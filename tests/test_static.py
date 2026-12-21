@@ -20,7 +20,7 @@ from gemulator.catalog import COLORS
 from gemulator.engine import new_game
 from gemulator.rules import legal_moves
 from serve_static import StaticHandler, StaticServer
-from tests.scenarios import crowded_game, give_tokens, mixed_reservation_position
+from tests.scenarios import crowded_game, give_tokens, grant, mixed_reservation_position
 from tests.test_checkmate import _two_turn_game
 
 
@@ -765,13 +765,13 @@ def _check_game(page, address):
         full["bank"][color] = 2
     full["players"][1]["reserved"].append(full["decks"]["2"].pop())
     full.pop("log")
-    import_full = """async (initial) => {
+    import_full = """async ({initial, actions = []}) => {
         const s = await Gemulator.getState();
-        const record = {schema:'gemulator-record-3', initial, actions:[], controllers:['human','ai'], ai_levels:['standard','standard']};
+        const record = {schema:'gemulator-record-3', initial, actions, controllers:['human','ai'], ai_levels:['standard','standard']};
         const next = await Gemulator.request('/api/record/import', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
         acceptState(next, {handoff:false});
     }"""
-    page.evaluate(import_full, full)
+    page.evaluate(import_full, {"initial": full})
     taken = {"white": 1, "green": 1, "red": 1}
     stock, players = page.evaluate("[state.bank, state.players.map(player => player.tokens)]")
     return_gold = page.locator('#action-body [data-return-color="gold"]')
@@ -815,7 +815,7 @@ def _check_game(page, address):
         assert page.evaluate("state.bank") == {
             color: count - taken.get(color, 0) + returned.get(color, 0) for color, count in stock.items()
         }
-    page.evaluate(import_full, full)
+    page.evaluate(import_full, {"initial": full})
 
     deck_button = page.locator('#market .deck[data-level="3"]')
     card_dialog = page.locator("#card-dialog")
@@ -933,6 +933,43 @@ def _check_game(page, address):
     assert page.locator("#replay-operation").inner_text() == opening_summary
     page.locator("#replay-prev").click()
     page.wait_for_function("!replay.stage && replay.step === 0 && !replay.loading")
+    page.locator("#replay-exit").click()
+
+    # Only finished games allow log jumps. Both links use 01, but the next decision differs.
+    finished = new_game(seed=15)
+    finished.pop("log")
+    give_tokens(finished, 0, dict.fromkeys(COLORS, 2))
+    give_tokens(finished, 1, {"red": 2, "gold": 2})
+    for cid in ("c73", "c80", "c85"):
+        grant(finished, 1, cid)
+    finished["decks"]["1"].remove("c07")
+    finished["players"][1]["reserved"].append("c07")
+    actions = [
+        {"action": "reserve", "level": 3},
+        {"action": "return_tokens", "tokens": {"blue": 1}},
+        {"action": "buy", "card_id": "c07"},
+    ]
+    page.evaluate(import_full, {"initial": finished, "actions": actions})
+    opening_link = log_entry.locator('[data-replay-part="opening"]')
+    return_link = log_entry.locator('[data-replay-part="return"]')
+    opening_link.click()
+    page.wait_for_function("replay?.stage === 'return' && replay.step === 1 && replay.analysisStatus === 'ready'")
+    assert opening_link.get_attribute("aria-current") == "step"
+    assert page.locator("#replay-operation").inner_text() == opening_summary
+    assert page.evaluate("state.phase === 'return_tokens' && state.players[0].tokens.blue === 2")
+    assert player_row.inner_text().startswith(f"{name}：归还 蓝宝石 x1")
+    assert best_row.inner_text().startswith("AI 建议：归还 ")
+    assert player_row.locator(".replay-move-score").is_visible()
+    return_link.click()
+    page.wait_for_function("!replay.stage && replay.step === 1 && !replay.loading && replay.analysisStatus === 'ready'")
+    assert return_link.get_attribute("aria-current") == "step"
+    assert page.locator("#replay-operation").inner_text() == return_summary
+    assert page.evaluate("state.players[0].tokens.blue === 1 && state.current_player === 1 && replay.analysis.actor === 1")
+    assert player_row.inner_text().startswith("玩家二：购买 c07")
+    assert player_row.locator(".replay-move-score").is_visible()
+    opening_link.click()
+    page.wait_for_function("replay.stage === 'return' && !replay.loading")
+    assert page.locator("#replay-operation").inner_text() == opening_summary
     page.locator("#replay-exit").click()
 
     report = page.evaluate(
