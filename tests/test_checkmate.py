@@ -861,5 +861,10 @@ class WinningMoveTests(unittest.TestCase):
         self.assertEqual(replay["recommendation"]["checkmate_depth"], 1)
         self.assertEqual(decision.action["card_id"], "c07")
         self.assertEqual(decision.stats["mcts_score"], 80.0)
+        self.assertNotIn("comparison", decision.stats)
+        alternative = replay["alternatives"][0]
+        self.assertNotEqual(alternative["action"], replay["recommendation"]["action"])
+        self.assertTrue(alternative["forced_win"])
+        self.assertEqual(alternative["score"], 100.0)
         self.assertTrue(replay["actual_operation"]["forced_win"])
         self.assertEqual(replay["actual_operation"]["score"], 100.0)

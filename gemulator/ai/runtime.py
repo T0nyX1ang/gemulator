@@ -319,10 +319,33 @@ def _actual(actual, known, board, ratings, checkmate_depths, played_options=None
     return result
 
 
-def _return_step(item, view):
-    _, move = reservation_parts(item["action"])
+def _replay_move(item, board, *, returning=False):
+    move = item["action"]
+    if returning:
+        _, move = reservation_parts(move)
+    text = describe(move, board)
+    for step in item.get("followups", ()):
+        if step["action"] == "choose_noble":
+            text += "，" + describe(step, board)
     fields = ("q", "score", "win_probability", "visits", "forced_win", "forced_loss", "checkmate_depth", "followups")
-    return dict({key: item[key] for key in fields if key in item}, action=move, explanation=describe(move, view))
+    return dict({key: item[key] for key in fields if key in item}, action=move, explanation=text)
+
+
+def _replay_alternatives(options, board, *, returning=False):
+    if not options or options[0]["score"] is None:
+        return []
+    # Round to the same precision as action scores so the boundary stays inclusive.
+    minimum = round(options[0]["score"] - 2.0, 2)
+    alternatives = []
+    for item in options[1:]:
+        if not item["visits"] and not item.get("forced_win"):
+            continue
+        if item["score"] is None or item["score"] < minimum:
+            continue
+        alternatives.append(_replay_move(item, board, returning=returning))
+        if len(alternatives) == 2:
+            break
+    return alternatives
 
 
 def _reservation_reveal(opening, board, view):
@@ -354,6 +377,7 @@ def analyze_position_steps(
         "take_options": [],
         "actual_operation": None,
         "recommendation": None,
+        "alternatives": [],
         "stats": stats,
     }
     if view["phase"] == "finished":
@@ -455,13 +479,10 @@ def analyze_position_steps(
             item["return_options"] = returns[index]
 
     if ranked:
-        best = _entry(ratings[ranked[0]]["action"], ratings[ranked[0]], root_depths.get(ranked[0]))
-        adaptive = deferred and best["action"]["action"] == "reserve" and ranked[0] in checkmate_depths
-        result["recommendation"] = dict(
-            best,
-            explanation=explain_action(best["action"], board),
-            adaptive_return=adaptive,
-        )
+        best = _replay_move(result["actions"][0], board)
+        best["adaptive_return"] = deferred and best["action"]["action"] == "reserve" and ranked[0] in checkmate_depths
+        result["recommendation"] = best
+        result["alternatives"] = _replay_alternatives(result["actions"], board)
     else:
         result["status"] = "limited"
     stats["value"] = result["recommendation"]["score"] if result["recommendation"] else None
@@ -513,8 +534,9 @@ def analyze_position_steps(
             best_return = result["return_options"][0]
             return_proof = {"status": CHECKMATE} if best_return.get("forced_win") else None
             result["return_decision"] = {
-                "actual": _return_step(played, return_view),
-                "recommendation": _return_step(best_return, return_view),
+                "actual": _replay_move(played, return_view, returning=True),
+                "recommendation": _replay_move(best_return, return_view, returning=True),
+                "alternatives": _replay_alternatives(result["return_options"], return_view, returning=True),
                 "revealed_card": _reservation_reveal(plan, board, return_view),
                 "win_rate": _win_rate(return_view, return_value, attack=return_proof, forced_loss=forced_loss),
             }

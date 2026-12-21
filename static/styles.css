@@ -2695,6 +2695,11 @@ select:focus-visible {
 
 #ai-last-decision {
   white-space: pre-line;
+  font-weight: 600;
+}
+
+#ai-last-effects {
+  margin-top: 2px;
 }
 
 .replay-move-metric {

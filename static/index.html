@@ -227,6 +227,8 @@
           <div id="replay-moves" class="replay-moves" role="status" aria-live="polite" hidden>
             <p id="replay-actual" class="replay-move" hidden></p>
             <p id="replay-score-best" class="replay-move" hidden></p>
+            <p class="replay-move replay-alternative" hidden></p>
+            <p class="replay-move replay-alternative" hidden></p>
             <p id="replay-move-note" class="replay-score-note" hidden></p>
           </div>
           <div id="replay-score-result" hidden>
@@ -288,6 +290,7 @@
             <span>最近一手的思路</span><small id="ai-last-stats"></small>
           </summary>
           <p id="ai-last-decision"></p>
+          <p id="ai-last-effects" hidden></p>
         </details>
       </section>
       <div id="game" class="game-layout" aria-busy="true">
