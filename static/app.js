@@ -1345,11 +1345,11 @@ async function seekReplay(step, { stage = null, keepPlaying = false } = {}) {
   }
 }
 
-async function enterReplay(step = 0) {
+async function enterReplay(step = 0, stage = null) {
   if (busy || !liveState) return;
   if (replay) {
-    if (replay.preparing) replay.target = step;
-    else await seekReplay(step);
+    if (replay.preparing) replay.target = { step, stage };
+    else await seekReplay(step, { stage });
     if (replay && !replay.loading)
       $("#replay-toolbar").scrollIntoView({ block: "start" });
     return;
@@ -1358,7 +1358,7 @@ async function enterReplay(step = 0) {
   resetActionSelection();
   replay = {
     step: 0,
-    target: step,
+    target: { step, stage },
     preparing: true,
     viewer: null,
     gameId: liveState.id,
@@ -1397,7 +1397,7 @@ async function enterReplay(step = 0) {
     }
     if (replay === context) {
       replay.preparing = false;
-      await seekReplay(replay.target);
+      await seekReplay(replay.target.step, { stage: replay.target.stage });
       if (replay === context && !replay.loading)
         $("#replay-toolbar").scrollIntoView({ block: "start" });
     }
@@ -2017,7 +2017,11 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (button.dataset.replayStep !== undefined) {
-    if (liveState?.phase === "finished") enterReplay(Number(button.dataset.replayStep));
+    if (liveState?.phase === "finished") {
+      // Log links show the position after the clicked action, before the next decision.
+      const stage = button.dataset.replayPart === "opening" ? "return" : null;
+      enterReplay(Number(button.dataset.replayStep), stage);
+    }
     return;
   }
   if (button.id === "replay-exit") {
