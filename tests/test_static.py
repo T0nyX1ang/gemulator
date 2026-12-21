@@ -420,11 +420,14 @@ def _check_purchase(page):
             game["market"]["1"].remove("c17")
             game["players"][0]["reserved"].append("c17")
         game.pop("log")
-        page.evaluate("""async initial => {
+        page.evaluate(
+            """async initial => {
             const record = {schema:'gemulator-record-3', initial, actions:[], controllers:['human','ai'], ai_levels:['fast','fast']};
             const updated = await api('/api/record/import', {method:'POST', body:JSON.stringify({revision:state.revision, record})});
             acceptState(updated, {handoff:false});
-        }""", game)
+        }""",
+            game,
+        )
 
     def begin_purchase(card):
         card.click()
@@ -432,7 +435,9 @@ def _check_purchase(page):
         page.locator("#card-dialog").get_by_role("button", name="选择支付宝石", exact=True).click()
         assert not page.locator("#card-dialog").is_visible()
         assert card.evaluate("el => el.classList.contains('is-purchase-selected')")
-        assert card.evaluate("el => getComputedStyle(el, '::before').borderRightColor === getComputedStyle(el, '::before').borderTopColor")
+        assert card.evaluate(
+            "el => getComputedStyle(el, '::before').borderRightColor === getComputedStyle(el, '::before').borderTopColor"
+        )
 
     def check_payment(**paid):
         amounts = page.locator("#action-body [data-payment-color]").evaluate_all("""buttons => Object.fromEntries(
@@ -788,7 +793,10 @@ def _check_game(page, address):
         return_confirm.click()
         page.wait_for_function("!busy && state.current_player === 1 && state.history_length === 1")
         assert page.evaluate("state.log[1].action") == {
-            "action": "take", "player_id": 0, "tokens": taken, "return_tokens": returned,
+            "action": "take",
+            "player_id": 0,
+            "tokens": taken,
+            "return_tokens": returned,
         }
         assert page.evaluate("state.bank") == {
             color: count - taken.get(color, 0) + returned.get(color, 0) for color, count in stock.items()
