@@ -88,10 +88,10 @@ def checked_output(output):
     return output
 
 
-# Assemble the FP64 SIMD kernel at build time without a WebAssembly toolchain.
+# Assemble mixed-precision SIMD kernels without a WebAssembly toolchain.
 SIMD_BATCH = ((96, 96), (96, 288), (288, 96))
 SIMD_SINGLE = ((50, 96), (29, 96), (11, 96), (96, 96), (96, 48), (96, 32), (134, 32), (102, 32))
-F64 = 8
+F32, F64 = 4, 8
 HEAD_WIDTH = 24
 QKV_STRIDE = 3 * 96 * F64
 
@@ -135,52 +135,64 @@ ADD, MUL = b"\x6a", b"\x6c"
 LOOP = b"\x03\x40"
 REPEAT_IF_LESS = b"\x49\x0d\x00\x0b"  # i32.lt_u, br_if 0, end
 F64X2_MUL, F64X2_ADD = b"\xfd\xf2\x01", b"\xfd\xf0\x01"
+F32X4_MUL, F32X4_ADD = b"\xfd\xe6\x01", b"\xfd\xe4\x01"
 
 
-def _projection(inputs, outputs, rows, pairs):
+def _projection(inputs, outputs, *, batch):
+    # Batch tiles are 3 x 12 (f32x4), single-vector tiles are 1 x 8 (f64x2).
+    if batch:
+        rows, vectors, size = 3, 3, F32
+        splat, mul, add = b"\xfd\x09\x02", F32X4_MUL, F32X4_ADD
+    else:
+        rows, vectors, size = 1, 4, F64
+        splat, mul, add = b"\xfd\x0a\x03", F64X2_MUL, F64X2_ADD
     # Three i32 arguments followed by six i32 locals. All offsets are bytes.
     weights, count, output, column, src, dst, cursor, tile_end, src_end = range(9)
     first_acc = 9
-    tile_bytes = pairs * 2 * F64
-    scalar = first_acc + rows * pairs
+    tile_bytes = vectors * 16
+    scalar = first_acc + rows * vectors
     vector = scalar + 1
-    code = bytearray(b"\x02\x06\x7f" + _leb(rows * pairs + 1 + pairs) + b"\x7b")
+    code = bytearray(b"\x02\x06\x7f" + _leb(rows * vectors + 1 + vectors) + b"\x7b")
 
-    def acc(row, pair):
-        return first_acc + row * pairs + pair
+    def acc(row, lane):
+        return first_acc + row * vectors + lane
 
     # Each packed tile starts with its biases.
-    code += _get(count) + _const(inputs * F64) + MUL + _set(src_end)
+    code += _get(count) + _const(inputs * size) + MUL + _set(src_end)
     code += LOOP
     code += _get(weights) + _const((inputs + 1) * tile_bytes) + ADD + _set(tile_end)
     code += _const(0) + _set(src) + _get(output) + _get(column) + ADD + _set(dst)
 
     # The caller reserves space for a partial last tile.
     code += LOOP
-    for pair in range(pairs):
+    for lane in range(vectors):
+        initial = b"\xfd\x0c" + bytes(16) if batch else _load(weights, lane)
         for row in range(rows):
-            code += _load(weights, pair) + _set(acc(row, pair))
+            code += initial + _set(acc(row, lane))
     code += _get(weights) + _const(tile_bytes) + ADD + _set(cursor)
 
-    # Keep the JS dot product order in both lanes, with separate mul and add.
+    # Preserve input order and separate multiply/add (no relaxed SIMD FMA).
     code += LOOP
-    for pair in range(pairs):
-        code += _load(cursor, pair) + _set(vector + pair)
+    for lane in range(vectors):
+        code += _load(cursor, lane) + _set(vector + lane)
     for row in range(rows):
-        code += _get(src) + b"\xfd\x0a\x03" + _leb(row * inputs * F64) + _set(scalar)  # v128.load64_splat
-        for pair in range(pairs):
-            index = acc(row, pair)
-            code += _get(index) + _get(vector + pair) + _get(scalar) + F64X2_MUL + F64X2_ADD + _set(index)
-    code += _advance(src, F64) + _advance(cursor, tile_bytes) + _get(cursor) + _get(tile_end) + REPEAT_IF_LESS
+        code += _get(src) + splat + _leb(row * inputs * size) + _set(scalar)
+        for lane in range(vectors):
+            index = acc(row, lane)
+            code += _get(index) + _get(vector + lane) + _get(scalar) + mul + add + _set(index)
+    code += _advance(src, size) + _advance(cursor, tile_bytes) + _get(cursor) + _get(tile_end) + REPEAT_IF_LESS
 
     for row in range(rows):
-        for pair in range(pairs):
-            offset = (row * outputs + 2 * pair) * F64
-            code += _get(dst) + _get(acc(row, pair)) + b"\xfd\x0b\x04" + _leb(offset)  # v128.store
-    code += _advance(dst, rows * outputs * F64) + _advance(src, (rows - 1) * inputs * F64)
+        for lane in range(vectors):
+            offset = row * outputs * size + lane * 16
+            code += _get(dst) + _get(acc(row, lane))
+            if batch:
+                code += _load(weights, lane) + add  # NumPy applies bias after the FP32 dot product.
+            code += b"\xfd\x0b\x04" + _leb(offset)  # v128.store
+    code += _advance(dst, rows * outputs * size) + _advance(src, (rows - 1) * inputs * size)
     code += _get(src) + _get(src_end) + REPEAT_IF_LESS
     code += _get(tile_end) + _set(weights) + _advance(column, tile_bytes)
-    code += _get(column) + _const(outputs * F64) + REPEAT_IF_LESS
+    code += _get(column) + _const(outputs * size) + REPEAT_IF_LESS
     return _sized(code + b"\x0b")
 
 
@@ -253,8 +265,8 @@ def _layer_norm():
 
 def build_simd():
     """All kernels take three i32 parameters and write to shared scratch memory."""
-    functions = {f"m{i}_{o}": _projection(i, o, 3, 3) for i, o in SIMD_BATCH}
-    functions.update({f"s{i}_{o}": _projection(i, o, 1, 4) for i, o in SIMD_SINGLE})
+    functions = {f"f32_{i}_{o}": _projection(i, o, batch=True) for i, o in SIMD_BATCH}
+    functions.update({f"s{i}_{o}": _projection(i, o, batch=False) for i, o in SIMD_SINGLE})
     functions.update(scores=_attention_scores(), values=_attention_values(), norm96=_layer_norm())
     count = len(functions)
     exports = _sized(b"memory") + b"\x02\x00"
