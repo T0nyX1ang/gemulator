@@ -213,6 +213,20 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         options[0]["score"] = None
         self.assertEqual(_replay_alternatives(options, game), [])
 
+    def test_replay_alternatives_distinguish_proofs_from_search_scores(self):
+        game = new_game(seed=42)
+        best, estimate, proof = legal_moves(game)[:3]
+        options = [
+            {"action": best, "score": 100.0, "visits": 20, "forced_win": True},
+            {"action": estimate, "score": 100.0, "visits": 10},
+            {"action": proof, "score": 100.0, "visits": 0, "forced_win": True},
+        ]
+        self.assertEqual(_replay_alternatives(options[:2], game), [])
+        (alternative,) = _replay_alternatives(options, game)
+        self.assertEqual(alternative["action"], proof)
+        losses = [{"action": move, "score": -100.0, "visits": 10} for move in (best, estimate)]
+        self.assertEqual(_replay_alternatives(losses, game), [])
+
     def test_replay_ranks_targets_then_searches_the_return_with_a_full_budget(self):
         game = new_game(seed=53)
         give_tokens(game, 0, dict.fromkeys(COLORS, 2))

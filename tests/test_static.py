@@ -712,6 +712,8 @@ def _check_game(page, address):
     scored = [item for item in analysis["actions"] if item.get("forced_win")]
     assert len(scored) == len(proof["proven_actions"])
     assert all(item["score"] == 100 for item in scored)
+    assert alternatives.count() == min(2, len(scored) - 1)
+    assert all(item.get("forced_win") for item in analysis["alternatives"])
     evidence = page.locator("#replay-checkmate-evidence")
     assert evidence.is_visible() and evidence.get_attribute("open") is None
     assert page.locator("#replay-checkmate-summary").is_hidden()
@@ -747,6 +749,7 @@ def _check_game(page, address):
     page.wait_for_function("replay?.step === 1 && replay.analysisStatus === 'ready'")
     assert page.evaluate("replay.analysis.win_rate") == analysis["win_rate"]
     assert "玩家一 0.0%" in page.locator("#win-rate-result").inner_text()
+    assert alternatives.count() == 0
     for row in (player_row, best_row):
         assert row.is_visible() and "评分 -100.0" in row.inner_text()
         assert row.locator(".replay-move-win-rate").inner_text() == "胜率 0.0%"
