@@ -137,12 +137,23 @@ def _check_batched_predictions(page):
         const simd = await loadSimd();
         if (!simd) throw Error('Missing SIMD kernel in generated site');
         const exports = new Set(WebAssembly.Module.exports(simd).map(item => item.name));
-        for (const name of ['s96_96', 's96_32', 'scores', 'values', 'norm96']) {
+        for (const name of ['s96_96', 's96_32', 'scores', 'values', 'norm96', 'gelu']) {
             if (!exports.has(name)) throw Error('Missing SIMD export ' + name);
+        }
+        const kernel = new WebAssembly.Instance(simd).exports;
+        // Include both saturated tails and verify that adjacent rows are untouched.
+        const activation = new Float64Array(kernel.memory.buffer, 0, 3 * 288 + 4);
+        activation.fill(123);
+        const batch = activation.subarray(2, -2);
+        for (let i = 0; i < batch.length; i++) batch[i] = (i - batch.length / 2) / 24;
+        const expectedGelu = batch.map(x => 0.5 * x * (1 + Math.tanh(0.7978845608028654 * (x + 0.044715 * x * x * x))));
+        kernel.gelu(batch.byteOffset, batch.length, 0);
+        if (!batch.every((x, i) => Math.abs(x - expectedGelu[i]) <= 1e-13) ||
+            activation[1] !== 123 || activation[activation.length - 2] !== 123) {
+            throw Error('Incorrect in-place FP64 GELU');
         }
         // Four rows exercise one full tile and one partial tile. Independently
         // round every multiply and add to detect FMA or a bias-first kernel.
-        const kernel = new WebAssembly.Instance(simd).exports;
         const heap = new Float32Array(kernel.memory.buffer);
         for (const [width, outputs] of [[96,96], [96,288], [288,96]]) {
             const weights = 6 * width;
