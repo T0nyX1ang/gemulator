@@ -44,7 +44,9 @@ uv run --no-dev python serve_static.py
 
 发布 `dist/static/` 的内容即可，或使用 `dist/static.zip`。静态版在浏览器工作线程里用 MicroPython 执行规则和搜索，用 JavaScript 展开特征并执行模型推理。每个推理线程首次计算时从 Python 接收一次牌库、贵族和动作特征表，后续只传行动方可见的局面信息和合法动作编号。对手的盲预留只显示等级。可用 `build_static.py --ai-model 路径` 更换打包权重。
 
-打包时自动生成 `simd.wasm`，无需额外安装编译器。静态版默认使用 WebAssembly SIMD 混合精度推理。批量矩阵投影使用四通道 FP32，先完成点积再加偏置，乘加分开计算。单向量投影、层归一化、注意力、GELU、策略头和价值头保留 FP64。浏览器不支持 SIMD 或内核加载失败时，自动回退到 JavaScript FP64。两条路径都支持每批最多 8 个局面，浮点舍入差异可能影响评分非常接近的候选动作。运行 MicroPython 仍需浏览器支持基础 WebAssembly。
+打包时自动生成 `simd.wasm`，无需额外安装编译器。静态版默认使用 WebAssembly SIMD 混合精度推理。批量矩阵投影使用四通道 FP32，先完成点积再加偏置，乘加分开计算。单向量投影、层归一化、注意力、GELU、策略头和价值头保留 FP64。Transformer 前馈层的 GELU 使用双通道 FP64 SIMD 在原缓冲区内计算，通过多项式近似指数函数。实体编码器和价值头的 GELU 仍使用 `Math.tanh`。
+
+浏览器不支持 SIMD 或内核加载失败时，自动回退到 JavaScript FP64。两条路径都支持每批最多 8 个局面，浮点舍入和近似计算的差异可能影响评分非常接近的候选动作。运行 MicroPython 仍需浏览器支持基础 WebAssembly。
 
 ## AI 对战与复盘
 

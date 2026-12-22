@@ -183,7 +183,22 @@ function createSimd(module) {
     result.set(vector);
     return true;
   }
-  return { project, attend };
+
+  function activateBatch(rows) {
+    if (disabled || lastBatch !== rows || !kernel.gelu || !rows.length) return false;
+    const count = rows.length * stride;
+    try {
+      kernel.gelu(output * bytes, count, 0);
+      return true;
+    } catch (error) {
+      if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+      // Restore the untouched projection before retrying a partial in-place activation.
+      heap.set(heap32.subarray(output, output + count), output);
+      disabled = true;
+      return false;
+    }
+  }
+  return { project, attend, activateBatch };
 }
 
 function linearMany(matrix, sources, norm = null, scratch = null) {
@@ -409,7 +424,7 @@ function createEntityContext(read, affine, simd) {
       const attended = linearMany(block.project, queries);
       attended.forEach((vector, i) => addResidual(vector, rows[active[i]]));
       const expanded = linearMany(block.expand, attended, block.norm2, scratch);
-      expanded.forEach(activate);
+      if (!simd?.activateBatch(expanded)) expanded.forEach(activate);
       const updated = linearMany(block.contract, expanded);
       updated.forEach((vector, i) => { rows[active[i]] = addResidual(vector, attended[i]); });
     }

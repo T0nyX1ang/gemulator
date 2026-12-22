@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import shutil
 import struct
@@ -263,11 +264,43 @@ def _layer_norm():
     return _sized(code + b"\x0b")
 
 
+def _gelu():
+    """Apply GELU in place to pairs of FP64 values in the expanded FFN rows."""
+    ptr, count, _, end, x, y, exp = range(7)
+    code = bytearray(b"\x02\x01\x7f\x03\x7b")  # one i32 local and three v128
+    div, minimum, maximum = b"\xfd\xf3\x01", b"\xfd\xf4\x01", b"\xfd\xf5\x01"
+
+    def pair(value):
+        return b"\xfd\x0c" + struct.pack("<dd", value, value)
+
+    # GELU(x) = x / (1 + exp(-2 * sqrt(2/pi) * (x + 0.044715*x^3))).
+    # Each nonempty row is 288 doubles, so no partial vector is needed.
+    code += _get(ptr) + _get(count) + _const(F64) + MUL + ADD + _set(end) + LOOP
+    code += _load(ptr, 0) + _set(x)
+    code += _get(x) + pair(0.044715) + _get(x) + F64X2_MUL
+    code += _get(x) + F64X2_MUL + _get(x) + F64X2_MUL + F64X2_ADD
+    code += pair(-2 * 0.7978845608028654) + F64X2_MUL
+    # Saturate the tails and approximate exp(y/64) on [-0.625, 0.625]
+    # with a degree-ten Taylor polynomial, then square six times.
+    code += pair(40) + minimum + pair(-40) + maximum
+    code += pair(1 / 64) + F64X2_MUL + _set(y)
+    code += pair(1 / math.factorial(10))
+    for power in range(9, -1, -1):
+        code += _get(y) + F64X2_MUL + pair(1 / math.factorial(power)) + F64X2_ADD
+    code += _set(exp)
+    for _ in range(6):
+        code += _get(exp) + _get(exp) + F64X2_MUL + _set(exp)
+    code += _get(ptr) + _get(x) + pair(1) + _get(exp) + F64X2_ADD + div
+    code += b"\xfd\x0b\x04\x00" + _advance(ptr, 16)
+    code += _get(ptr) + _get(end) + REPEAT_IF_LESS
+    return _sized(code + b"\x0b")
+
+
 def build_simd():
     """All kernels take three i32 parameters and write to shared scratch memory."""
     functions = {f"f32_{i}_{o}": _projection(i, o, batch=True) for i, o in SIMD_BATCH}
     functions.update({f"s{i}_{o}": _projection(i, o, batch=False) for i, o in SIMD_SINGLE})
-    functions.update(scores=_attention_scores(), values=_attention_values(), norm96=_layer_norm())
+    functions.update(scores=_attention_scores(), values=_attention_values(), norm96=_layer_norm(), gelu=_gelu())
     count = len(functions)
     exports = _sized(b"memory") + b"\x02\x00"
     for index, name in enumerate(functions):
