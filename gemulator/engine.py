@@ -355,7 +355,7 @@ def _resolve_turn(game, record_log=True):
     _finish_turn(game, record_log)
 
 
-def _simulation_copy(original, action):
+def _simulation_copy(original, action=None):
     """Copy the components touched by a simulated action.
 
     Search never consumes earlier log entries. Real actions retain the full
@@ -373,6 +373,8 @@ def _simulation_copy(original, action):
         nobles=original["nobles"].copy(),
         log=[],
     )
+    if action is None:
+        return game
     kind = action.get("action")
     if kind in ("buy", "reserve"):
         cid = action.get("card_id")
@@ -416,6 +418,22 @@ def _take_history(before, after, kind):
     # Cards and nobles are unchanged, and the two hands determine the bank.
     position = [actor, token_vector_code(held), token_vector_code(other)]
     return history + [position] if history.count(position) < 2 else history
+
+
+def _advance_generated_take(original, taken, returned):
+    """Only for complete, already legal take rows emitted by indexed_moves."""
+    game = _simulation_copy(original)
+    held = game["players"][game["current_player"]]["tokens"]
+    bank = game["bank"]
+    for color, count in taken.items():
+        held[color] += count
+        bank[color] -= count
+    if returned is not None:
+        for color, count in returned.items():
+            held[color] -= count
+            bank[color] += count
+    _resolve_turn(game, False)
+    return _finish_action(original, game, "take", taken == returned)
 
 
 def apply_action(original, action, *, simulate=False, record_log=True):
@@ -530,6 +548,10 @@ def apply_action(original, action, *, simulate=False, record_log=True):
         _resolve_turn(game, record_log)
     else:
         raise RuleError("当前不能执行这项操作。")
+    return _finish_action(original, game, kind, idle_take)
+
+
+def _finish_action(original, game, kind, idle_take):
     # Count completed turns only. A reservation or a noble visit still makes progress.
     if idle_take and game["phase"] == "action" and game["nobles"] == original["nobles"]:
         game["idle_takes"] = original.get("idle_takes", 0) + 1

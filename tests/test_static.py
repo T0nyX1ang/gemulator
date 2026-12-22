@@ -13,9 +13,10 @@ from threading import Thread
 from urllib.parse import urlsplit
 
 from build_static import ROOT, build
-from gemulator.ai.backend.browser import _CARD_TABLE, _entity_request, _policy_request
+from gemulator.ai.backend.browser import _entity_request, _feature_tables, _policy_request
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.board import encode_entity_board, entity_inputs, noble_entities
+from gemulator.ai.mcts.features import _layout, target_entity, variant_entity
 from gemulator.catalog import COLORS
 from gemulator.engine import new_game
 from gemulator.rules import legal_moves
@@ -79,8 +80,31 @@ def _check_return(page, stock, players, selected, taken=None):
     assert seats == [[held, f"{sum(held.values())} / 10"], [players[1], f"{sum(players[1].values())} / 10"]]
 
 
+def _full_policy(actions, nobles):
+    groups, variants = _layout(actions)
+    targets = [(kind, target, target_entity(target)) for kind, group in groups for target, _ in group]
+    options = [
+        (kind, target, [(leaf, variant_entity(actions[leaf], nobles)) for leaf in leaves]) for kind, target, leaves in variants
+    ]
+    return json.dumps((len(actions), groups, options, targets))
+
+
 def _check_batched_predictions(page):
-    games = [new_game(seed=i) for i in range(6)] + [mixed_reservation_position(), crowded_game(0)]
+    returning = crowded_game(1, nobles=False)
+    give_tokens(returning, 1, {"gold": 1})
+    returning["phase"] = "return_tokens"
+    choosing = crowded_game(0)
+    choosing["phase"] = "choose_noble"
+    depleted = new_game(seed=8)
+    depleted["players"][0]["cards"].extend(depleted["decks"]["3"])
+    depleted["decks"]["3"].clear()
+    games = [new_game(seed=i) for i in range(3)] + [
+        returning,
+        choosing,
+        depleted,
+        mixed_reservation_position(),
+        crowded_game(0),
+    ]
     inputs = []
     for game in games:
         slots = noble_slots(game)
@@ -88,25 +112,28 @@ def _check_batched_predictions(page):
         nobles = noble_entities(game, slots)
         state = encode_entity_board(game)
         entities = json.dumps(entity_inputs(state))
-        compact = _entity_request(state)
-        inputs.append((_policy_request(actions, nobles), entities, compact))
+        compact = _entity_request(game)
+        inputs.append((_policy_request(actions, nobles), entities, compact, _full_policy(actions, nobles)))
     # Same board, different legal actions.
-    inputs.append((_policy_request(actions[:1], nobles), entities, compact))
+    inputs.append((_policy_request(actions[:1], nobles), entities, compact, _full_policy(actions[:1], nobles)))
     assert page.evaluate(
         """async ([inputs, table]) => {
-        const {createPredictor, expandEntities, loadSimd} = await import('./inference.mjs');
+        const {createPredictor, loadSimd} = await import('./inference.mjs');
+        const {createFeatures} = await import('./features.mjs');
+        const encoder = createFeatures(table);
         const identical = (a, b) => Array.isArray(a)
             ? a.length === b.length && a.every((x, i) => identical(x, b[i]))
             : Object.is(a, b);
-        for (const [, full, compact] of inputs) {
-            if (!identical(JSON.parse(full), expandEntities(JSON.parse(compact), table))) {
+        for (const [request, full, compact, policy] of inputs) {
+            if (!identical(JSON.parse(full), encoder.board(JSON.parse(compact)))) {
                 throw Error('Compact input changed a feature');
             }
+            if (!identical(JSON.parse(policy), encoder.policy(request))) throw Error('Policy layout mismatch');
         }
         const weights = await fetch('./model.bin.gz');
         const buffer = await new Response(weights.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
         const single = createPredictor(buffer);
-        const expected = inputs.map(([request, entities]) => single(request, entities));
+        const expected = inputs.map(([, entities, , policy]) => single(policy, entities));
         const simd = await loadSimd();
         if (!simd) throw Error('Missing SIMD kernel in generated site');
         const exports = new Set(WebAssembly.Module.exports(simd).map(item => item.name));
@@ -136,7 +163,7 @@ def _check_batched_predictions(page):
             }
         }
         const mixed = createPredictor(buffer, simd);
-        const reference = inputs.map(([request, entities]) => mixed(request, entities));
+        const reference = inputs.map(([, entities, , policy]) => mixed(policy, entities));
         const close = (a, b) => Array.isArray(a)
             ? a.length === b.length && a.every((x, i) => close(x, b[i]))
             : Number.isFinite(a) && Math.abs(a - b) <= 5e-6;
@@ -150,7 +177,7 @@ def _check_batched_predictions(page):
             // Vary board boundaries and order, then exercise duplicate and cached inputs.
             return [[0,1,2,3,4,5,6,7], [7,8,8,0], [6], [7,6,0,8,1]].every((indices, batch) => {
                 const suffix = batch === 3 ? ' ' : '';
-                const results = batched.batch(indices.map(i => inputs[i][0]), indices.map(i => inputs[i][2] + suffix), table);
+                const results = batched.batch(indices.map(i => inputs[i][0]), indices.map(i => inputs[i][2] + suffix), encoder);
                 return results.length === indices.length && results.every((result, i) => result === rows[indices[i]]);
             });
         };
@@ -167,7 +194,7 @@ def _check_batched_predictions(page):
         }
         return true;
     }""",
-        [inputs, _CARD_TABLE],
+        [inputs, _feature_tables()],
     )
 
 
@@ -1138,6 +1165,20 @@ def _check_game(page, address):
 
 
 class StaticSiteTests(unittest.TestCase):
+    def test_packet_hides_multiple_blind_reservations_and_deck_order(self):
+        game = mixed_reservation_position()
+        deck = game["decks"]["1"]
+        reserved = game["players"][1]["reserved"]
+        reserved.append(deck.pop())
+        before = _entity_request(game)
+        reserved[1:], deck[:2] = deck[:2], reserved[1:]
+        deck.reverse()
+        self.assertEqual(_entity_request(game), before)
+        game["current_player"] = 1
+        own = _entity_request(game)
+        reserved[1:], deck[:2] = deck[:2], reserved[1:]
+        self.assertNotEqual(_entity_request(game), own)
+
     @unittest.skipUnless(find_spec("playwright"), "Playwright is not installed.")
     def test_generated_site_in_chromium(self):
         from playwright.sync_api import sync_playwright

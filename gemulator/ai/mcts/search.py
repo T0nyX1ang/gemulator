@@ -3,10 +3,10 @@
 import math
 from collections import namedtuple
 
-from gemulator.ai.mcts.action_ids import IDLE_TAKE, action_indices, indexed_moves, noble_slots, repeated_takes
+from gemulator.ai.mcts.action_ids import IDLE_TAKE, action_indices, indexed_moves, legal_plan_key, noble_slots, repeated_takes
 from gemulator.ai.mcts.board import draw_level, position_key, prepare_draw
 from gemulator.compat import OrderedDict, Record, dataclass, perf_counter, random, zip
-from gemulator.engine import RuleError, score
+from gemulator.engine import RuleError, _advance_generated_take, score
 from gemulator.rules import _take_move, advance, describe, public_view, reservations, sample_position
 
 SIMULATIONS = {"fast": 400, "standard": 800, "strong": 1600, "extreme": 3200}
@@ -156,7 +156,7 @@ def _distribution(weights, temperature=1.0):
 class _Position:
     """Legal plans and policy for one acting-seat observation."""
 
-    __slots__ = ("board", "takes", "other_moves", "actions", "slots", "choices", "indices")
+    __slots__ = ("board", "takes", "other_moves", "actions", "slots", "choices", "indices", "by_prior")
 
     def __init__(self, board, moves, nobles):
         self.board = board
@@ -164,6 +164,7 @@ class _Position:
         self.takes, self.other_moves, self.actions = moves
         self.choices = []
         self.indices = range(len(self.actions))
+        self.by_prior = None
 
     def move(self, index):
         if index < len(self.takes):
@@ -179,7 +180,20 @@ class _Position:
 class _Node:
     """Shared statistics for one path of events visible to the root observer."""
 
-    __slots__ = ("actor", "_actions", "_edges", "visits", "edge_q", "children", "q", "n", "evaluations", "virtual", "in_flight")
+    __slots__ = (
+        "actor",
+        "_actions",
+        "_edges",
+        "visits",
+        "edge_q",
+        "children",
+        "q",
+        "n",
+        "evaluations",
+        "virtual",
+        "in_flight",
+        "_active",
+    )
 
     def __init__(self, actor):
         self.actor = actor
@@ -191,6 +205,7 @@ class _Node:
         self.q = (0.0, 0.0)
         self.n = self.evaluations = self.in_flight = 0
         self.virtual = None
+        self._active = None
 
     @property
     def edges(self):
@@ -225,6 +240,8 @@ class _Node:
         position.indices = indices
 
     def reserve(self, index):
+        if self._active is not None:
+            self._active.add(index)
         if self.virtual is None:
             self.virtual = {}
         self.virtual[index] = self.virtual.get(index, 0) + 1
@@ -242,11 +259,42 @@ class _Node:
         else:
             virtual[index] -= 1
 
-    def pick(self, settings, force, root, iteration, choices):
+    def _candidates(self, position, fpu, scale):
+        # Only unvisited edges without virtual loss share the same FPU.
+        # A different private hand may have a remapped or partial edge list.
+        choices = position.choices
+        if len(choices) != len(self.visits) or not isinstance(position.indices, range):
+            return choices
+        if self._active is None:
+            self._active = {i for i, count in enumerate(self.visits) if count}
+            if self.virtual:
+                self._active.update(self.virtual)
+        active = self._active
+        if len(active) * 3 >= len(choices):
+            return choices
+        if position.by_prior is None:
+            position.by_prior = sorted(choices, key=lambda pair: pair[1], reverse=True)
+        indices = list(active)
+        first = None
+        for i, prior in position.by_prior:
+            if i in active:
+                continue
+            if first is None:
+                first = fpu + scale * prior
+            elif fpu + scale * prior < first:
+                break
+            indices.append(i)
+        # Include floating-point ties and preserve the original scan order.
+        indices.sort()
+        return [choices[i] for i in indices]
+
+    def pick(self, settings, force, root, iteration, choices, position=None):
         fpu = self.q[0] - (settings.fpu_root if root else settings.fpu)
         visits = self.n + self.evaluations - 1 + self.in_flight
         explore = settings.cpuct * math.sqrt(visits)
         explore_fpu = settings.cpuct * math.sqrt(visits + 1e-8)
+        if position is not None and self.n >= 3 and len(choices) >= 32:
+            choices = self._candidates(position, fpu, explore_fpu)
         best, highest = 0, -math.inf
         counts, values, virtual = self.visits, self.edge_q, self.virtual
         best_unvisited = -math.inf
@@ -291,6 +339,8 @@ class _Node:
 
     def backup(self, index, values):
         count = self.visits[index]
+        if not count and self._active is not None:
+            self._active.add(index)
         self.edge_q[index] += (values[0] - self.edge_q[index]) / (count + 1)
         self.visits[index] = count + 1
         self.n += 1
@@ -336,6 +386,7 @@ class MCTSSearch:
         self.game = None
         self._trees = {}
         self._root_position = None
+        self._legal_cache = {}
 
     @property
     def root(self):
@@ -350,9 +401,19 @@ class MCTSSearch:
         # with shared tree statistics kept separately on the node.
         return node, tuple(board["players"][node.actor]["reserved"])
 
-    def _position(self, board):
+    def _position(self, board, *, root=False):
         slots = noble_slots(board, self.noble_order)
-        return _Position(board, indexed_moves(board, slots), slots)
+        if root or board["phase"] != "action":
+            return _Position(board, indexed_moves(board, slots), slots)
+        # Share only legal plans, never observations, priors or tree statistics.
+        key = legal_plan_key(board, slots)
+        moves = self._legal_cache.get(key)
+        if moves is None:
+            moves = indexed_moves(board, slots)
+            if len(self._legal_cache) >= 1536:
+                self._legal_cache.clear()
+            self._legal_cache[key] = moves
+        return _Position(board, moves, slots)
 
     def _learn(self, key, position, priors, values, *, noise=False):
         node = key[0]
@@ -404,14 +465,18 @@ class MCTSSearch:
                     not path,
                     node.n + node.in_flight + 1 if not path else 0,
                     choices if not path else position.choices,
+                    position if path else None,
                 )
             )
             path.append((node, edge))
             child = children.get(edge)
             if child is None:
                 local = position.indices[edge]
-                move = position.move(local)
-                board, revealed = self._transition(board, move, seed, observer)
+                if local < len(position.takes):
+                    taken, returned, _ = position.takes[local]
+                    board, revealed = _advance_generated_take(board, taken, returned), None
+                else:
+                    board, revealed = self._transition(board, position.move(local), seed, observer)
                 action = position.actions[local]
                 key = action, revealed
                 child = node.children.get(key)
@@ -572,7 +637,7 @@ class MCTSSearch:
                     position = self._positions.get(key)
                     expanded = position is None
                     if position is None:
-                        position = self._position(sampled)
+                        position = self._position(sampled, root=True)
                         if not position.actions:
                             raise RuleError("没有合法行动。")
                         priors, values = self.model.predict_position(sampled, position.actions, position.slots)
@@ -617,6 +682,7 @@ class MCTSSearch:
             if pending:
                 self._flush(pending, predict_batch, cancelled)
         finally:
+            self._legal_cache.clear()
             if pending:
                 self._release_pending(pending)
 
