@@ -41,7 +41,7 @@ from gemulator.engine import new_game, snapshot
 from gemulator.rules import _take_move, advance, legal_moves
 from gemulator.storage import GameStore
 from scripts.train_network import main as train_main
-from tests.scenarios import act, give_tokens, grant, mixed_reservation_position, put_on_market
+from tests.scenarios import act, crowded_game, give_tokens, grant, mixed_reservation_position, put_on_market, scarce_position
 
 
 class _FixedModel:
@@ -675,7 +675,8 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
 
     def test_indexed_moves_preserve_rules_order_through_market_gaps_and_returns(self):
         game = new_game(seed=31)
-        game["market"]["1"].pop()
+        tree = MCTSSearch(_BatchModel())
+        game["players"][0]["reserved"].append(game["market"]["1"].pop())
         game["decks"]["1"].clear()
         give_tokens(game, 0, {"blue": 2, "red": 3, "green": 2, "white": 1, "gold": 2})
         for target in ({"level": 2}, {"card_id": game["market"]["3"][1]}):
@@ -685,10 +686,26 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
             for board in (game, pending, advance(pending, legal_moves(pending)[0])):
                 moves = legal_moves(board)
                 slots = noble_slots(board)
-                takes, plans, actions = indexed_moves(board, slots)
-                pickups = tuple(_take_move(board["current_player"], taken, paid) for taken, paid, _ in takes)
-                self.assertEqual(pickups + plans, moves)
-                self.assertEqual(actions, action_indices(board, moves, slots))
+                expected = action_indices(board, moves, slots)
+                for root in (True, False):
+                    position = tree._position(board, root=root)
+                    self.assertEqual(position.other_moves is None, not root and board["phase"] == "action")
+                    self.assertEqual(position.actions, expected)
+                    self.assertEqual(position.moves, moves)
+
+    def test_indexed_pass_and_forced_noble_choices(self):
+        tree = MCTSSearch(_BatchModel())
+        game = scarce_position({}, 1)
+        position = tree._position(game)
+        self.assertEqual(position.moves, ({"action": "pass", "player_id": 1},))
+        self.assertEqual(position.actions, action_indices(game, legal_moves(game), position.slots))
+        game = crowded_game(1)
+        for phase in ("action", "choose_noble"):
+            game["phase"] = phase
+            position = tree._position(game)
+            self.assertIsNotNone(position.other_moves)
+            self.assertEqual(position.moves, legal_moves(game))
+            self.assertEqual(position.actions, action_indices(game, position.moves, position.slots))
 
     def test_full_hand_actions_and_hidden_reservations(self):
         game = engine.new_game(seed=53)
@@ -913,7 +930,10 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         slots = noble_slots(game)
         indices = action_indices(game, moves, slots)
         self.assertEqual(len(set(indices)), 4)
-        self.assertEqual(indexed_moves(game, slots)[2], action_indices(game, legal_moves(game), slots))
+        position = MCTSSearch(_BatchModel())._position(game)
+        self.assertIsNone(position.other_moves)
+        self.assertEqual(position.actions, action_indices(game, legal_moves(game), slots))
+        self.assertEqual(position.moves, legal_moves(game))
         for move in moves:
             after = advance(game, move)
             followups = move["followups"]
