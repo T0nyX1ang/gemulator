@@ -3,7 +3,15 @@
 import math
 from collections import namedtuple
 
-from gemulator.ai.mcts.action_ids import IDLE_TAKE, action_indices, indexed_moves, legal_plan_key, noble_slots, repeated_takes
+from gemulator.ai.mcts.action_ids import (
+    IDLE_TAKE,
+    action_indices,
+    indexed_moves,
+    legal_plan_key,
+    noble_slots,
+    non_take_move,
+    repeated_takes,
+)
 from gemulator.ai.mcts.board import draw_level, position_key, prepare_draw
 from gemulator.compat import OrderedDict, Record, dataclass, perf_counter, random, zip
 from gemulator.engine import RuleError, _advance_generated_take, score
@@ -170,11 +178,13 @@ class _Position:
         if index < len(self.takes):
             taken, returned, _ = self.takes[index]
             return _take_move(self.board["current_player"], taken, returned)
+        if self.other_moves is None:
+            return non_take_move(self.board, self.slots, self.actions[index])
         return self.other_moves[index - len(self.takes)]
 
     @property
     def moves(self):
-        return tuple(self.move(index) for index in range(len(self.takes))) + self.other_moves
+        return tuple(self.move(index) for index in range(len(self.actions)))
 
 
 class _Node:
@@ -414,7 +424,7 @@ class MCTSSearch:
         key = legal_plan_key(board, slots)
         moves = self._legal_cache.get(key)
         if moves is None:
-            moves = indexed_moves(board, slots)
+            moves = indexed_moves(board, slots, lazy=True)
             if len(self._legal_cache) >= 1536:
                 self._legal_cache.clear()
             self._legal_cache[key] = moves

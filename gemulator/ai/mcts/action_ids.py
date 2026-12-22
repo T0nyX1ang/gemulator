@@ -4,16 +4,18 @@ from gemulator.ai.mcts.board import _CARD_IDS, _NOBLE_IDS, LEVELS
 from gemulator.catalog import COLORS, TOKEN_COLORS
 from gemulator.compat import combinations, zip
 from gemulator.engine import (
-    _buyable_cards,
+    _CARD_BONUSES,
+    _CARD_COSTS,
     _can_pass,
+    _can_pay,
     _card_totals,
+    _discounted_cost,
     _eligible_noble_ids,
-    _reservable_cards,
     _token_counts,
     default_payment,
     token_vector_code,
 )
-from gemulator.rules import _purchase_plans, _take_options, _with_noble_choices, legal_moves
+from gemulator.rules import _nobles_by_bonus, _payments, _take_options, legal_moves
 
 
 def _counts(indices, size):
@@ -141,8 +143,8 @@ def legal_plan_key(game, slots):
     return bytes(key)
 
 
-def indexed_moves(game, nobles):
-    """Keep the take prefix compact until the search actually follows an edge."""
+def indexed_moves(game, nobles, *, lazy=False):
+    """Keep the rules' action order, optionally deferring non-take dictionaries."""
     actor = game["current_player"]
     player = game["players"][actor]
     owned = _card_totals(tuple(player["cards"]))[0]
@@ -152,36 +154,77 @@ def indexed_moves(game, nobles):
         moves = legal_moves(game)
         return (), moves, action_indices(game, moves, nobles)
     held = _token_counts(player["tokens"])
-    takes = _take_options(game["bank"], held)
+    takes = tuple(_take_options(game["bank"], held))
     actions = [_TAKE_IDS[delta] for _, _, delta in takes]
-    slots = _card_slots(game, player)
-    purchases = _purchase_plans(actor, _buyable_cards(game, player), owned, held)
-    moves = list(_with_noble_choices(purchases, actor, owned, remaining))
-    if moves:
-        _append_indices(moves, nobles, player, slots, actions)
-    # No noble choice or return can be attached to these reservations.
-    # Emit their fixed IDs directly, without decoding each new move again.
-    for card in _reservable_cards(game, player, "reserve"):
-        moves.append({"action": "reserve", "player_id": actor, "card_id": card})
-        actions.append(_RESERVE_IDS[slots[card]])
-    for level in _reservable_cards(game, player, "reserve_deck"):
-        moves.append({"action": "reserve", "player_id": actor, "level": level})
-        actions.append(_RESERVE_IDS[11 + level])
+    resources = tuple(owned[i] + held[i] for i in range(_COLORS))
+    by_bonus = _nobles_by_bonus(owned, remaining) if remaining and max(owned) >= 2 else None
+    rows = tuple(game["market"][tier] for tier in LEVELS) + (player["reserved"],)
+    for level, row in enumerate(rows):
+        for index, cid in enumerate(row):
+            if not _can_pay(_CARD_COSTS[cid], resources, held[-1]):
+                continue
+            base = (4 * level + index) * _PAYMENT_COUNT * _NOBLE_CHOICES
+            eligible = by_bonus[_CARD_BONUSES[cid]] if by_bonus else ()
+            choices = tuple(1 + nobles[nid] for nid in eligible) if len(eligible) > 1 else (0,)
+            for noble in choices:
+                actions.append(base + noble)
+            if held[-1]:
+                # The first payment uses the most ordinary tokens and is implicit.
+                payments = _payments(_discounted_cost(owned, cid), held)
+                default = payments[0]
+                for paid in payments[1:]:
+                    variant = _PAYMENT_ID[bytes(default[i] - paid[i] for i in range(_COLORS))]
+                    for noble in choices:
+                        actions.append(base + variant * _NOBLE_CHOICES + noble)
+    if len(player["reserved"]) < 3:
+        # Market slots stay four apart even when a deck runs out.
+        for level, row in enumerate(rows[:3]):
+            start = 4 * level
+            actions.extend(_RESERVE_IDS[start : start + len(row)])
+        for level, tier in enumerate(LEVELS):
+            if game["decks"][tier]:
+                actions.append(_RESERVE_IDS[12 + level])
     if not actions and _can_pass(game, player):
-        moves.append({"action": "pass", "player_id": actor})
         actions.append(_PASS * _NOBLE_CHOICES)
-    return takes, tuple(moves), tuple(actions)
+    moves = None if lazy else tuple(non_take_move(game, nobles, action) for action in actions[len(takes) :])
+    return takes, moves, tuple(actions)
+
+
+def non_take_move(game, nobles, action):
+    """Decode a selected action-phase ID against the mover's observed board."""
+    actor = game["current_player"]
+    base, noble = divmod(action, _NOBLE_CHOICES)
+    if base < _RESERVE:
+        slot, variant = divmod(base, _PAYMENT_COUNT)
+        player = game["players"][actor]
+        card = game["market"][LEVELS[slot // 4]][slot % 4] if slot < 12 else player["reserved"][slot - 12]
+        move = {"action": "buy", "player_id": actor, "card_id": card}
+        if variant:
+            payment = default_payment(player, card)
+            for i, replaced in enumerate(_PAYMENTS[variant]):
+                payment[COLORS[i]] -= replaced
+                payment["gold"] += replaced
+            move["payment"] = payment
+        if noble:
+            nid = next(nid for nid, slot in nobles.items() if slot == noble - 1)
+            move["followups"] = [{"action": "choose_noble", "player_id": actor, "noble_id": nid}]
+        return move
+    if base < _TAKE:
+        # Returning a token is a separate decision after the draw.
+        slot = (base - _RESERVE) // _RESERVE_VARIANTS
+        if slot < 12:
+            return {"action": "reserve", "player_id": actor, "card_id": game["market"][LEVELS[slot // 4]][slot % 4]}
+        return {"action": "reserve", "player_id": actor, "level": slot - 11}
+    if base == _PASS:
+        return {"action": "pass", "player_id": actor}
+    raise ValueError("Unexpected non-take action ID.")
 
 
 def action_indices(game, moves, nobles):
     """Convert legal plans to unique action IDs before the policy is evaluated."""
     player = game["players"][game["current_player"]]
+    slots = _card_slots(game, player)
     result = []
-    _append_indices(moves, nobles, player, _card_slots(game, player), result)
-    return tuple(result)
-
-
-def _append_indices(moves, nobles, player, slots, result):
     defaults = {}
     for move in moves:
         kind = move["action"]
@@ -222,3 +265,4 @@ def _append_indices(moves, nobles, player, slots, result):
         else:
             raise ValueError(f"Cannot index MCTS action {kind}.")
         result.append(base * _NOBLE_CHOICES + noble)
+    return tuple(result)
