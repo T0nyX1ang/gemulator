@@ -371,7 +371,14 @@ def render(output, model_path):
     html = html.replace("进度暂存于内存 · 重启后重置", "进度暂存于此标签页 · 刷新可继续")
     html = html.replace("局面数据也可以通过 /api/state 获取。", "游戏规则与 AI 在浏览器中运行。")
     write(output / "index.html", html)
-    for name in ("bridge.mjs", "worker.py", "checkmate-workers.mjs", "micropython-loader.mjs", "inference.mjs", "features.mjs"):
+    for name in (
+        "bridge.mjs",
+        "worker.py",
+        "checkmate-workers.mjs",
+        "micropython-loader.mjs",
+        "inference.mjs",
+        "features.mjs",
+    ):
         shutil.copyfile(str(ROOT / "static/web" / name), str(output / name))
     vendor = ROOT / "static/web/vendor"
     if not (vendor / "manifest.json").is_file():
