@@ -35,7 +35,7 @@ from gemulator.ai.mcts.search import SIMULATIONS, Decision
 from gemulator.catalog import CARDS, COLORS
 from gemulator.rules import advance, legal_moves
 from gemulator.storage import GameStore
-from tests.scenarios import crowded_game, give_tokens, grant
+from tests.scenarios import avoid_scoring_market, crowded_game, give_tokens, grant, late_game, two_turn_game
 
 
 class _TakeFirstModel:
@@ -50,40 +50,11 @@ def _proof_position(view, attacker):
     return position
 
 
-def _avoid_scoring_market(game, player):
-    for tier in game["market"]:
-        available = game["market"][tier] + game["decks"][tier]
-        row = [cid for cid in available if not (CARDS[cid]["points"] and engine.affordable(player, cid))][:4]
-        game["market"][tier] = row
-        game["decks"][tier] = [cid for cid in available if cid not in row]
-
-
-def _late_game():
-    game = engine.new_game(seed=42)
-    for cid in ("c79", "c81", "c73"):
-        grant(game, 1, cid)
-    second = game["players"][1]
-    give_tokens(game, 1, {"blue": engine.price(second, "c23")["blue"]})
-    _avoid_scoring_market(game, second)
-    return game
-
-
 def _show(game, cid, slot=0):
     tier = str(CARDS[cid]["level"])
     row, deck = game["market"][tier], game["decks"][tier]
     source = row if cid in row else deck
     source[source.index(cid)], row[slot] = row[slot], cid
-
-
-def _two_turn_game():
-    game = _late_game()
-    game["current_player"] = 1
-    give_tokens(game, 1, {"blue": -1})
-    grant(game, 1, "c23")
-    second = game["players"][1]
-    second["reserved"].append(second["cards"].pop())
-    _avoid_scoring_market(game, second)
-    return game
 
 
 class CheckmateSolverTests(unittest.TestCase):
@@ -133,7 +104,7 @@ class CheckmateSolverTests(unittest.TestCase):
         self.assertEqual(searched["max_depth"], CHECKMATE_LIMITS["standard"][0])
 
     def test_proves_and_recommends_the_shortest_win_across_both_turns(self):
-        game = _two_turn_game()
+        game = two_turn_game()
         view = engine.snapshot(game)
         self.assertEqual(solve_checkmate(view, max_depth=1)["status"], NO_CHECKMATE)
         result = solve_checkmate(view, max_depth=2, time_limit=0)
@@ -163,7 +134,7 @@ class CheckmateSolverTests(unittest.TestCase):
         self.assertEqual(report["actual_operation"]["checkmate"], {"status": CHECKMATE, "depth": 2})
 
     def test_replay_keeps_recorded_proof_when_other_openings_time_out(self):
-        view = engine.snapshot(_two_turn_game())
+        view = engine.snapshot(two_turn_game())
         proof = solve_checkmate(view, max_depth=2, jobs=1)["proven_actions"][-1]
         actual = {"step": 1, "through_step": 1, "action": proof["action"], "followups": [], "complete": True}
 
@@ -231,7 +202,7 @@ class CheckmateSolverTests(unittest.TestCase):
         self.assertEqual(alternative["score"], 100.0)
 
     def test_reports_a_defense_and_distinguishes_it_from_proven_losses(self):
-        game = _late_game()
+        game = late_game()
         _show(game, "c23")
         result = solve_checkmate(engine.snapshot(game), attacker=1, max_depth=1, time_limit=0)
         self.assertEqual(result["status"], NO_CHECKMATE)
@@ -246,7 +217,7 @@ class CheckmateSolverTests(unittest.TestCase):
     def test_last_back_seat_purchase_verifies_all_refills_with_a_legal_witness(self):
         for protected in (False, True):
             with self.subTest(protected=protected):
-                game = _late_game()
+                game = late_game()
                 if protected:
                     game["decks"]["1"].remove("c23")
                     game["players"][1]["reserved"].append("c23")
@@ -282,7 +253,7 @@ class CheckmateSolverTests(unittest.TestCase):
         back = game["players"][1]
         back["reserved"].append(back["cards"].pop())
         give_tokens(game, 1, engine.price(back, "c39"))
-        _avoid_scoring_market(game, back)
+        avoid_scoring_market(game, back)
 
         position = _proof_position(engine.snapshot(game, 1), 1)
         search = _Search(1, 0, None)
@@ -303,7 +274,7 @@ class CheckmateSolverTests(unittest.TestCase):
                 self.assertEqual(advance(after, line[1]["action"])["winners"], [1])
 
     def test_split_purchase_refills_preserve_full_proof_and_refutation(self):
-        game = _late_game()
+        game = late_game()
         cid = game["market"]["1"][0]
         give_tokens(game, 0, engine.price(game["players"][0], cid))
         position = _proof_position(engine.snapshot(game, 1), 1)
@@ -333,7 +304,7 @@ class CheckmateSolverTests(unittest.TestCase):
         self.assertEqual(_refill_answer(winning_refill, parts[0])[0], UNKNOWN)
 
     def test_blank_proof_keeps_a_concrete_witness_and_covers_the_draw_pool(self):
-        game = _late_game()
+        game = late_game()
         game["decks"]["1"].remove("c23")
         game["players"][1]["reserved"].append("c23")
         position = _proof_position(engine.snapshot(game, 1), 1)
@@ -348,11 +319,11 @@ class CheckmateSolverTests(unittest.TestCase):
         self.assertEqual(advance(child.board, line[1]["action"])["winners"], [1])
 
     def test_blank_failure_falls_back_to_each_concrete_draw(self):
-        game = _late_game()
+        game = late_game()
         game["nobles"] = []
         second = game["players"][1]
         give_tokens(game, 1, {color: engine.price(second, cid)[color] for color, cid in (("red", "c07"), ("green", "c31"))})
-        _avoid_scoring_market(game, second)
+        avoid_scoring_market(game, second)
         position = _proof_position(engine.snapshot(game, 1), 1)
         move = {"action": "reserve", "player_id": 0, "card_id": game["market"]["1"][0]}
         harmless = next(cid for cid in position.pools["1"] if not CARDS[cid]["points"])
@@ -401,7 +372,7 @@ class CheckmateSolverTests(unittest.TestCase):
         self.assertEqual(advance(assigned.board, buy)["players"][0]["nobles"], ["n08"])
 
     def test_blind_replies_do_not_split_the_attackers_information(self):
-        game = _two_turn_game()
+        game = two_turn_game()
         game["current_player"] = 0
         view = engine.snapshot(game, 1)
         position = _proof_position(view, 1)
@@ -461,7 +432,7 @@ class CheckmateSolverTests(unittest.TestCase):
             self.assertEqual(search.after(position, dict(move, return_tokens={color: 1}), 2)[0], NO_CHECKMATE)
 
     def test_parallel_and_serial_classify_the_same_actions(self):
-        game = _late_game()
+        game = late_game()
         _show(game, "c23")
         game.update(current_player=1, final_round=True)
         for cid in ("c86", "c87", "c89"):
@@ -476,7 +447,7 @@ class CheckmateSolverTests(unittest.TestCase):
             self.assertEqual(serial[field], parallel[field])
 
     def test_parallel_deadline_marks_incomplete_proof_unknown(self):
-        view = engine.snapshot(_two_turn_game())
+        view = engine.snapshot(two_turn_game())
         known = solve_checkmate(view, max_depth=2, jobs=1)
         action = known["proven_actions"][0]["action"]
         steps = checkmate_steps(view, min_depth=3, max_depth=3, classify=True, jobs=2, time_limit=10)
@@ -522,7 +493,7 @@ class CheckmateSolverTests(unittest.TestCase):
             self.assertEqual(default_jobs(100), 1)
 
     def test_existing_blind_reservation_and_deck_order_leave_proof_unchanged(self):
-        game = _two_turn_game()
+        game = two_turn_game()
         results = []
         for offset in (0, -1):
             variant = deepcopy(game)
@@ -535,7 +506,7 @@ class CheckmateSolverTests(unittest.TestCase):
         self.assertEqual(*results)
 
     def test_timeout_and_unavailable_attacker_information_are_unknown(self):
-        game = _two_turn_game()
+        game = two_turn_game()
         hidden = solve_checkmate(engine.snapshot(game, 0), attacker=1)
         self.assertEqual((hidden["status"], hidden["reason"]), (UNKNOWN, "attacker_private_cards"))
         with patch("gemulator.ai.checkmate.solver.perf_counter", side_effect=(0, 1, 1)):
@@ -578,7 +549,7 @@ class ReplayProofTests(unittest.TestCase):
         store.action(dict(action=action, player_id=game["current_player"], revision=game["revision"], **options))
 
     def test_played_win_survives_a_direct_jump_and_keeps_the_defenders_search(self):
-        store = self.table(_two_turn_game())
+        store = self.table(two_turn_game())
         self.play(store, "take", tokens={"white": 1, "blue": 1, "red": 1})
         view = engine.snapshot(store._game)
         self.play(store, "take", tokens={"black": 2})
@@ -611,7 +582,7 @@ class ReplayProofTests(unittest.TestCase):
         self.assertTrue(store.analysis(2, level="fast")["recommendation"]["forced_win"])
 
     def test_an_unplayed_winning_option_does_not_force_the_next_position(self):
-        store = self.table(_two_turn_game())
+        store = self.table(two_turn_game())
         self.play(store, "take", tokens={"white": 1, "green": 1, "red": 1})
         opening = store.analysis(0, level="fast")
         self.assertTrue(opening["recommendation"]["forced_win"])
@@ -621,7 +592,7 @@ class ReplayProofTests(unittest.TestCase):
         self.assertEqual(store.analysis(1, level="fast")["win_rate"]["method"], "mcts")
 
     def test_later_proof_replaces_a_timed_out_estimate_across_levels(self):
-        store = self.table(_two_turn_game())
+        store = self.table(two_turn_game())
         self.play(store, "take", tokens={"white": 1, "blue": 1, "red": 1})
         with (
             patch.dict(CHECKMATE_LIMITS, fast=(2, 0.1)),
@@ -637,7 +608,7 @@ class ReplayProofTests(unittest.TestCase):
         self.assertEqual(reply["stats"]["nodes"], 16)
 
     def test_first_seat_win_applies_to_the_last_reply_then_terminal_takes_precedence(self):
-        game = _two_turn_game()
+        game = two_turn_game()
         game["players"].reverse()
         for seat, player in enumerate(game["players"]):
             player["id"] = seat
@@ -653,9 +624,9 @@ class ReplayProofTests(unittest.TestCase):
         for inline in (True, False):
             for color, expected in (("gold", "mcts"), ("red", "forced")):
                 with self.subTest(inline=inline, color=color):
-                    game = _two_turn_game()
+                    game = two_turn_game()
                     give_tokens(game, 1, {"white": 4, "red": 4})
-                    _avoid_scoring_market(game, game["players"][1])
+                    avoid_scoring_market(game, game["players"][1])
                     store = self.table(game)
                     if inline:
                         self.play(store, "reserve", level=2, return_tokens={color: 1})
@@ -684,7 +655,7 @@ class ReplayProofTests(unittest.TestCase):
 
 class AttackOnlyTests(unittest.TestCase):
     def test_opponent_win_does_not_trigger_a_second_probe_or_override_mcts(self):
-        game = _late_game()
+        game = late_game()
         game["decks"]["1"].remove("c23")
         game["players"][1]["reserved"].append("c23")
         game["players"][1]["public_reserved"].append("c23")
@@ -702,7 +673,7 @@ class AttackOnlyTests(unittest.TestCase):
         self.assertEqual(replay["win_rate"]["method"], "mcts")
 
     def test_private_reservation_is_available_to_the_mover_only(self):
-        game = _two_turn_game()
+        game = two_turn_game()
         own = engine.snapshot(game, 1)
         other = engine.snapshot(game, 0)
         self.assertEqual(own["players"][1]["reserved"][0]["id"], "c23")
@@ -755,7 +726,7 @@ class AttackOnlyTests(unittest.TestCase):
 
 class WinningMoveTests(unittest.TestCase):
     def test_only_winning_reply_skips_model_inference(self):
-        game = _late_game()
+        game = late_game()
         _show(game, "c23")
         game["current_player"] = 1
         view = engine.snapshot(game)
@@ -775,12 +746,12 @@ class WinningMoveTests(unittest.TestCase):
         self.assertEqual(replay["recommendation"]["score"], 100.0)
 
     def test_first_seat_checks_possible_ties_from_a_refill_or_blind_reserve(self):
-        game = _late_game()
+        game = late_game()
         for cid in ("c80", "c85", "c89"):
             grant(game, 0, cid)
         first, second = game["players"]
         give_tokens(game, 0, {"red": engine.price(first, "c07")["red"]})
-        _avoid_scoring_market(game, second)
+        avoid_scoring_market(game, second)
         _show(game, "c07")
         buy = {"action": "buy", "player_id": 0, "card_id": "c07"}
         harmless = next(cid for cid in game["decks"]["1"] if not CARDS[cid]["points"])
@@ -831,7 +802,7 @@ class WinningMoveTests(unittest.TestCase):
         for cid in [cid for cid, card in CARDS.items() if not card["points"] and cid not in second["cards"]][:5]:
             grant(game, 0, cid)
         give_tokens(game, 0, {"red": engine.price(first, "c07")["red"]})
-        _avoid_scoring_market(game, second)
+        avoid_scoring_market(game, second)
         _show(game, "c07")
         buy = {"action": "buy", "player_id": 0, "card_id": "c07"}
         reply = advance(game, buy)
@@ -846,7 +817,7 @@ class WinningMoveTests(unittest.TestCase):
             grant(game, 0, cid)
         first = game["players"][0]
         give_tokens(game, 0, {"blue": engine.price(first, "c23")["blue"], "red": engine.price(first, "c07")["red"]})
-        _avoid_scoring_market(game, first)
+        avoid_scoring_market(game, first)
         _show(game, "c23")
         _show(game, "c07", slot=1)
         view = engine.snapshot(game)

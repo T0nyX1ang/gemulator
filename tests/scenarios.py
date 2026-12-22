@@ -1,7 +1,7 @@
 """Shared valid game positions for regression checks and manual profilers."""
 
 from gemulator.catalog import CARDS, COLORS, TOKEN_COLORS
-from gemulator.engine import affordable, apply_action, new_game
+from gemulator.engine import affordable, apply_action, new_game, price
 
 
 def act(game, action, **kwargs):
@@ -94,4 +94,33 @@ def crowded_game(actor, nobles=True):
         for color in ("white", "blue", "green"):
             for card in [card for card in CARDS if CARDS[card]["bonus"] == color][:4]:
                 grant(game, actor, card)
+    return game
+
+
+def avoid_scoring_market(game, player):
+    for tier in game["market"]:
+        available = game["market"][tier] + game["decks"][tier]
+        row = [cid for cid in available if not (CARDS[cid]["points"] and affordable(player, cid))][:4]
+        game["market"][tier] = row
+        game["decks"][tier] = [cid for cid in available if cid not in row]
+
+
+def late_game():
+    game = new_game(seed=42)
+    for cid in ("c79", "c81", "c73"):
+        grant(game, 1, cid)
+    second = game["players"][1]
+    give_tokens(game, 1, {"blue": price(second, "c23")["blue"]})
+    avoid_scoring_market(game, second)
+    return game
+
+
+def two_turn_game():
+    game = late_game()
+    game["current_player"] = 1
+    give_tokens(game, 1, {"blue": -1})
+    grant(game, 1, "c23")
+    second = game["players"][1]
+    second["reserved"].append(second["cards"].pop())
+    avoid_scoring_market(game, second)
     return game

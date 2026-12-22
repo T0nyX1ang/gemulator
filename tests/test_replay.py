@@ -4,7 +4,6 @@ import json
 import random
 import unittest
 from copy import deepcopy
-from threading import Thread
 from unittest.mock import patch
 
 from gemulator.ai import Decision, choose_action
@@ -12,8 +11,7 @@ from gemulator.api import Application
 from gemulator.catalog import CARDS, COLOR_NAMES, COLORS
 from gemulator.engine import new_game
 from gemulator.storage import StaleStateError
-from main import create_server
-from tests.http_client import Client
+from tests.http_client import HTTPTestCase
 from tests.scenarios import give_tokens
 
 
@@ -24,18 +22,10 @@ def _analysis_job(store):
     return job
 
 
-class ReplayTests(unittest.TestCase):
+class ReplayTests(HTTPTestCase):
     def setUp(self):
-        self.server = create_server(port=0, quiet=True)
+        super().setUp()
         self.server.store._controllers = ["human", "human"]
-        self.thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        self.thread.start()
-        self.client = Client(f"http://127.0.0.1:{self.server.server_port}")
-
-    def tearDown(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=5)
 
     def post_action(self, state, **action):
         response = self.client.post(
@@ -257,12 +247,9 @@ class ReplayTests(unittest.TestCase):
         self.assertIsNone(finished["recommendation"])
 
 
-class GameRecordTests(unittest.TestCase):
+class GameRecordTests(HTTPTestCase):
     def setUp(self):
-        self.server = create_server(port=0, quiet=True)
-        self.thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        self.thread.start()
-        self.client = Client(f"http://127.0.0.1:{self.server.server_port}")
+        super().setUp()
         self.source = Application()
         state = self.source.request(
             "/api/new-game", "POST", body={"revision": 1, "seed": 42, "controllers": ["human", "human"]}
@@ -279,11 +266,6 @@ class GameRecordTests(unittest.TestCase):
                 "/api/actions", "POST", body=dict(command, revision=state["revision"], player_id=state["current_player"])
             )
         self.record = json.loads(json.dumps(self.source.request("/api/record/export")))
-
-    def tearDown(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=5)
 
     def upload(self, record, **fields):
         state = self.server.store.read()
@@ -343,6 +325,10 @@ class GameRecordTests(unittest.TestCase):
             lambda r: r["initial"]["bank"].update(white=99),
             lambda r: r["actions"][0].update(tokens={"gold": 1}),
             lambda r: r["initial"].update(revision=True),
+            lambda r: r["actions"].append({"action": "pass"}),
+            lambda r: r.update(resume={"revision": 0}),
+            lambda r: r.update(resume={"ai_running": []}),
+            lambda r: r.update(actions={}),
             lambda r: r.update(controllers=["human"]),
             lambda r: r.update(ai_levels=["wrong", "standard"]),
         ):
@@ -350,8 +336,8 @@ class GameRecordTests(unittest.TestCase):
             change(record)
             variants.append(record)
         variants.extend((None, [], {}))
-        for record in variants:
-            with self.subTest(record_type=type(record).__name__):
+        for index, record in enumerate(variants):
+            with self.subTest(case=index, record_type=type(record).__name__):
                 response = self.upload(record)
                 self.assertEqual(response.status_code, 422, response.text)
                 self.assertEqual(self.server.application.export_session(), before)
@@ -532,23 +518,6 @@ class GameRecordTests(unittest.TestCase):
             for key in ("bank", "players", "market", "nobles", "phase", "log"):
                 self.assertEqual(actual[key], expected[key], (step, key))
 
-    def test_invalid_incremental_actions_or_opening_keep_current_game(self):
-        before = self.server.application.export_session()
-        for change in (
-            lambda r: r["actions"][0].update(tokens={"gold": 1}),
-            lambda r: r["actions"][1].update(player_id=0),
-            lambda r: r["actions"].append({"action": "pass"}),
-            lambda r: r["initial"]["bank"].update(white=99),
-            lambda r: r.update(resume={"revision": 0}),
-            lambda r: r.update(resume={"ai_running": []}),
-            lambda r: r.update(actions={}),
-        ):
-            record = self.source.request("/api/record/export")
-            change(record)
-            response = self.upload(record)
-            self.assertEqual(response.status_code, 422, response.text)
-            self.assertEqual(self.server.application.export_session(), before)
-
     def test_incremental_autosave_preserves_live_control_and_revision(self):
         source = Application()
         state = source.request(
@@ -567,29 +536,17 @@ class GameRecordTests(unittest.TestCase):
             restored = Application()
             self.assertEqual(restored.restore_session(dict(saved, schema=schema)), dict(state, last_ai=[None, None]))
 
-    def test_fast_strength_is_preserved_and_historical_scores_are_skipped(self):
-        record = deepcopy(self.record)
-        decision = {"level": "fast", "simulations": 100, "score": 13.2}
-        record.update(
-            controllers=["ai", "human"], ai_levels=["fast", "strong"], ai_method="mcts", ai_decisions={"1": decision}
-        )
-        response = self.upload(record)
-        self.assertEqual(response.status_code, 200, response.text)
-        state = response.json()
-        self.assertEqual(state["ai_levels"], ["fast", "strong"])
-        self.assertEqual(state["history_length"], 3)
-        self.assertEqual(state["last_ai"], [None, None])
-        saved = self.client.get("/api/record/export").json()
-        self.assertEqual(saved["ai_levels"], ["fast", "strong"])
-        self.assertNotIn("ai_decisions", saved)
-
-    def test_import_rebuilds_the_board_and_ignores_invalid_legacy_ai_fields(self):
-        record = deepcopy(self.record)
-        record.update(ai_method="mcts", ai_decisions={"999": {"score": 2401}})
-        after = self.upload(record)
-        self.assertEqual(after.status_code, 200)
-        self.assertEqual(after.json()["history_length"], 3)
-        self.assertEqual(self.client.get("/api/record/export").json(), self.record)
+    def test_import_preserves_strengths_and_ignores_legacy_ai_fields(self):
+        expected = dict(self.record, controllers=["ai", "human"], ai_levels=["fast", "strong"])
+        for decisions in ({"1": {"level": "fast", "simulations": 100, "score": 13.2}}, {"999": {"score": 2401}}):
+            with self.subTest(decisions=decisions):
+                response = self.upload(dict(expected, ai_method="mcts", ai_decisions=decisions))
+                self.assertEqual(response.status_code, 200, response.text)
+                state = response.json()
+                self.assertEqual(state["ai_levels"], expected["ai_levels"])
+                self.assertEqual(state["history_length"], 3)
+                self.assertEqual(state["last_ai"], [None, None])
+                self.assertEqual(self.client.get("/api/record/export").json(), expected)
 
 
 if __name__ == "__main__":

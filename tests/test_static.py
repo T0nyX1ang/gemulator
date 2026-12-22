@@ -21,8 +21,7 @@ from gemulator.catalog import COLORS
 from gemulator.engine import new_game
 from gemulator.rules import legal_moves
 from serve_static import StaticHandler, StaticServer
-from tests.scenarios import crowded_game, give_tokens, grant, mixed_reservation_position
-from tests.test_checkmate import _two_turn_game
+from tests.scenarios import crowded_game, give_tokens, grant, mixed_reservation_position, two_turn_game
 
 
 class Handler(StaticHandler):
@@ -816,7 +815,7 @@ def _check_game(page, address):
     page.wait_for_function("typeof state !== 'undefined' && state?.history_length === 2")
     assert page.evaluate("async () => (await Gemulator.exportSession()).schema") == "gemulator-record-3"
 
-    checkmate_board = _two_turn_game()
+    checkmate_board = two_turn_game()
     checkmate_board.pop("log")
     page.evaluate(
         """async (initial) => {
@@ -1206,7 +1205,7 @@ class StaticSiteTests(unittest.TestCase):
             directory, _ = build(Path(temp) / "site")
             # Serve from a nested URL to catch absolute asset references.
             server = stack.enter_context(StaticServer(("127.0.0.1", 0), partial(Handler, directory=str(directory.parent))))
-            thread = Thread(target=server.serve_forever, daemon=True)
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             thread.start()
             stack.callback(thread.join, 5)
             stack.callback(server.shutdown)
