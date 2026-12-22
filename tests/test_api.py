@@ -4,7 +4,7 @@ import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -12,21 +12,10 @@ import main
 from gemulator.ai import Decision
 from gemulator.api import API_ERRORS, error_response
 from main import create_server
-from tests.http_client import Client
+from tests.http_client import HTTPTestCase
 
 
-class APITests(unittest.TestCase):
-    def setUp(self):
-        self.server = create_server(port=0, quiet=True)
-        self.thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        self.thread.start()
-        self.client = Client(f"http://127.0.0.1:{self.server.server_port}")
-
-    def tearDown(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=5)
-
+class APITests(HTTPTestCase):
     def test_state_and_static_routes(self):
         response = self.client.get("/api/state")
         self.assertEqual(response.status_code, 200)

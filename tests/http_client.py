@@ -2,7 +2,11 @@
 
 import json as json_module
 from http.client import HTTPConnection
+from threading import Thread
+from unittest import TestCase
 from urllib.parse import urlsplit
+
+from main import create_server
 
 
 class Response:
@@ -42,8 +46,15 @@ class Client:
     def post(self, path, **kwargs):
         return self.request("POST", path, **kwargs)
 
-    def __enter__(self):
-        return self
 
-    def __exit__(self, *args):
-        return False
+class HTTPTestCase(TestCase):
+    """Give each HTTP test a fresh table, including when setup fails halfway."""
+
+    def setUp(self):
+        self.server = create_server(port=0, quiet=True)
+        self.addCleanup(self.server.server_close)
+        thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(self.server.shutdown)
+        self.client = Client(f"http://127.0.0.1:{self.server.server_port}")
