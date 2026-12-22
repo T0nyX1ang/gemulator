@@ -277,6 +277,50 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         self.assertEqual(report["alternatives"], [])
         self.assertTrue(all(item["q"] is None and item["win_probability"] is None for item in unvisited))
 
+    def test_satisfied_replay_floor_preserves_normal_search_and_batch_boundaries(self):
+        game = new_game(seed=31)
+        view = snapshot(game)
+        settings = SearchSettings(simulations=64, forced_playouts=False)
+        normal = MCTSSearch(_BatchModel(), settings=settings)
+        replay = MCTSSearch(_BatchModel(), settings=settings)
+        expected = normal.search(view, greedy=True)
+        # This action is visited naturally but would not be the first PUCT pick.
+        plan = legal_moves(game)[5]
+        actual = replay.search(view, greedy=True, root_visit_floor=(plan, 3))
+        self.assertEqual(actual.decision.stats["played_visit_floor"], 3)
+        self.assertEqual(replay.model.batch_sizes, normal.model.batch_sizes)
+        self.assertEqual(replay.root_action_values(), normal.root_action_values())
+        self.assertEqual(actual.q, expected.q)
+        self.assertEqual(actual.decision.action, expected.decision.action)
+
+    def test_replay_only_fills_the_tail_shortfall_including_pending_visits(self):
+        trace = []
+
+        class TraceSearch(MCTSSearch):
+            def _simulate(self, world, seed, observer, forced, cancelled, choices, opening, pending):
+                root = self._root
+                completed = root.visits[0]
+                queued = (root.virtual or {}).get(0, 0)
+                accepted = super()._simulate(world, seed, observer, forced, cancelled, choices, opening, pending)
+                if accepted:
+                    trace.append((opening, completed, queued))
+                return accepted
+
+        game = new_game(seed=31)
+        tree = TraceSearch(_BatchModel(), settings=SearchSettings(simulations=64, worlds=3, forced_playouts=False))
+        result = tree.search(snapshot(game), greedy=True, root_visit_floor=(legal_moves(game)[0], 8))
+        # Root expansion consumes one simulation. The last eight start mid-batch.
+        self.assertEqual(len(trace), 63)
+        self.assertTrue(all(opening is None for opening, _, _ in trace[:-8]))
+        _, completed, queued = trace[-8]
+        self.assertGreater(queued, 0)
+        missing = 8 - completed - queued
+        self.assertTrue(0 < missing < 8)
+        self.assertEqual([opening for opening, _, _ in trace[-8:]], [0] * missing + [None] * (8 - missing))
+        self.assertEqual(result.decision.stats["played_visit_floor"], 8)
+        self.assertEqual(tree._root.visits[0], 8)
+        self.assertEqual(tree._root.in_flight, 0)
+
     def test_replay_spends_floor_on_the_blind_reservation_and_recorded_return(self):
         game = engine.new_game(seed=53)
         give_tokens(game, 0, dict.fromkeys(COLORS, 2))
@@ -468,7 +512,12 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         for field in ("actions", "win_rate", "root_value", "recommendation", "alternatives", "cards", "decks"):
             self.assertEqual(left[field], right[field])
         for result in (left, right):
-            self.assertEqual(result["recommendation"]["action"]["card_id"], visible["card_id"])
+            # The uniform model explores a take first. The recorded reservation
+            # only receives its three missing visits at the end of this search.
+            self.assertEqual(result["recommendation"]["action"]["action"], "take")
+            opening = result["actual_operation"]["opening"]
+            self.assertEqual(opening["action"]["card_id"], visible["card_id"])
+            self.assertEqual(opening["visits"], 3)
             self.assertEqual(result["return_decision"]["recommendation"]["q"], result["return_options"][0]["q"])
             self.assertEqual(result["stats"]["return_simulations"], 24)
         self.assertEqual(left["return_decision"]["revealed_card"], first)
