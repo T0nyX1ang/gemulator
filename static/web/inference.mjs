@@ -303,18 +303,6 @@ function attention(qkv, query, result, ratings) {
   return result;
 }
 
-// Restore the same rows as entity_inputs using only lookup and transposition.
-export function expandEntities([ids, nobles, base, levels, gaps, decks, summary], cardTable) {
-  const cards = ids.map(id => cardTable[id]);
-  const costs = cards.map(row => row[0]);
-  const bonuses = cards.map(row => row[1]);
-  const features = cards.map(row => row[2]);
-  const requirements = nobles.map(row => row.slice(1));
-  const columns = [...base, ...costs, ...bonuses, ...requirements, ...levels, ...gaps];
-  const colors = [0, 1, 2, 3, 4].map(i => columns.map(row => row[i]));
-  return [colors, features, costs, bonuses, nobles, requirements, decks, [summary]];
-}
-
 function createEntityContext(read, affine, simd) {
   const [colorEncoder, cardEncoder, nobleEncoder, deckEncoder, globalEncoder] =
     Array.from({ length: 5 }, () => [affine(), affine()]);
@@ -388,11 +376,11 @@ function createEntityContext(read, affine, simd) {
     return { entities, slots };
   }
 
-  return (batch, cardTable) => {
+  return (batch, encoder) => {
     const rows = [], ranges = [], outputs = [];
     for (const { entities, needed } of batch) {
       const input = JSON.parse(entities);
-      const board = embed(cardTable ? expandEntities(input, cardTable) : input);
+      const board = embed(encoder ? encoder.board(input) : input);
       const start = rows.length;
       rows.push(...board.entities);
       board.slots.forEach((slot, i) => {
@@ -496,8 +484,8 @@ export function createPredictor(buffer, simdModule = null) {
   const variants = Array.from({ length: 3 }, () => [affine(), affine(), affine()]);
   if (offset !== data.length) throw new Error("Invalid bundled model");
 
-  function prepare(request, entities) {
-    const policy = JSON.parse(request);
+  function prepare(request, entities, encoder) {
+    const policy = encoder ? encoder.policy(request) : JSON.parse(request);
     const [count, , features, routes] = policy;
     const needed = new Uint8Array(30);
     needed[0] = 1;
@@ -556,7 +544,7 @@ export function createPredictor(buffer, simdModule = null) {
   function predict(request, entities) {
     return predict.batch([request], [entities])[0];
   }
-  predict.batch = (requests, entities, cardTable) => {
+  predict.batch = (requests, entities, encoder) => {
     if (requests.length !== entities.length || requests.length > 8) throw new RangeError("Invalid prediction batch");
     const pending = [];
     const entries = requests.map((request, i) => {
@@ -565,12 +553,12 @@ export function createPredictor(buffer, simdModule = null) {
       if (previous && previous.request === request) return previous;
       const duplicate = pending.find((job) => job.entities === key && job.request === request);
       if (duplicate) return duplicate;
-      const job = prepare(request, key);
+      const job = prepare(request, key, encoder);
       pending.push(job);
       return job;
     });
     if (pending.length) {
-      const contexts = encode(pending, cardTable);
+      const contexts = encode(pending, encoder);
       pending.forEach((job, i) => {
         const { request, entities } = job;
         job.result = score(job.policy, contexts[i]);

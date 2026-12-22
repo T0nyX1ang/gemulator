@@ -652,6 +652,14 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         game["players"][1]["reserved"] = [game["decks"]["1"].pop()]
         other["players"][1]["reserved"] = [other["decks"]["1"].pop(0)]
         self.assertNotEqual(game["players"][1]["reserved"], other["players"][1]["reserved"])
+        tree = MCTSSearch(_BatchModel())
+        first, second = tree._position(game), tree._position(other)
+        self.assertIs(first.actions, second.actions)
+        self.assertIsNot(first.choices, second.choices)
+        # The owner can see the card, so a change of identity must invalidate the plans.
+        left = tree._position(dict(game, current_player=1))
+        right = tree._position(dict(other, current_player=1))
+        self.assertIsNot(left.actions, right.actions)
         settings = SearchSettings(simulations=24, worlds=12)
         results = [
             MCTSSearch(_BatchModel(), settings=settings, seed=3).search(engine.snapshot(position))
@@ -707,6 +715,39 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         root.move(0)["tokens"].clear()
         root.move(0)["return_tokens"].clear()
         self.assertEqual(root.moves, moves)
+
+    def test_generated_take_matches_validated_turn_and_history(self):
+        for count in (0, 8, 9, 10):
+            game = new_game(seed=15)
+            give_tokens(game, 0, dict.fromkeys(COLORS, count // 5))
+            give_tokens(game, 0, {"gold": count % 5})
+            before = json.dumps(game)
+            takes, _, _ = indexed_moves(game, noble_slots(game))
+            for taken, returned, _ in takes:
+                expected = advance(game, _take_move(0, taken, returned))
+                self.assertEqual(engine._advance_generated_take(game, taken, returned), expected)
+            self.assertEqual(json.dumps(game), before)
+
+    def test_sparse_candidate_scan_matches_full_scan_with_ties_and_virtual_losses(self):
+        game = new_game(seed=15)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        settings = SearchSettings(simulations=1)
+        tree = MCTSSearch(_FixedModel(), settings=settings)
+        tree.search(snapshot(game))
+        node, position = tree._root, tree.root
+        # Different tiny priors can round to the same FPU score.
+        position.choices = [(i, (i % 7) * 1e-22) for i in range(len(position.actions))]
+        for i in (3, 5, 7):
+            node.backup(i, (-0.9, 0.9))
+        for i in (0, 1, 0, 7, 2, 6):
+            node.reserve(i)
+            expected = node.pick(settings, False, False, 0, position.choices)
+            self.assertEqual(node.pick(settings, False, False, 0, position.choices, position), expected)
+        for i in (0, 1, 0, 7, 2, 6):
+            node.release(i)
+            node.backup(i, (0.5, -0.5))
+            expected = node.pick(settings, False, False, 0, position.choices)
+            self.assertEqual(node.pick(settings, False, False, 0, position.choices, position), expected)
 
     def test_unvisited_prior_shortcut_respects_ties_pending_and_visited_edges(self):
         settings = SearchSettings(simulations=1)

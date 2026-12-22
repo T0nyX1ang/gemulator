@@ -1,5 +1,6 @@
 """Stable policy indices for complete Gemulator turns."""
 
+from gemulator.ai.mcts.board import _CARD_IDS, _NOBLE_IDS, LEVELS
 from gemulator.catalog import COLORS, TOKEN_COLORS
 from gemulator.compat import combinations, zip
 from gemulator.engine import (
@@ -116,6 +117,28 @@ def _card_slots(game, player):
     for slot, card in enumerate(player["reserved"], 12):
         slots[card] = slot
     return slots
+
+
+def legal_plan_key(game, slots):
+    """Inputs to indexed_moves in the action phase, independent of hidden draws."""
+    actor = game["current_player"]
+    player = game["players"][actor]
+    key = bytearray((actor,))
+    key.extend(_token_counts(player["tokens"]))
+    key.extend(_token_counts(game["bank"]))
+    key.extend(_card_totals(tuple(player["cards"]))[0])
+    for tier in LEVELS:
+        row = game["market"][tier]
+        key.append(len(row))
+        for cid in row:
+            key.append(_CARD_IDS[cid])
+        key.append(int(bool(game["decks"][tier])))
+    key.append(len(player["reserved"]))
+    for cid in player["reserved"]:
+        key.append(_CARD_IDS[cid])
+    for nid in game["nobles"]:
+        key.append(_NOBLE_IDS[nid] * _NOBLE_CHOICES + slots[nid])
+    return bytes(key)
 
 
 def indexed_moves(game, nobles):

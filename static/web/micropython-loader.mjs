@@ -1,5 +1,6 @@
 import { loadMicroPython as load } from "./vendor/micropython/micropython.mjs";
 import { createPredictor, loadSimd } from "./inference.mjs";
+import { createFeatures } from "./features.mjs";
 
 let predict;
 async function preparePredictor() {
@@ -15,10 +16,11 @@ async function preparePredictor() {
   predict = createPredictor(buffer, simd);
 }
 
-let cardTable;
-globalThis.gemulatorPredictBatch = (requests, entities, cards) => {
-  if (cards) cardTable = JSON.parse(cards);
-  return "[" + predict.batch(requests.split("\n"), entities.split("\n"), cardTable).join(",") + "]";
+let features;
+globalThis.gemulatorPredictBatch = (requests, entities, tables) => {
+  if (tables) features = createFeatures(JSON.parse(tables));
+  if (!features) throw new Error("Missing inference feature tables");
+  return "[" + predict.batch(requests.split("\n"), entities.split("\n"), features).join(",") + "]";
 };
 
 export async function loadMicroPython(options) {
