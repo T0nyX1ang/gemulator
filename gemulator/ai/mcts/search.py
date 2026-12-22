@@ -247,6 +247,11 @@ class _Node:
         self.virtual[index] = self.virtual.get(index, 0) + 1
         self.in_flight += 1
 
+    def scheduled_visits(self, index):
+        """Completed visits plus leaves already queued for backup on this edge."""
+        pending = self.virtual.get(index, 0) if self.virtual is not None else 0
+        return self.visits[index] + pending
+
     def release(self, index):
         virtual = self.virtual
         if virtual is None:
@@ -575,7 +580,7 @@ class MCTSSearch:
         root_choices=None,
         root_visit_floor=None,
     ):
-        """Search with optional root restrictions or a visit floor for one legal plan."""
+        """Search normally, filling any shortfall for a recorded root plan only at the end."""
         if view["phase"] == "finished" or view["viewer"] != view["current_player"]:
             raise RuleError("需要从行动方视角分析尚未结束的对局。")
         check_cancelled(cancelled)
@@ -618,7 +623,7 @@ class MCTSSearch:
         self._root, self._positions, self._tree_nodes = cached
         initial_nodes = len(self._tree_nodes) if self._positions else 0
         worlds = []
-        visits_by_world = [minimum // len(seeds) + int(slot < minimum % len(seeds)) for slot in range(len(seeds))]
+        floor_start = budget - minimum
         predict_batch = getattr(self.model, "predict_batch", None)
         batch_size = self.settings.leaf_batch_size
         # MicroPython dict order depends on node addresses. Back up leaves in
@@ -659,26 +664,27 @@ class MCTSSearch:
                             ] or choices
                         weights = _distribution(tuple(prior for _, prior in allowed))
                         choices = tuple((edge, weight) for (edge, _), weight in zip(allowed, weights, strict=True))
-                    opening = None
-                    if visits_by_world[slot]:
+                    target = None
+                    if minimum:
                         (action,) = action_indices(sampled, (opening_plan,), position.slots)
                         edge = self._root.edges.get(action)
                         if any(index == edge for index, _ in choices):
-                            opening = edge
+                            target = edge
                     world = {self._root: [sampled, position, {}]}
-                    worlds.append((world, choices, opening))
+                    worlds.append((world, choices, target))
                     if expanded:
                         continue
                 else:
-                    world, choices, opening = worlds[slot]
-                if not visits_by_world[slot]:
-                    opening = None
+                    world, choices, target = worlds[slot]
+                # The root shares visits across worlds. Keep the normal batch
+                # boundary even when the tail starts halfway through a batch.
+                opening = None
+                if step >= floor_start and target is not None and self._root.scheduled_visits(target) < minimum:
+                    opening = target
                 while not self._simulate(world, seed, observer, forced, cancelled, choices, opening, pending):
                     self._flush(pending, predict_batch, cancelled)
                 if pending and len(pending) == batch_size:
                     self._flush(pending, predict_batch, cancelled)
-                if opening is not None:
-                    visits_by_world[slot] -= 1
             if pending:
                 self._flush(pending, predict_batch, cancelled)
         finally:
@@ -720,7 +726,7 @@ class MCTSSearch:
             "samples": len(seeds),
             "elapsed_ms": round((perf_counter() - start) * 1000),
         }
-        if minimum and not any(visits_by_world):
+        if minimum and any(target is not None and self._root.visits[target] >= minimum for _, _, target in worlds):
             stats["played_visit_floor"] = minimum
         return SearchResult(
             Decision(plan, describe(plan, first_position.board) if details else "", stats),
