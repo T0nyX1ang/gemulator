@@ -230,6 +230,7 @@ def _evolve(args, run):
         if args.initial is not None or (args.seed is not None and args.seed != state["seed"]):
             raise ValueError("Resume uses the saved initial checkpoint and run seed.")
         state["search"].setdefault("leaf_batch_size", 1)
+        state["search"].setdefault("chance_alpha", 0.0)
     elif state_path.exists() or run_checkpoint(run).exists() or any(run.glob("round-*")):
         raise ValueError("Choose a new evolution directory or pass --resume.")
 

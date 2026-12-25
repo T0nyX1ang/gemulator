@@ -283,16 +283,17 @@ def draw_level(game, move):
     return None
 
 
-def prepare_draw(game, level, seed):
-    """Put the universe's chosen card where Gemulator will draw it."""
+def prepare_draw(game, level, seed, card=None):
+    """Put the sampled card on top without changing the parent deck."""
     if level is None:
         return game
     deck = game["decks"][level]
     if len(deck) <= 1:
         return game
-    mask, order = _deck_draw(tuple(deck))
-    counter = mask * 4 + int(level) - 1
-    card = order[_draw_index(seed, counter, len(deck))]
+    if card is None:
+        mask, order = _deck_draw(tuple(deck))
+        counter = mask * 4 + int(level) - 1
+        card = order[_draw_index(seed, counter, len(deck))]
     if card == deck[-1]:
         return game
     decks = game["decks"].copy()

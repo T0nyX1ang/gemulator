@@ -53,6 +53,7 @@ class SearchSettings(Record):
             ("max_turns", int),
             ("trim_tree", bool),
             ("leaf_batch_size", int),
+            ("chance_alpha", float),
         )
     )
     simulations = SIMULATIONS["standard"]
@@ -73,6 +74,7 @@ class SearchSettings(Record):
     max_turns = 124  # A self-play training safeguard. Zero disables it.
     trim_tree = True
     leaf_batch_size = 8
+    chance_alpha = 0.35
 
     def __post_init__(self):
         integers = (
@@ -107,13 +109,14 @@ class SearchSettings(Record):
         )
         if (
             any(not math.isfinite(x) for x in values)
+            or not 0 <= self.chance_alpha <= 1
             or self.cpuct <= 0
             or self.prior_temperature <= 0
             or self.forced_playouts_k < 0
             or not 0 <= self.full_probability <= 1
             or min(self.temperature_start, self.temperature_end) < 0
         ):
-            raise ValueError("Invalid search exploration or temperature setting.")
+            raise ValueError("Invalid search exploration, chance widening, or temperature setting.")
 
     def selfplay_temperature(self, ply):
         half = self.temperature_half_life
@@ -384,6 +387,19 @@ class _Node:
         return [count if count > 1 else 0 for count in counts]
 
 
+class _Chance:
+    """Sampled outcomes for one concrete parent and action, never shared across worlds."""
+
+    __slots__ = ("move", "level", "remaining", "outcomes", "visits")
+
+    def __init__(self, move, level, prepared, first):
+        self.move = move
+        self.level = level
+        self.remaining = prepared["decks"][level][:-1]
+        self.outcomes = [first]
+        self.visits = 0
+
+
 class MCTSSearch:
     """Search a reusable tree with an injected model's priors and two seat values.
 
@@ -453,22 +469,56 @@ class MCTSSearch:
         priors = _distribution(priors, self.settings.prior_temperature)
         return tuple(0.75 * prior + 0.25 * weight for prior, weight in zip(priors, _distribution(noise), strict=True))
 
-    def _transition(self, board, move, seed, observer):
-        level = draw_level(board, move)
-        prepared = prepare_draw(board, level, seed)
+    def _transition(self, prepared, move, level, observer):
         drawn = prepared["decks"][level][-1] if level is not None and prepared["decks"][level] else None
         blind = move.get("level") is not None
-        revealed = None if blind and board["current_player"] != observer else drawn
+        revealed = None if blind and prepared["current_player"] != observer else drawn
         # A purchase from a blind reservation reveals which card was bought.
         # The policy ID alone encodes the reservation slot and payment variant.
         if move["action"] == "buy":
             revealed = move["card_id"], revealed
         return advance(prepared, move), revealed
 
+    def _child(self, node, action, board, revealed):
+        # Hidden draws share public statistics, but must keep separate boards
+        # and descendant caches even when they map to the same child node.
+        key = action, revealed
+        child = node.children.get(key)
+        if child is None:
+            child = node.children[key] = _Node(board["current_player"])
+            self._tree_nodes.append(child)
+        return [child, board, None, {}]
+
+    def _new_branch(self, node, board, position, edge, seed, observer):
+        local = position.indices[edge]
+        action = position.actions[local]
+        if local < len(position.takes):
+            taken, returned, _ = position.takes[local]
+            return self._child(node, action, _advance_generated_take(board, taken, returned), None)
+        move = position.move(local)
+        level = draw_level(board, move)
+        prepared = prepare_draw(board, level, seed)
+        after, revealed = self._transition(prepared, move, level, observer)
+        first = self._child(node, action, after, revealed)
+        if self.settings.chance_alpha and level is not None and len(board["decks"][level]) > 1:
+            return _Chance(move, level, prepared, first)
+        return first
+
+    def _sample_outcome(self, branch, node, board, action, seed, observer):
+        outcomes = branch.outcomes
+        if branch.remaining and len(outcomes) < int((branch.visits + 1) ** self.settings.chance_alpha):
+            # Uniform without replacement on expansion, uniform reuse otherwise.
+            card = branch.remaining.pop(self._chance_rng.randrange(len(branch.remaining)))
+            prepared = prepare_draw(board, branch.level, seed, card)
+            after, revealed = self._transition(prepared, branch.move, branch.level, observer)
+            entry = self._child(node, action, after, revealed)
+            outcomes.append(entry)
+            return entry
+        return outcomes[0] if len(outcomes) == 1 else self._chance_rng.choice(outcomes)
+
     def _simulate(self, world, seed, observer, forced, cancelled, choices, opening, pending):
-        path, node = [], self._root
-        board, position = world[node][:2]
-        children = world[node][2]
+        path, chances = [], []
+        node, board, position, children = world
         while position.actions:
             check_cancelled(cancelled)
             edge = (
@@ -484,31 +534,22 @@ class MCTSSearch:
                 )
             )
             path.append((node, edge))
-            child = children.get(edge)
-            if child is None:
-                local = position.indices[edge]
-                if local < len(position.takes):
-                    taken, returned, _ = position.takes[local]
-                    board, revealed = _advance_generated_take(board, taken, returned), None
-                else:
-                    board, revealed = self._transition(board, position.move(local), seed, observer)
-                action = position.actions[local]
-                key = action, revealed
-                child = node.children.get(key)
-                if child is None:
-                    child = node.children[key] = _Node(board["current_player"])
-                    self._tree_nodes.append(child)
-                children[edge] = child
-                world[child] = [board, None, {}]
-            node = child
-            entry = world[node]
-            board, position, children = entry
+            branch = children.get(edge)
+            if branch is None:
+                branch = children[edge] = self._new_branch(node, board, position, edge, seed, observer)
+            if isinstance(branch, _Chance):
+                chances.append(branch)
+                action = position.actions[position.indices[edge]]
+                entry = self._sample_outcome(branch, node, board, action, seed, observer)
+            else:
+                entry = branch
+            node, board, position, children = entry
             if position is not None:
                 continue
             winners = terminal_winners(board, self.settings.max_turns)
             if winners:
                 self._backup(path, node.actor, outcome(winners, node.actor))
-                return True
+                break
             key = self._observation(node, board)
             position = self._positions.get(key)
             if position is None:
@@ -519,12 +560,17 @@ class MCTSSearch:
                     pending[key] = position, path
                     for parent, edge in path:
                         parent.reserve(edge)
-                    return True
-                priors, values = self.model.predict_position(board, position.actions, position.slots)
-                self._backup(path, node.actor, self._learn(key, position, priors, values))
-                return True
-            entry[1] = position
-        raise RuleError("没有合法行动。")
+                else:
+                    priors, values = self.model.predict_position(board, position.actions, position.slots)
+                    self._backup(path, node.actor, self._learn(key, position, priors, values))
+                break
+            entry[2] = position
+        else:
+            raise RuleError("没有合法行动。")
+        # Count scheduled leaves as visits, but not retries after a batch collision.
+        for branch in chances:
+            branch.visits += 1
+        return True
 
     @staticmethod
     def _backup(path, actor, values):
@@ -631,6 +677,9 @@ class MCTSSearch:
             root = _Node(actor)
             cached = self._trees[identity] = root, {}, [root]
         self._root, self._positions, self._tree_nodes = cached
+        if self.settings.chance_alpha:
+            # Isolate chance draws from play temperature, noise and the real deck.
+            self._chance_rng = random.Random(identity[0] + b":local-refill")
         initial_nodes = len(self._tree_nodes) if self._positions else 0
         worlds = []
         floor_start = budget - minimum
@@ -680,7 +729,7 @@ class MCTSSearch:
                         edge = self._root.edges.get(action)
                         if any(index == edge for index, _ in choices):
                             target = edge
-                    world = {self._root: [sampled, position, {}]}
+                    world = (self._root, sampled, position, {})
                     worlds.append((world, choices, target))
                     if expanded:
                         continue

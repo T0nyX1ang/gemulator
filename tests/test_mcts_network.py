@@ -188,6 +188,9 @@ class MCTSTests(unittest.TestCase):
             settings.worlds = 1
         with self.assertRaises(ValueError):
             SearchSettings(simulations=0)
+        for alpha in (-0.1, 1.1, float("nan")):
+            with self.assertRaises(ValueError):
+                SearchSettings(chance_alpha=alpha)
         with self.assertRaises(TypeError):
             SearchSettings(32, simulations=64)
 
@@ -578,6 +581,33 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         self.assertEqual(sum(count for count, _ in tree.root_action_values().values()), 17)
         self.assertTrue(all(node.in_flight == 0 and node.virtual is None for node in tree._tree_nodes))
 
+    def test_local_widening_counts_only_scheduled_visits_and_preserves_the_parent(self):
+        game = new_game(seed=42)
+        card = game["market"]["1"][0]
+        give_tokens(game, 0, CARDS[card]["cost"])
+        view = snapshot(game)
+        moves = legal_moves(game)
+        for move in (
+            {"action": "buy", "player_id": 0, "card_id": card},
+            {"action": "reserve", "player_id": 0, "card_id": card},
+            {"action": "reserve", "player_id": 0, "level": 1},
+        ):
+            index = moves.index(move)
+            for visits, count in ((7, 1), (8, 2), (23, 2), (24, 3)):
+                with self.subTest(move=move, visits=visits):
+                    settings = SearchSettings(simulations=visits + 1, worlds=1, forced_playouts=False)
+                    tree = MCTSSearch(_BatchModel(), settings=settings)
+                    tree.search(view, root_choices=(index,))
+                    action = tree.root.actions[index]
+                    self.assertEqual(tree.root_action_values()[action][0], visits)
+                    self.assertEqual(len(tree._root.children), count)
+                    for (_, reveal), child in tree._root.children.items():
+                        drawn = reveal[1] if move["action"] == "buy" else reveal
+                        self.assertIn(drawn, game["decks"]["1"])
+                        after = next(p.board for (node, _), p in tree._positions.items() if node is child)
+                        self.assertCountEqual(after["decks"]["1"] + [drawn], game["decks"]["1"])
+                    self.assertCountEqual(tree.root.board["decks"]["1"], game["decks"]["1"])
+
     def test_information_set_merges_an_opponents_blind_draws(self):
         game = new_game(seed=42)
         take = {"action": "take", "player_id": 0, "tokens": {"white": 2}}
@@ -593,13 +623,13 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
                 return super().predict_position(board, actions, slots)
 
         class TrackDraws(MCTSSearch):
-            def _transition(self, board, move, seed, observer):
-                after, revealed = super()._transition(board, move, seed, observer)
+            def _transition(self, board, move, level, observer):
+                after, revealed = super()._transition(board, move, level, observer)
                 if move == blind and board["turn"] == 2:
                     draws.add(after["players"][1]["reserved"][-1])
                 return after, revealed
 
-        tree = TrackDraws(PreferBlind(), settings=SearchSettings(simulations=36, forced_playouts=False))
+        tree = TrackDraws(PreferBlind(), settings=SearchSettings(simulations=36, worlds=1, forced_playouts=False))
         tree.search(snapshot(game), root_choices=(legal_moves(game).index(take),))
         self.assertGreater(len(draws), 1)
         opponent = next(iter(tree._root.children.values()))
@@ -620,7 +650,7 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         card, seeds = next((card, seeds) for card, seeds in draws.items() if len(seeds) > 1)
         other_card, other_seeds = next((other, values) for other, values in draws.items() if other != card)
         self.assertIn(other_card, deck)
-        settings = SearchSettings(simulations=30, forced_playouts=False)
+        settings = SearchSettings(simulations=30, forced_playouts=False, chance_alpha=0)
         for move in (
             {"action": "reserve", "player_id": 0, "level": 1},
             {"action": "reserve", "player_id": 0, "card_id": game["market"]["1"][0]},
@@ -1085,15 +1115,20 @@ class EntityTests(unittest.TestCase):
                 )
                 progress = result.with_suffix(".partial.json")
                 legacy = dict(original, games=original["games"][:2])
+                self.assertEqual(legacy.pop("chance_alpha"), 0.35)
                 legacy.pop("leaf_batch_size")
                 progress.write_text(json.dumps(legacy), encoding="utf-8")
                 args.resume = True
                 args.seed = None
                 args.leaf_batch_size = None
+                args.chance_alpha = 0.35
+                with self.assertRaisesRegex(ValueError, "settings must match"):
+                    arena(args)
+                args.chance_alpha = None
                 worker.reset_mock()
                 arena(args)
                 self.assertEqual(worker.call_count, 2)
-                self.assertEqual(json.loads(result.read_text(encoding="utf-8")), original)
+                self.assertEqual(json.loads(result.read_text(encoding="utf-8")), dict(original, chance_alpha=0.0))
                 self.assertFalse(progress.exists())
 
     def test_collect_resume_keeps_completed_groups_and_random_seed(self):

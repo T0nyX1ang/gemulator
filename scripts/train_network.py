@@ -87,6 +87,7 @@ def main(argv=None):
     )
     arena.add_argument("--student-simulations", type=_positive, help="Override the student's simulation budget")
     arena.add_argument("--leaf-batch-size", type=_positive, help="Set the native MCTS leaf batch size")
+    arena.add_argument("--chance-alpha", type=float, help="Local draw widening exponent for native players (0 disables)")
     _threads(arena, "Maximum number of simultaneous game processes", processes=True)
     arena.add_argument("--opponent", choices=("adapter", "reference"), help="Defaults to the supplied opponent type")
     arena.add_argument("--checkpoint", type=Path, help="Evaluate this checkpoint and save results in --run")
