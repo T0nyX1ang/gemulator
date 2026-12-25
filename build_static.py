@@ -344,6 +344,7 @@ def render(output, model_path):
         "ai/mcts/search",
         "compat/__init__",
         "compat/_runtime",
+        "compat/_sha512",
         "compat/bounded_cache",
         "compat/micro_stdlib",
         "compat/records",

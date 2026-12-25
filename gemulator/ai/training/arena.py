@@ -134,15 +134,21 @@ def arena(args, *, search_settings=None):
     if args.reference is not None:
         setup["reference_sha256"] = file_hash(args.reference)
     if search_settings is None:
-        saved_batch_size = saved.setdefault("leaf_batch_size", 1) if saved is not None else None
-        batch_size = getattr(args, "leaf_batch_size", None) or saved_batch_size
-        settings = SearchSettings() if batch_size is None else SearchSettings(leaf_batch_size=batch_size)
+        options = {}
+        for key, legacy in (("leaf_batch_size", 1), ("chance_alpha", 0.0)):
+            previous = saved.setdefault(key, legacy) if saved is not None else None
+            requested = getattr(args, key, None)
+            if requested is not None or previous is not None:
+                options[key] = previous if requested is None else requested
+        settings = SearchSettings(**options)
         setup["leaf_batch_size"] = settings.leaf_batch_size
+        setup["chance_alpha"] = settings.chance_alpha
     else:
         settings = search_settings
         setup["search"] = asdict(search_settings)
         if saved is not None and "search" in saved:
             saved["search"].setdefault("leaf_batch_size", 1)
+            saved["search"].setdefault("chance_alpha", 0.0)
     initargs = (
         checkpoint,
         args.reference,

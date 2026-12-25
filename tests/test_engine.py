@@ -367,6 +367,24 @@ class EngineTests(unittest.TestCase):
 
 
 class RootLayoutTests(unittest.TestCase):
+    def test_micropython_byte_seeds_match_cpython(self):
+        from hashlib import sha512
+
+        from gemulator.ai.mcts.board import position_key
+        from gemulator.compat._sha512 import digest
+        from gemulator.compat.micro_stdlib import Random as MicroRandom
+
+        opening = position_key(new_game(seed=42), 0) + b":local-refill"
+        browser = MicroRandom()
+        # Include the SHA-512 padding boundary and multiple blocks.
+        for seed in (opening, b"", bytes(111), bytes(112), bytes(range(128)), bytes(range(256))):
+            with self.subTest(length=len(seed)):
+                self.assertEqual(digest(seed), sha512(seed).digest())
+                native = random.Random(seed)
+                browser.seed(seed)
+                for n in range(36, 0, -1):
+                    self.assertEqual(browser.randrange(n), native.randrange(n))
+
     def test_micropython_zip_detects_unequal_lengths_lazily(self):
         from gemulator.compat.micro_stdlib import zip as micro_zip
 
