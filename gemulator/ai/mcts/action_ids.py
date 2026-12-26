@@ -78,7 +78,6 @@ _TAKE_IDS = {token_vector_code(vector): (_TAKE + index) * _NOBLE_CHOICES for ind
 IDLE_TAKE = _TAKE_IDS[0]
 _RESERVE_IDS = tuple((_RESERVE + slot * _RESERVE_VARIANTS) * _NOBLE_CHOICES for slot in range(15))
 INDEXED_ACTIONS = _CHOOSE_NOBLE + 3
-ACTION_ENCODING = "gemulator-turns-v1"
 # Order of the checkpoint's noble rows, expressed in BGA IDs.
 _NOBLE_ORDER = {nid: index for index, nid in enumerate(("n04", "n02", "n00", "n01", "n03", "n07", "n09", "n08", "n06", "n10"))}
 

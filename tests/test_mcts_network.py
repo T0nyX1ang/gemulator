@@ -29,7 +29,7 @@ from gemulator.ai.mcts.board import (
     prepare_draw,
 )
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, binary_model_bytes, deployment_bytes, read_state
-from gemulator.ai.mcts.model import ModelWeights
+from gemulator.ai.mcts.model import ENTITY_SCHEMA, ModelWeights
 from gemulator.ai.mcts.search import SIMULATIONS, Decision, MCTSSearch, SearchSettings, SearchStopped
 from gemulator.ai.runtime import _ratings, _replay_alternatives
 from gemulator.ai.training.arena import arena
@@ -982,6 +982,16 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
 
 
 class EntityTests(unittest.TestCase):
+    def test_checkpoint_uses_one_version_field(self):
+        state = read_state(DEFAULT_MODEL)
+        self.assertEqual(set(state), {"schema", "entity", "state"})
+        self.assertEqual(state["schema"], ENTITY_SCHEMA)
+        with self.assertRaises(ValueError):
+            ModelWeights.from_dict(dict(state, schema="unknown"))
+        del state["schema"]
+        with self.assertRaises(ValueError):
+            ModelWeights.from_dict(state)
+
     def test_fp32_checkpoint_round_trip(self):
         original = ModelWeights.from_dict(read_state(DEFAULT_MODEL))
         packed = binary_model_bytes(original)
@@ -1264,7 +1274,7 @@ class EntityTests(unittest.TestCase):
                 args.checkpoint_format = "bin.gz"
                 training.fit(args)
             self.assertEqual(checkpoint.read_bytes(), (clean_run / checkpoint.name).read_bytes())
-            self.assertEqual(load_model(checkpoint).schema, "gemulator-entity-3")
+            self.assertEqual(load_model(checkpoint).to_dict()["schema"], ENTITY_SCHEMA)
             clean = json.loads((clean_run / "fit.json").read_text(encoding="utf-8"))
             for report in (resumed, clean):
                 for step in report["history"]:
