@@ -431,14 +431,17 @@ function showGameResult() {
 }
 
 function playerTokenMarkup(color, count, { attribute, selected, disabled } = {}) {
-  const gold = color === "gold";
   const tag = attribute ? "button" : "span";
   const name = GEMS[color].name;
   const verb = attribute === "data-return-color" ? "归还" : "调整支付";
   const action = attribute
     ? `type="button" ${attribute}="${color}" aria-label="${verb}${name}，持有${count}枚，已选${selected}枚" aria-pressed="${Boolean(selected)}" ${disabled ? "disabled" : ""}`
     : "";
-  return `<${tag} class="small-token${gold ? " player-gold" : ""}" data-token-color="${color}" style="${gemStyle(color)}" title="${name} ${count} 枚" ${action}>${gold ? '<span class="gold-label">黄金</span>' : ""}<span class="coin">${gemIcon(color)}</span><span>${count}</span></${tag}>`;
+  return `<${tag} class="small-token" data-token-color="${color}" style="${gemStyle(color)}" title="${name} ${count} 枚" ${action}><span class="coin">${gemIcon(color)}</span><span>${count}</span></${tag}>`;
+}
+
+function playerCounter(value, limit, label, classes = "") {
+  return `<span class="score-value ${classes}"><strong>${value}</strong><span>/ ${limit}</span><span>${label}</span></span>`;
 }
 
 function renderPlayers() {
@@ -454,6 +457,8 @@ function renderPlayers() {
       const preview = active ? returning : null;
       const paying = active ? purchase : null;
       const held = preview?.remaining ?? paying?.remaining ?? player.tokens;
+      const count = total(held);
+      const tokenClass = count > 10 ? "over-limit" : count >= 8 ? "near-limit" : "";
       const token = (color) => {
         if (preview?.held[color] > 0) return playerTokenMarkup(color, held[color], {
           attribute: "data-return-color", selected: selectedTokens[color] || 0, disabled: !canSelectReturn(color, preview),
@@ -466,9 +471,13 @@ function renderPlayers() {
       return `<section class="player-panel${active ? " active" : ""}" data-player="${player.id}" aria-label="${escapeHTML(player.name)}的信息">
       ${active ? '<span class="turn-tag">当前回合</span>' : winner ? '<span class="turn-tag">获胜者</span>' : ""}
       <div class="player-top"><span class="avatar">${player.id === 0 ? "Ⅰ" : "Ⅱ"}</span><div><div class="player-name">${escapeHTML(player.name)}</div><div class="player-position">${state.controllers?.[player.id] === "ai" ? "AI · " : ""}${player.id === 0 ? "先手商人" : "后手商人"}</div></div></div>
-      <div class="player-score"><span class="score-value"><strong>${player.score}</strong><span class="score-denominator"> / 15</span><span class="prestige-label">声望</span></span></div>
-      <div class="player-resources"><div class="colored-resources"><div class="mini-label"><span>已购卡牌</span><span>悬停查看</span></div><div class="bonus-row">${COLORS.map((c) => `<button class="bonus-box" data-color="${c}" data-bonus-color="${c}" data-bonus-player="${player.id}" style="${gemStyle(c)}" aria-label="${escapeHTML(player.name)}已购${GEMS[c].name}卡牌 ${player.bonuses[c]} 张，查看已购卡牌" aria-expanded="false" aria-controls="bonus-cards-popover"><span class="bonus-value">${player.bonuses[c]}</span></button>`).join("")}</div>
-      <div class="mini-label"><span>持有宝石</span><span>${total(held)} / 10</span></div><div class="token-row">${COLORS.map(token).join("")}</div></div>${token("gold")}</div>
+      <div class="player-score">${playerCounter(player.score, 15, "声望")}${playerCounter(count, 10, "宝石", `token-total ${tokenClass}`)}</div>
+      <div class="player-resources">
+        <div class="mini-label">已购卡牌</div>
+        <div class="bonus-row">${COLORS.map((c) => `<button class="bonus-box" data-color="${c}" data-bonus-color="${c}" data-bonus-player="${player.id}" style="${gemStyle(c)}" aria-label="${escapeHTML(player.name)}已购${GEMS[c].name}卡牌 ${player.bonuses[c]} 张，查看已购卡牌" aria-expanded="false" aria-controls="bonus-cards-popover"><span class="bonus-value">${player.bonuses[c]}</span></button>`).join("")}</div>
+        <div class="mini-label">持有宝石</div><div class="mini-label gold-label">黄金</div>
+        <div class="token-row">${TOKEN_COLORS.map(token).join("")}</div>
+      </div>
       <div class="player-reservations"><div class="mini-label"><span>预留卡牌</span><span>${player.reserved.length} / 3</span></div><div class="player-reserved-cards">${reservedMarkup(player)}</div></div>
       <div class="player-footer"><div class="noble-owned">${player.nobles.length ? `${icon("crown")}已获 ${player.nobles.length} 位贵族来访` : ""}</div><button class="text-button collection-button" data-collection="${player.id}">发展卡 ${player.card_count} 张<span class="collection-arrow" aria-hidden="true"> ↗</span></button></div>
     </section>`;
@@ -515,7 +524,7 @@ function showBonusCards(anchor) {
   const player = state.players[Number(anchor.dataset.bonusPlayer)];
   const color = anchor.dataset.bonusColor;
   const cards = player.cards.filter((card) => card.bonus === color);
-  popover.innerHTML = `<div class="bonus-popover-heading"><strong id="bonus-cards-title">${escapeHTML(player.name)} · ${GEMS[color].name}卡牌 · ${cards.length} 张</strong><button class="text-button" data-close-bonus aria-label="关闭已购卡牌">×</button></div><div class="bonus-preview-cards">${cards.length ? cards.map((card) => cardMarkup(card, { interactive: false })).join("") : '<p class="collection-empty">尚未购买此颜色的发展卡。</p>'}</div>`;
+  popover.innerHTML = `<div class="bonus-popover-heading"><strong id="bonus-cards-title">${escapeHTML(player.name)} · ${GEMS[color].name}卡牌 · ${cards.length} 张</strong><button class="text-button" data-close-bonus aria-label="关闭已购卡牌">×</button></div><div class="bonus-preview-cards">${cards.length ? cards.map((card) => cardMarkup(card, { interactive: false })).join("") : '<p class="collection-empty">尚未购买此颜色的发展卡</p>'}</div>`;
   anchor.setAttribute("aria-expanded", "true");
   popover.hidden = false;
   positionBonusCards();

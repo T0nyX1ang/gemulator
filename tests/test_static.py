@@ -74,9 +74,9 @@ def _check_return(page, stock, players, selected, taken=None):
     seats = page.locator(".player-panel").evaluate_all("""panels => panels.map(panel => {
         const chips = [...panel.querySelectorAll('[data-token-color]')];
         return [Object.fromEntries(chips.map(chip => [chip.dataset.tokenColor, Number(chip.lastElementChild.textContent)])),
-            panel.querySelector('.token-row').previousElementSibling.lastElementChild.textContent];
+            Number(panel.querySelector('.token-total strong').textContent)];
     })""")
-    assert seats == [[held, f"{sum(held.values())} / 10"], [players[1], f"{sum(players[1].values())} / 10"]]
+    assert seats == [[held, sum(held.values())], [players[1], sum(players[1].values())]]
 
 
 def _full_policy(actions, nobles):
@@ -231,7 +231,8 @@ def _check_table_layout(page):
             const players = [
                 {...state.players[0], reserved: [card, state.market[2][0]], public_reserved: [card],
                     cards: [...state.players[0].cards, card], card_count: 10},
-                {...state.players[1], card_count: 20, score: 15, name: '长昵称'.repeat(6)},
+                {...state.players[1], card_count: 20, score: 15, name: '长昵称'.repeat(6),
+                    tokens: {white: 2, blue: 2, red: 2, green: 2, black: 2, gold: 1}},
             ];
             const renderSeats = (nobles) => {
                 state = {...original, players: players.map((player, i) => ({...player, nobles: nobles[i]}))};
@@ -239,11 +240,31 @@ def _check_table_layout(page):
                 return [...document.querySelectorAll('.player-panel')].map(panel => {
                     const {width, height, top} = panel.getBoundingClientRect();
                     const identity = panel.querySelector('.player-top').getBoundingClientRect();
-                    const score = panel.querySelector('.player-score').getBoundingClientRect();
+                    const counters = panel.querySelector('.player-score');
+                    const score = counters.getBoundingClientRect();
                     const resources = panel.querySelector('.player-resources').getBoundingClientRect();
-                    if (identity.right > score.left || Math.abs(score.right - resources.right) > 0.5 ||
-                        Math.abs(identity.top + identity.height / 2 - score.top - score.height / 2) > 0.5)
-                        throw Error(`Player score should be on the right at ${innerWidth}×${innerHeight}`);
+                    if (Math.abs(score.right - resources.right) > 0.5 || counters.scrollWidth > counters.clientWidth + 1 ||
+                        identity.right > score.left || Math.abs(identity.top + identity.height / 2 - score.top - score.height / 2) > 0.5)
+                        throw Error(`Player counters do not fit at ${innerWidth}×${innerHeight}`);
+                    const sameRow = (a, b) => {
+                        const left = a.getBoundingClientRect(), right = b.getBoundingClientRect();
+                        return Math.abs(left.top + left.height / 2 - right.top - right.height / 2) < 1;
+                    };
+                    const [prestige, gems] = panel.querySelectorAll('.score-value');
+                    const name = panel.querySelector('.player-name').getBoundingClientRect();
+                    const seat = panel.querySelector('.player-position');
+                    const position = seat.getBoundingClientRect();
+                    const gold = panel.querySelector('.gold-label');
+                    const columnsMatch = [...prestige.children].every((item, i) => {
+                        const other = gems.children[i];
+                        return Math.abs(item.getBoundingClientRect().right - other.getBoundingClientRect().right) < 1 &&
+                            getComputedStyle(item).fontSize === getComputedStyle(other).fontSize;
+                    });
+                    if (Math.abs(position.left - name.left) > 0.5 || Math.abs(position.top - name.bottom - 3) > 0.5 ||
+                        !sameRow(panel.querySelector('.avatar'), seat.parentElement) ||
+                        seat.scrollWidth > seat.clientWidth + 1 || !sameRow(gold.previousElementSibling, gold) ||
+                        prestige.getBoundingClientRect().bottom > gems.getBoundingClientRect().top || !columnsMatch)
+                        throw Error(`Misaligned player information at ${innerWidth}×${innerHeight}`);
                     const contentTop = Math.min(identity.top, score.top);
                     const tag = panel.querySelector('.turn-tag')?.getBoundingClientRect();
                     if (contentTop - top < 12 || (tag && contentTop - tag.bottom < 1))
@@ -290,17 +311,15 @@ def _check_table_layout(page):
                 const name = box('.noble-name'), points = box('.noble-points'), cost = box('.noble-cost');
                 if (!box('.noble-name svg').width || tile.scrollHeight > tile.clientHeight + 1 ||
                     tile.scrollWidth > tile.clientWidth + 1) return false;
-                if (nobles.width >= 560) {
-                    const centerY = rect => (rect.top + rect.bottom) / 2;
-                    const label = box('.noble-points span');
-                    const digit = document.createRange();
-                    digit.selectNodeContents(tile.querySelector('.noble-points strong'));
-                    const number = digit.getBoundingClientRect();
-                    return name.right <= cost.left && cost.right <= points.left &&
-                        Math.abs(centerY(name) - centerY(label)) < 1 &&
-                        number.top >= tile.getBoundingClientRect().top && centerY(number) < centerY(label);
-                }
                 const card = tile.getBoundingClientRect();
+                const centerY = rect => (rect.top + rect.bottom) / 2;
+                const label = box('.noble-points span');
+                const digit = document.createRange();
+                digit.selectNodeContents(tile.querySelector('.noble-points strong'));
+                const number = digit.getBoundingClientRect();
+                if (!label.width || Math.abs(centerY(name) - centerY(label)) >= 1 ||
+                    number.top < card.top || centerY(number) >= centerY(label)) return false;
+                if (nobles.width > 559) return name.right <= cost.left && cost.right <= points.left;
                 const leftGap = box('.cost-chip:first-child').left - card.left;
                 const rightGap = card.right - box('.cost-chip:last-child').right;
                 return name.right <= points.left && cost.top >= Math.max(name.bottom, points.bottom)
@@ -612,10 +631,34 @@ def _check_game(page, address):
     assert page.locator("#nobles .noble-name").all_text_contents() == page.evaluate(
         "state.nobles.map(({id}) => '贵族 ' + id.slice(1))"
     )
-    assert page.locator(".colored-resources .mini-label:first-child > span:first-child").all_inner_texts() == [
+    assert page.locator(".player-resources .mini-label:first-child").all_inner_texts() == [
         "已购卡牌",
         "已购卡牌",
     ]
+    page.evaluate(r"""() => {
+        const root = document.documentElement, theme = root.dataset.theme;
+        const player = state.players[0], tokens = player.tokens;
+        try {
+            for (const mode of ['light', 'dark']) {
+                root.dataset.theme = mode;
+                const colors = [7, 8, 10, 11].map(count => {
+                    player.tokens = {white: 2, blue: 2, green: 1, red: 1, black: 1, gold: count - 7};
+                    renderPlayers();
+                    const total = document.querySelector('.token-total');
+                    if (total.innerText.replace(/\s/g, '') !== count + '/10宝石')
+                        throw Error('Missing token count or limit');
+                    return getComputedStyle(total.querySelector('strong')).color;
+                });
+                if (colors[1] !== colors[2] || new Set(colors).size !== 3)
+                    throw Error('Incorrect token warning colors in ' + mode);
+            }
+        } finally {
+            if (theme === undefined) delete root.dataset.theme;
+            else root.dataset.theme = theme;
+            player.tokens = tokens;
+            renderPlayers();
+        }
+    }""")
     page.evaluate("""() => {
         const noble = {name: '贵族 07', requirements: {white: 3, blue: 3, green: 3}};
         const player = state.players[state.viewer];
