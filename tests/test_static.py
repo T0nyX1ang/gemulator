@@ -290,7 +290,16 @@ def _check_table_layout(page):
                 const name = box('.noble-name'), points = box('.noble-points'), cost = box('.noble-cost');
                 if (!box('.noble-name svg').width || tile.scrollHeight > tile.clientHeight + 1 ||
                     tile.scrollWidth > tile.clientWidth + 1) return false;
-                if (nobles.width >= 560) return name.right <= cost.left && cost.right <= points.left;
+                if (nobles.width >= 560) {
+                    const centerY = rect => (rect.top + rect.bottom) / 2;
+                    const label = box('.noble-points span');
+                    const digit = document.createRange();
+                    digit.selectNodeContents(tile.querySelector('.noble-points strong'));
+                    const number = digit.getBoundingClientRect();
+                    return name.right <= cost.left && cost.right <= points.left &&
+                        Math.abs(centerY(name) - centerY(label)) < 1 &&
+                        number.top >= tile.getBoundingClientRect().top && centerY(number) < centerY(label);
+                }
                 const card = tile.getBoundingClientRect();
                 const leftGap = box('.cost-chip:first-child').left - card.left;
                 const rightGap = card.right - box('.cost-chip:last-child').right;
