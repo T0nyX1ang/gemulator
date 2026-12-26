@@ -673,12 +673,12 @@ select:focus-visible {
   border: 1px solid var(--border-color, #e1e1d1);
   border-radius: 9px;
   padding: 5px clamp(6px, 1.3cqw, 12px);
+  font-size: clamp(9px, 1.4cqw, 11px);
   white-space: nowrap;
 }
 
 .noble-name {
   grid-area: name;
-  font-size: clamp(9px, 1.4cqw, 11px);
   color: var(--text-secondary, #7f816b);
   display: flex;
   align-items: center;
@@ -696,14 +696,12 @@ select:focus-visible {
   display: flex;
   align-items: baseline;
   gap: 3px;
-  font-size: 8px;
   color: var(--text-gold, #a99b77);
 }
 
 .noble-points strong {
-  font:
-    20px/1 Georgia,
-    serif;
+  /* Center the label in the row and let the larger digit share its baseline. */
+  font: 20px/0 Georgia, serif;
   color: var(--text-gold, #9a824f);
 }
 
@@ -730,8 +728,13 @@ select:focus-visible {
     height: 12px;
   }
 
+  .noble-points {
+    font-size: 8px;
+  }
+
   .noble-points strong {
     font-size: 16px;
+    line-height: 1;
   }
 }
 
