@@ -35,6 +35,7 @@ from gemulator.ai.runtime import _ratings, _replay_alternatives
 from gemulator.ai.training.arena import arena
 from gemulator.ai.training.data import _collect_games, _Focus, collect, example_counts, iter_examples
 from gemulator.ai.training.evolve import _play, _promoted
+from gemulator.ai.training.seeds import SeedStream, run_seed
 from gemulator.catalog import CARDS, COLORS
 from gemulator.compat import asdict
 from gemulator.engine import new_game, snapshot
@@ -1066,6 +1067,16 @@ class EntityTests(unittest.TestCase):
         self.assertTrue(_promoted({"wins": 6, "losses": 4, "draws": 20}, 0.60))
         self.assertFalse(_promoted({"wins": 6, "losses": 5, "draws": 0}, 0.60))
         self.assertFalse(_promoted({"wins": 0, "losses": 0, "draws": 30}, 0.60))
+
+    def test_training_streams_use_distinct_reproducible_integer_seeds(self):
+        seed = run_seed(None)
+        self.assertIs(type(seed), int)
+        self.assertEqual(run_seed(None, seed), seed)
+        self.assertEqual(run_seed(0, seed), 0)
+        streams = [stream.derive(seed, index) for stream in SeedStream for index in (0, 1, 2)]
+        self.assertTrue(all(type(value) is int for value in streams))
+        self.assertEqual(len(streams), len(set(streams)))
+        self.assertEqual(streams, [stream.derive(seed, index) for stream in SeedStream for index in (0, 1, 2)])
 
     def test_training_cli_preserves_seed_selection_on_resume(self):
         for command, module in (("collect", "data"), ("fit", "fit"), ("arena", "arena"), ("evolve", "evolve")):

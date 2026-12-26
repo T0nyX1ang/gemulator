@@ -1,7 +1,7 @@
 """Rules engine, independent of HTTP and storage. All state is JSON serializable."""
 
 from gemulator.catalog import CARDS, COLOR_NAMES, COLORS, NOBLES, TOKEN_COLORS, empty_tokens
-from gemulator.compat import IS_MICROPYTHON, combinations, deepcopy, lru_cache, random, uuid4, zip
+from gemulator.compat import IS_MICROPYTHON, combinations, deepcopy, lru_cache, make_rng, uuid4, zip
 
 TARGET_SCORE = 15
 NOBLE_POINTS = 3
@@ -32,8 +32,7 @@ def token_vector_code(counts):
 
 
 def new_game(names=("玩家一", "玩家二"), seed=None, revision=1):
-    # Use OS entropy for real games; explicit seeds opt into reproducible tests.
-    rng = random.SystemRandom() if seed is None else random.Random(seed)
+    rng = make_rng(seed)
     decks, market = {}, {}
     for level in (1, 2, 3):
         deck = [card_id for card_id, card in CARDS.items() if card["level"] == level]

@@ -142,7 +142,7 @@ MCTS 固定根观察者，以可见局面建立根节点，后继按行动和观
 
 MCTS 默认使用 3 个根采样世界，并在各层对市场补牌和盲抽使用局部渐进扩宽（PW35）。在同一采样世界的同一条具体路径上，某个动作第 `n` 次被访问时，最多保留 `min(该级剩余牌数, floor(n^0.35))` 种抽牌结果。第 1 次沿用该世界原先的抽牌结果，第 8 次和第 24 次在牌数允许时分别扩到 2 种和 3 种。扩宽时从未采过的牌中等概率抽取，其他访问等概率复用已有结果，不按估值挑牌。不同结果各自保留后续牌面，即使对手盲抽的公开节点相同也不会混用底牌。
 
-扩宽沿用原模拟预算，以部分搜索深度换取更多翻牌样本。原生版与静态版都按 CPython 的方式将可见局面生成的字节种子与其 SHA-512 摘要拼接，再按大端序转换为整数。相同种子和相同采样调用顺序下，两端生成相同的随机序列。推理的浮点差异仍可能改变搜索路径。`arena` 和 `evolve` 可用 `--chance-alpha` 调整指数（范围 `0–1`，默认 `0.35`），设为 `0` 恢复每个世界内每条路径的固定抽牌。`arena` 的设置对双方本地模型生效，不改变外部对手。续跑旧任务时，未记录该参数的任务沿用固定抽牌。
+扩宽沿用原模拟预算，以部分搜索深度换取更多翻牌样本。原生版与静态版都将根观察者的可见局面编码按大端序直接转换为整数种子。相同种子和相同采样调用顺序下，两端生成相同的随机序列。推理的浮点差异仍可能改变搜索路径。`arena` 和 `evolve` 可用 `--chance-alpha` 调整指数（范围 `0–1`，默认 `0.35`），设为 `0` 恢复每个世界内每条路径的固定抽牌。`arena` 的设置对双方本地模型生效，不改变外部对手。续跑旧任务时，未记录该参数的任务沿用固定抽牌。
 
 各采样世界使用各自的盘面推进规则，按当前行动方的视角推理并从该世界的合法动作中选招。实际局面更新后从新的可见局面开始搜索。示教样本保存贵族动作到实体槽位的映射。
 
@@ -160,7 +160,7 @@ MCTS 通过注入的模型获得合法动作的先验概率和双方估值。模
 
 擂台结束时，终端事件 `arena_finished` 的 `opponent` 表示对手类型，`student_results` 统计本地受测模型的胜负平。
 
-`collect`、`fit`、`arena` 和 `evolve` 新建任务时默认从系统随机源取种子。可用 `--seed` 指定整数种子，传入 `--seed null` 与省略参数等效。使用 `--resume` 时，省略 `--seed` 或传入 `--seed null` 都会复用保存的种子。继续拟合时应沿用原来的 `--epochs`，因为总轮数会影响学习率计划。
+`collect`、`fit`、`arena` 和 `evolve` 新建任务时默认从系统随机源生成并保存整数种子。可用 `--seed` 指定非负整数，传入 `--seed null` 与省略参数等效。采集、拟合、对战和自战按用途、轮次或席位派生独立的整数种子。使用 `--resume` 时，省略 `--seed` 或传入 `--seed null` 都会复用保存的种子。继续拟合时应沿用原来的 `--epochs`，因为总轮数会影响学习率计划。
 
 #### 外部模型示教
 
@@ -174,7 +174,7 @@ uv run --no-dev --extra speedup python -m scripts.train_network fit `
     --run "TRAINING_PATH" --initial "INITIAL_DATA" --epochs 6 --batch-size 64 --threads 8 --checkpoint-format bin.gz
 uv run --no-dev --extra speedup python -m scripts.train_network arena `
     --run "TRAINING_PATH" --adapter "ADAPTER_PATH" --adapter-arg "ADAPTER_MODEL_DATA" `
-    --deps "INNER_DEPENDENCIES" --pairs 10 --simulations 128 --seed "SEED" --threads 8
+    --deps "INNER_DEPENDENCIES" --pairs 10 --simulations 128 --seed 42 --threads 8
 ```
 
 本项目同时支持 **按阶段示教** 。 `collect --stages all` 是默认行为，采集全局并写入 `examples.jsonl.gz`。指定 `--stages early mid late` 或其中任意几个阶段时，每个选中的阶段分别写入 `examples-early.jsonl.gz`、`examples-mid.jsonl.gz` 或 `examples-late.jsonl.gz`。每个文件继续按整局分配训练和验证样本，`collection.json` 记录各文件的样本数。拟合时用 `--examples` 指定要读取的文件。

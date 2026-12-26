@@ -98,8 +98,8 @@ class EngineTests(unittest.TestCase):
     def test_default_shuffle_and_nobles_use_system_random_without_a_prng(self):
         system_rng = random.SystemRandom()
         with (
-            patch("gemulator.engine.random.SystemRandom", return_value=system_rng) as source,
-            patch("gemulator.engine.random.Random", side_effect=AssertionError("Default games must use OS entropy")),
+            patch("gemulator.compat.random.SystemRandom", return_value=system_rng) as source,
+            patch("gemulator.compat.random.Random", side_effect=AssertionError("Default games must use OS entropy")),
             patch.object(system_rng, "shuffle", wraps=system_rng.shuffle) as shuffle,
             patch.object(system_rng, "sample", wraps=system_rng.sample) as sample,
         ):
@@ -367,23 +367,22 @@ class EngineTests(unittest.TestCase):
 
 
 class RootLayoutTests(unittest.TestCase):
-    def test_micropython_byte_seeds_match_cpython(self):
-        from hashlib import sha512
-
+    def test_micropython_integer_seeds_match_cpython(self):
         from gemulator.ai.mcts.board import position_key
-        from gemulator.compat._sha512 import digest
+        from gemulator.compat import make_rng
         from gemulator.compat.micro_stdlib import Random as MicroRandom
 
-        opening = position_key(new_game(seed=42), 0) + b":local-refill"
+        opening = int.from_bytes(position_key(new_game(seed=42), 0), "big")
         browser = MicroRandom()
-        # Include the SHA-512 padding boundary and multiple blocks.
-        for seed in (opening, b"", bytes(111), bytes(112), bytes(range(128)), bytes(range(256))):
-            with self.subTest(length=len(seed)):
-                self.assertEqual(digest(seed), sha512(seed).digest())
-                native = random.Random(seed)
+        for seed in (0, -1, 42, 2**64 - 1, opening):
+            with self.subTest(seed=seed):
+                native = make_rng(seed)
                 browser.seed(seed)
                 for n in range(36, 0, -1):
                     self.assertEqual(browser.randrange(n), native.randrange(n))
+        for invalid in ("42", b"42", 4.2, True):
+            with self.subTest(invalid=invalid), self.assertRaises(TypeError):
+                make_rng(invalid)
 
     def test_micropython_zip_detects_unequal_lengths_lazily(self):
         from gemulator.compat.micro_stdlib import zip as micro_zip

@@ -13,7 +13,7 @@ from gemulator.ai.mcts.action_ids import (
     repeated_takes,
 )
 from gemulator.ai.mcts.board import draw_level, position_key, prepare_draw
-from gemulator.compat import OrderedDict, Record, dataclass, perf_counter, random, zip
+from gemulator.compat import OrderedDict, Record, dataclass, make_rng, perf_counter, zip
 from gemulator.engine import RuleError, _advance_generated_take, score
 from gemulator.rules import _take_move, advance, describe, public_view, reservations, sample_position
 
@@ -410,7 +410,7 @@ class MCTSSearch:
     def __init__(self, model, *, settings=None, seed=0, selfplay=False, noble_order=None, zero_sum_values=False, rng=None):
         self.model = model
         self.settings = SearchSettings() if settings is None else settings
-        self.rng = random.Random(seed) if rng is None else rng
+        self.rng = make_rng(seed) if rng is None else rng
         self.selfplay = selfplay
         self.noble_order = noble_order
         self.zero_sum_values = zero_sum_values
@@ -663,7 +663,7 @@ class MCTSSearch:
             raise ValueError("Root visit floor exceeds the simulation budget.")
         seeds = WORLD_SEEDS[: min(self.settings.worlds, max(1, budget - minimum))] or (-1,)
         hidden = any(cid is None for player in view["players"] for _, cid in reservations(player))
-        board = sample_position(view, random.Random(seeds[0]))
+        board = sample_position(view, make_rng(seeds[0]))
         identity = position_key(board, observer), root_choices, tuple(sorted(excluded))
         # Only reuse within the same observable root. Advancing a tree to a
         # different root would require the real sequence of visible events.
@@ -679,7 +679,7 @@ class MCTSSearch:
         self._root, self._positions, self._tree_nodes = cached
         if self.settings.chance_alpha:
             # Isolate chance draws from play temperature, noise and the real deck.
-            self._chance_rng = random.Random(identity[0] + b":local-refill")
+            self._chance_rng = make_rng(int.from_bytes(identity[0], "big"))
         initial_nodes = len(self._tree_nodes) if self._positions else 0
         worlds = []
         floor_start = budget - minimum
@@ -696,7 +696,7 @@ class MCTSSearch:
                 slot = step % len(seeds)
                 seed = seeds[slot]
                 if slot == len(worlds):
-                    sampled = sample_position(view, random.Random(seed)) if hidden and slot else board
+                    sampled = sample_position(view, make_rng(seed)) if hidden and slot else board
                     key = self._observation(self._root, sampled)
                     position = self._positions.get(key)
                     expanded = position is None

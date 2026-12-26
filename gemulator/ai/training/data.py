@@ -9,13 +9,14 @@ from itertools import islice
 from math import isfinite
 from os import fsync
 from pathlib import Path
-from random import Random
 
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.board import STATE_WIDTH, encode_entity_board, noble_entities
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
-from gemulator.ai.training.files import _replace_with_retry, file_hash, run_lock, run_seed, write_json
+from gemulator.ai.training.files import _replace_with_retry, file_hash, run_lock, write_json
+from gemulator.ai.training.seeds import SeedStream, run_seed
 from gemulator.ai.training.workers import check_worker_cancelled, process_workers, work_results
+from gemulator.compat import make_rng
 from gemulator.engine import new_game, score
 from gemulator.rules import advance, legal_moves
 
@@ -98,7 +99,7 @@ def _stratified(buckets, budget, rng):
 def _rollout(case, deep, deep_positions, focus):
     seed, split = case
     board = new_game(seed=seed)
-    rng = Random(f"entity-distill:{seed}")
+    rng = make_rng(SeedStream.DISTILL.derive(seed))
     examples, choices, mapped = defaultdict(list), 0, 0
     candidates = {}
     staged = bool(focus.stages)
@@ -128,7 +129,7 @@ def _rollout(case, deep, deep_positions, focus):
     finished = board["phase"] == "finished"
     if not deep:
         return examples, choices, mapped, labeled, step, finished
-    selector = Random(f"entity-deep:{seed}")
+    selector = make_rng(SeedStream.DEEP.derive(seed))
     positions = []
     if staged:
         for board, moves in _stratified(candidates, deep_positions, selector):
@@ -236,7 +237,7 @@ def _collect(args, run):
             raise ValueError("The saved run combined stage data. Use a new --run directory to collect separate files.")
         if saved["settings"] != settings:
             raise ValueError("Collection settings or adapter files changed since the saved run.")
-    rng = Random(seed)
+    rng = make_rng(seed)
     seeds = rng.sample(range(2**31), args.games + args.validation_games)
     cases = [(seed, "train" if i < args.games else "validation") for i, seed in enumerate(seeds)]
     deep = args.deep_simulations
