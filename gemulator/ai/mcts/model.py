@@ -2,16 +2,15 @@
 
 from math import isfinite
 
-from gemulator.ai.mcts import action_ids
 from gemulator.ai.mcts.features import (
     _HIDDEN,
     _MAIN_TARGETS,
     ACTION_WIDTH,
-    ENTITY_POLICY_STRUCTURE,
     ENTITY_TARGET_FEATURES,
     ENTITY_VARIANT_FEATURES,
 )
 
+ENTITY_SCHEMA = "gemulator-entity-3"
 ENCODERS = {"color": 50, "card": 8, "noble": 6, "deck": 29, "global": 11}
 WIDTH, HEADS, BLOCKS = 96, 4, 3
 _HEAD_WIDTH = WIDTH // HEADS
@@ -88,8 +87,6 @@ def _validate_tensors(tensors, shapes):
 class ModelWeights:
     """Entity model weights and checkpoint validation."""
 
-    schema = "gemulator-entity-3"
-
     def __init__(self, entity, state):
         self.entity = entity
         self.state = state
@@ -97,13 +94,8 @@ class ModelWeights:
     @classmethod
     def from_dict(cls, state):
         data = state.get("model", state) if isinstance(state, dict) else None
-        if (
-            not isinstance(data, dict)
-            or data.get("schema") != cls.schema
-            or data.get("action_encoding") != action_ids.ACTION_ENCODING
-            or data.get("policy_structure") != ENTITY_POLICY_STRUCTURE
-        ):
-            raise ValueError(f"Expected a {cls.schema} checkpoint.")
+        if not isinstance(data, dict) or data.get("schema") != ENTITY_SCHEMA:
+            raise ValueError(f"Expected a {ENTITY_SCHEMA} checkpoint.")
         _validate_tensors(data.get("entity"), TENSOR_SHAPES)
         policy_shapes = {
             key: shape
@@ -114,10 +106,4 @@ class ModelWeights:
         return cls(data["entity"], data["state"])
 
     def to_dict(self):
-        return {
-            "schema": self.schema,
-            "policy_structure": ENTITY_POLICY_STRUCTURE,
-            "action_encoding": action_ids.ACTION_ENCODING,
-            "entity": self.entity,
-            "state": self.state,
-        }
+        return {"schema": ENTITY_SCHEMA, "entity": self.entity, "state": self.state}

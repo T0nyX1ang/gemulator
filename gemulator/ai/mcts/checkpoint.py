@@ -7,7 +7,7 @@ from array import array
 from math import prod
 from pathlib import Path
 
-from gemulator.ai.mcts.model import AFFINES, EMBEDDINGS, NORMS, POLICY_AFFINES, WIDTH, ModelWeights
+from gemulator.ai.mcts.model import AFFINES, EMBEDDINGS, ENTITY_SCHEMA, NORMS, POLICY_AFFINES, WIDTH, ModelWeights
 
 MODEL_FILENAME = "entity-v3.bin.gz"
 DEFAULT_MODEL = Path(__file__).resolve().parents[3] / "config" / MODEL_FILENAME
@@ -52,7 +52,7 @@ def _binary_state(data):
     if sys.byteorder != "little":
         packed.byteswap()
     if not packed or packed[0] != _BINARY_VERSION:
-        raise ValueError("Expected a gemulator-entity-3 FP32 checkpoint.")
+        raise ValueError(f"Expected a {ENTITY_SCHEMA} FP32 checkpoint.")
     state = ModelWeights({}, {}).to_dict()
     offset = 1
     for section, name, shape, dimensions in _binary_layout():
