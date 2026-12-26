@@ -5,7 +5,6 @@ import json
 import os
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from random import SystemRandom
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -79,12 +78,6 @@ def file_hash(path):
         for chunk in iter(lambda: stream.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def run_seed(seed, saved=None):
-    if seed is not None:
-        return seed
-    return SystemRandom().getrandbits(64) if saved is None else saved
 
 
 @contextmanager

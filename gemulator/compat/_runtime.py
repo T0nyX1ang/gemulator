@@ -12,6 +12,7 @@ __all__ = (
     "deepcopy",
     "is_relative_to",
     "lru_cache",
+    "make_rng",
     "merge_maps",
     "perf_counter",
     "random",
@@ -43,6 +44,15 @@ else:
     from threading import Event, Lock
     from time import perf_counter
     from uuid import uuid4
+
+
+def make_rng(seed=None):
+    """Use system entropy unless an explicit integer selects a reproducible stream."""
+    if seed is None:
+        return random.SystemRandom()
+    if type(seed) is not int:
+        raise TypeError("Expected an integer seed or None.")
+    return random.Random(seed)
 
 
 def merge_maps(*parts):

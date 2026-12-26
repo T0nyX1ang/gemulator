@@ -1,6 +1,6 @@
 """MicroPython replacements for the standard-library subset used by the game.
 
-The MT19937 integer and byte seeds, bit generation, shuffle and sample algorithms match
+The MT19937 integer seeds, bit generation, shuffle and sample algorithms match
 CPython. Real, unseeded deals use Web Crypto rather than this deterministic RNG.
 """
 
@@ -99,12 +99,9 @@ class Random:
         self.seed(seed)
 
     def seed(self, seed):
-        if isinstance(seed, bytes):
-            # CPython Random.seed(version=2). Load only for byte-seeded searches.
-            from gemulator.compat._sha512 import digest
-
-            seed = int.from_bytes(seed + digest(seed), "big")
-        seed = abs(int(seed))
+        if type(seed) is not int:
+            raise TypeError("Expected an integer seed.")
+        seed = abs(seed)
         key = []
         while seed:
             key.append(seed & 4294967295)

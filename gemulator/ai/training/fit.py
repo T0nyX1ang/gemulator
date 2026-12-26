@@ -2,13 +2,14 @@
 
 import json
 from math import isfinite
-from random import Random
 from time import perf_counter
 
 from gemulator.ai.backend.numpy.inference import load_numpy
 from gemulator.ai.mcts.checkpoint import state_bytes
 from gemulator.ai.training.data import example_counts, example_manifest_path, iter_examples
-from gemulator.ai.training.files import atomic_write_bytes, checkpoint_format, file_hash, run_lock, run_seed, write_json
+from gemulator.ai.training.files import atomic_write_bytes, checkpoint_format, file_hash, run_lock, write_json
+from gemulator.ai.training.seeds import SeedStream, run_seed
+from gemulator.compat import make_rng
 
 
 def _prepare(paths, replay, replay_count, rng, *, max_examples=None):
@@ -174,7 +175,7 @@ def _fit_epochs(args, trainer, settings, paths, best, checkpoint, metrics, progr
         paths,
         args.replay,
         args.replay_count,
-        Random(f"replay:{seed}"),
+        make_rng(SeedStream.REPLAY.derive(seed)),
         max_examples=settings["max_examples"],
     )
     train_indices = list(range(len(train.examples))) + list(range(primary_count)) * (args.primary_repeat - 1)
@@ -194,7 +195,7 @@ def _fit_epochs(args, trainer, settings, paths, best, checkpoint, metrics, progr
         "initial_learning_rate": args.learning_rate,
         "preparation_seconds": round(perf_counter() - prepared_at, 2),
     }
-    rng = Random(seed)
+    rng = make_rng(seed)
     first_epoch = len(metrics["history"])
     for _ in range(1, first_epoch):
         rng.shuffle(train_indices)

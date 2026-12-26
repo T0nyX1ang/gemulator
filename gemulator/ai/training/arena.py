@@ -3,15 +3,15 @@
 import json
 from dataclasses import replace
 from pathlib import Path
-from random import Random
 from time import perf_counter
 
 from gemulator.ai.backend import load_model
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, terminal_winners
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
-from gemulator.ai.training.files import file_hash, run_checkpoint, run_seed, write_json
+from gemulator.ai.training.files import file_hash, run_checkpoint, write_json
+from gemulator.ai.training.seeds import SeedStream, run_seed
 from gemulator.ai.training.workers import check_worker_cancelled, process_workers, work_results, worker_cancelled
-from gemulator.compat import asdict
+from gemulator.compat import asdict, make_rng
 from gemulator.engine import new_game, score, snapshot
 from gemulator.rules import advance, legal_moves
 
@@ -36,10 +36,17 @@ def _play(case):
         raise RuntimeError("Arena worker is not initialized.")
     student, local, external, student_settings, opponent_settings, training_arena = _arena
     started = perf_counter()
-    rng = Random(f"entity-arena:{seed}")
-    student_tree = MCTSSearch(student, settings=student_settings, rng=Random(f"{seed}:{student_seat}"), zero_sum_values=True)
+    rng = make_rng(SeedStream.ADAPTER.derive(seed))
+    student_tree = MCTSSearch(
+        student, settings=student_settings, seed=SeedStream.ARENA_PLAYER.derive(seed, student_seat), zero_sum_values=True
+    )
     opponent_tree = (
-        MCTSSearch(local, settings=opponent_settings, rng=Random(f"{seed}:{1 - student_seat}"), zero_sum_values=True)
+        MCTSSearch(
+            local,
+            settings=opponent_settings,
+            seed=SeedStream.ARENA_PLAYER.derive(seed, 1 - student_seat),
+            zero_sum_values=True,
+        )
         if local is not None
         else None
     )
@@ -115,7 +122,7 @@ def arena(args, *, search_settings=None):
         source = progress if progress.exists() else result
         saved = json.loads(source.read_text(encoding="utf-8"))
     seed = run_seed(args.seed, saved["seed"] if saved else None)
-    seeds = Random(seed).sample(range(2**31), args.pairs)
+    seeds = make_rng(seed).sample(range(2**31), args.pairs)
     cases = [(name, game_seed, seat) for game_seed in seeds for seat in (0, 1)]
     setup = {
         "opponents": [name],

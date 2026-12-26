@@ -1196,7 +1196,7 @@ function scheduleReplayAnalysis() {
       viewer: context.viewer,
       game_id: context.gameId,
       session_id: context.sessionId,
-      request_id: `${Date.now()}-${request}-${Math.random().toString(36).slice(2)}`,
+      request_id: `${Date.now()}-${request}-${crypto.getRandomValues(new Uint32Array(1))[0]}`,
     };
     const job = { position, controller: new AbortController() };
     replayAnalysisJob = job;

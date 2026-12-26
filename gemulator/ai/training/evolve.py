@@ -6,7 +6,6 @@ from argparse import BooleanOptionalAction
 from dataclasses import dataclass, fields
 from math import isfinite
 from pathlib import Path
-from random import Random, SystemRandom
 from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
 
@@ -26,8 +25,9 @@ from gemulator.ai.training.files import (
     write_json,
 )
 from gemulator.ai.training.fit import fit
+from gemulator.ai.training.seeds import SeedStream, run_seed
 from gemulator.ai.training.workers import default_threads, process_workers, work_results, worker_cancelled
-from gemulator.compat import asdict
+from gemulator.compat import asdict, make_rng
 from gemulator.engine import new_game, snapshot
 from gemulator.rules import advance
 
@@ -100,7 +100,7 @@ def _play(case, model, search_settings, q_weight):
         MCTSSearch(
             model,
             settings=search_settings,
-            rng=Random(f"entity-selfplay:{seed}:{seat}"),
+            seed=SeedStream.SELFPLAY_PLAYER.derive(seed, seat),
             selfplay=True,
             zero_sum_values=True,
         )
@@ -149,7 +149,7 @@ def _collect(directory, champion, training, search, seed, jobs):
     manifest = directory / "collection.json"
     if path.is_file() and manifest.is_file():
         return json.loads(manifest.read_text(encoding="utf-8"))
-    rng = Random(seed)
+    rng = make_rng(seed)
     seeds = [rng.getrandbits(64) for _ in range(training.games + training.validation_games)]
     cases = [(seed, "train" if i < training.games else "validation") for i, seed in enumerate(seeds)]
     counts = {"train": 0, "validation": 0}
@@ -244,7 +244,7 @@ def _evolve(args, run):
         initial = load_model(args.initial or DEFAULT_MODEL)
         initial_name = f"initial.{file_format}"
         atomic_write_bytes(run / initial_name, state_bytes(initial.to_dict(), file_format=file_format))
-        seed = SystemRandom().getrandbits(64) if args.seed is None else args.seed
+        seed = run_seed(args.seed)
         state = {
             "schema": SCHEMA,
             "seed": seed,
@@ -271,12 +271,14 @@ def _evolve(args, run):
         directory = _round_path(run, index)
         directory.mkdir(exist_ok=True)
         _event("round_started", iteration=index, champion=state["champion"])
-        collection = _collect(directory, champion, training, search, f"{state['seed']}:{index}", args.jobs)
+        game_seed = SeedStream.ROUND_GAMES.derive(state["seed"], index)
+        collection = _collect(directory, champion, training, search, game_seed, args.jobs)
         start = max(1, index - training.history_iterations + 1)
         paths = [_round_path(run, n) / "examples.jsonl.gz" for n in range(start, index + 1)]
         fitted = directory / "candidate"
         candidate = fitted / exported.name
         fit_report = fitted / "fit.json"
+        resume_fit = (fitted / "fit.resume.npz").exists()
         if not (
             candidate.is_file()
             and fit_report.is_file()
@@ -285,7 +287,7 @@ def _evolve(args, run):
             fit(
                 SimpleNamespace(
                     run=fitted,
-                    resume=(fitted / "fit.resume.npz").exists(),
+                    resume=resume_fit,
                     initial=champion,
                     checkpoint_format=file_format,
                     examples=paths,
@@ -296,7 +298,7 @@ def _evolve(args, run):
                     batch_size=training.batch_size,
                     threads=args.threads,
                     learning_rate=training.learning_rate,
-                    seed=Random(f"{state['seed']}:fit:{index}").getrandbits(63),
+                    seed=None if resume_fit else SeedStream.ROUND_FIT.derive(state["seed"], index),
                 ),
                 select_initial=False,
                 max_examples=training.max_examples,
@@ -316,7 +318,7 @@ def _evolve(args, run):
                     pairs=training.arena_games // 2,
                     simulations=search.simulations,
                     student_simulations=None,
-                    seed=f"{state['seed']}:arena:{index}",
+                    seed=SeedStream.ROUND_ARENA.derive(state["seed"], index),
                     threads=args.jobs,
                     resume=resume,
                 ),
