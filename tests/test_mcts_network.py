@@ -18,6 +18,7 @@ from unittest.mock import patch
 from gemulator import engine
 from gemulator.ai import analyze_position, choose_action
 from gemulator.ai.backend import load_model
+from gemulator.ai.checkmate.analysis import tactics_steps
 from gemulator.ai.effects import public_effects
 from gemulator.ai.mcts.action_ids import IDLE_TAKE, INDEXED_ACTIONS, action_indices, indexed_moves, noble_slots
 from gemulator.ai.mcts.board import (
@@ -32,7 +33,8 @@ from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, binary_model_bytes, depl
 from gemulator.ai.mcts.model import ENTITY_SCHEMA, ModelWeights
 from gemulator.ai.mcts.search import SIMULATIONS, Decision, MCTSSearch, SearchSettings, SearchStopped
 from gemulator.ai.runtime import _ratings, _replay_alternatives
-from gemulator.ai.training.arena import arena
+from gemulator.ai.training.arena import _init_arena, arena
+from gemulator.ai.training.arena import _play as play_arena
 from gemulator.ai.training.data import _collect_games, _Focus, collect, example_counts, iter_examples
 from gemulator.ai.training.evolve import _play, _promoted
 from gemulator.ai.training.seeds import SeedStream, run_seed
@@ -576,6 +578,27 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         self.assertIsNone(public["return_decision"]["revealed_card"])
         self.assertNotIn("return_view", public["actual_operation"])
 
+    def test_replay_take_uses_the_main_recommendations_return(self):
+        game = crowded_game(0, nobles=False)
+
+        def rate_takes(tree, known):
+            ratings = _ratings(tree, known)
+            for item in ratings.values():
+                move = item["action"]
+                if move["action"] == "take":
+                    item.update(visits=1, q=0.5)
+                    if move["return_tokens"] == {"green": 2, "red": 1}:
+                        item.update(visits=20, q=0.1)
+            return ratings
+
+        with patch.dict(SIMULATIONS, fast=8), patch("gemulator.ai.runtime._ratings", side_effect=rate_takes):
+            report = analyze_position(snapshot(game), "fast", model=_FixedModel())
+        best = report["recommendation"]
+        self.assertEqual(best["visits"], 20)
+        option = next(x for x in report["take_options"] if x["action"]["tokens"] == best["action"]["tokens"])
+        self.assertEqual(option["action"], best["action"])
+        self.assertEqual(option["visits"], best["visits"])
+
     def test_replay_card_prefers_the_most_visited_payment_and_action(self):
         game = engine.new_game(seed=42)
         card = game["market"]["1"][0]
@@ -608,6 +631,15 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
                     self.assertTrue(
                         any(item["action"].get("card_id") == card and item["score"] == 30.0 for item in report["actions"])
                     )
+
+            reserve_visits = 0
+            reserve = {"action": "reserve", "card_id": card, "player_id": 0}
+            (index,) = action_indices(game, (reserve,), noble_slots(game))
+            with patch("gemulator.ai.runtime._proof_depths", return_value={index: 2}):
+                report = analyze_position(snapshot(game), "standard", model=_FixedModel())
+            rating = report["cards"][card]
+            self.assertEqual((rating["best_action"], rating["score"]), ("reserve", 100.0))
+            self.assertEqual(rating["alternatives"]["buy"]["visits"], 5)
 
     def test_cancelled_batch_releases_virtual_visits_before_tree_reuse(self):
         model = _BatchModel()
@@ -1138,6 +1170,20 @@ class EntityTests(unittest.TestCase):
                     run.assert_called_once()
                     self.assertEqual(run.call_args.args[0].seed, expected)
 
+    def test_full_arena_uses_live_search_and_seat_budgets(self):
+        settings = SearchSettings(max_turns=2, leaf_batch_size=2, chance_alpha=0)
+        with (
+            patch("gemulator.ai.training.arena._arena", None),
+            patch("gemulator.ai.training.arena.load_model", side_effect=[_FixedModel(), _FixedModel()]),
+            patch("gemulator.ai.runtime.tactics_steps", wraps=tactics_steps) as probe,
+        ):
+            _init_arena("student", "reference", None, [], 7, 11, settings, False, "full")
+            result = play_arena(("reference", 42, 1))
+        self.assertEqual(probe.call_count, 2)
+        self.assertEqual(result["native_simulations"], [11, 7])
+        self.assertTrue(result["turn_cap"])
+        self.assertEqual([row["mcts"] for row in result["decision_methods"]], [1, 1])
+
     def test_arena_resume_only_replays_missing_cases(self):
         def play(case):
             opponent, seed, seat = case
@@ -1177,6 +1223,7 @@ class EntityTests(unittest.TestCase):
                 )
                 progress = result.with_suffix(".partial.json")
                 legacy = dict(original, games=original["games"][:2])
+                self.assertEqual(legacy.pop("arena_mode"), "mcts")
                 self.assertEqual(legacy.pop("chance_alpha"), 0.35)
                 legacy.pop("leaf_batch_size")
                 progress.write_text(json.dumps(legacy), encoding="utf-8")
@@ -1192,6 +1239,11 @@ class EntityTests(unittest.TestCase):
                 self.assertEqual(worker.call_count, 2)
                 self.assertEqual(json.loads(result.read_text(encoding="utf-8")), dict(original, chance_alpha=0.0))
                 self.assertFalse(progress.exists())
+                args.arena_mode = "full"
+                full = run / "arena-reference-20-full.json"
+                full.write_text(result.read_text(encoding="utf-8"), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "settings must match"):
+                    arena(args)
 
     def test_collect_resume_keeps_completed_groups_and_random_seed(self):
         for stages in (("all",), ("early", "mid", "late")):

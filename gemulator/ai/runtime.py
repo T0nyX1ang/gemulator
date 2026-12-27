@@ -26,10 +26,12 @@ def load_model(path=None, backend="auto"):
     return load_backend(path, backend, cache_batches=True)
 
 
-def _search(model, level):
+def _search(model, level, *, settings=None):
     return MCTSSearch(
         model,
-        settings=SearchSettings(simulations=SIMULATIONS[level], forced_playouts=False, max_turns=0),
+        settings=settings
+        if settings is not None
+        else SearchSettings(simulations=SIMULATIONS[level], forced_playouts=False, max_turns=0),
         zero_sum_values=True,
     )
 
@@ -53,7 +55,9 @@ def explain_action(move, board, defense=None, *, forced_win=False, checkmate_dep
     return f"{detail} · {reason}" if reason else detail
 
 
-def _tactical_decision_steps(view, level, model, cancelled, jobs, *, ignore_defender_blind, replay=False, preferred=None):
+def _tactical_decision_steps(
+    view, level, model, cancelled, jobs, *, ignore_defender_blind, replay=False, preferred=None, search_settings=None
+):
     """Share the strict proof and the live tie-breaker, keeping replay ratings separate."""
     started = perf_counter()
     check_cancelled(cancelled)
@@ -81,7 +85,7 @@ def _tactical_decision_steps(view, level, model, cancelled, jobs, *, ignore_defe
         plan = next(iter(wins.values()))
         decision = Decision(plan, "", {"method": "checkmate", "value": None, "simulations": 0, "samples": 0})
     else:
-        tree = _search(load_model() if model is None else model, level)
+        tree = _search(load_model() if model is None else model, level, settings=search_settings)
         decision = tree.search(view, cancelled=cancelled, greedy=True, root_choices=tuple(wins)).decision
         win_ids = {tree.root.actions[i]: plan for i, plan in wins.items()}
         ratings = _ratings(tree, only=win_ids)
@@ -108,13 +112,15 @@ def _tactical_decision_steps(view, level, model, cancelled, jobs, *, ignore_defe
     return decision, attack, extra_nodes
 
 
-def choose_action_steps(view, level="strong", *, model=None, cancelled=None, jobs=1, ignore_defender_blind=False):
+def choose_action_steps(
+    view, level="strong", *, model=None, cancelled=None, jobs=1, ignore_defender_blind=False, search_settings=None
+):
     started = perf_counter()
     decision, attack, extra_nodes = yield from _tactical_decision_steps(
-        view, level, model, cancelled, jobs, ignore_defender_blind=ignore_defender_blind
+        view, level, model, cancelled, jobs, ignore_defender_blind=ignore_defender_blind, search_settings=search_settings
     )
     if decision is None:
-        tree = _search(load_model() if model is None else model, level)
+        tree = _search(load_model() if model is None else model, level, settings=search_settings)
         decision = tree.search(view, cancelled=cancelled, greedy=True).decision
         decision.stats["nodes"] = decision.stats["simulations"] + attack.get("nodes", 0) + extra_nodes
     decision.stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
@@ -563,19 +569,21 @@ def analyze_position_steps(
     stats["value"] = result["recommendation"]["score"] if result["recommendation"] else None
     stats["selected_visits"] = result["recommendation"]["visits"] if result["recommendation"] else 0
 
-    for candidate in result["actions"]:
+    card_ranks, deck_ranks = {}, {}
+    for index, candidate in zip(ranked, result["actions"], strict=True):
         item = {key: value for key, value in candidate.items() if key != "return_options"}
         action = item["action"]
         cid, tier, kind = action.get("card_id"), action.get("level"), action["action"]
+        rank = _action_rank(item, index, item.get("checkmate_depth"), None)
         if cid is not None:
             card = result["cards"].setdefault(cid, {"kind": "action", "best_action": kind, "alternatives": {}})
             alternatives = card["alternatives"]
-            if kind not in alternatives or _variant_rank(item) > _variant_rank(alternatives[kind]):
+            if kind not in alternatives or rank < card_ranks[cid, kind]:
                 alternatives[kind] = item
-        elif tier is not None:
-            current = result["decks"].get(str(tier))
-            if current is None or _variant_rank(item) > _variant_rank(current):
-                result["decks"][str(tier)] = dict(item, kind="action", expected=True, samples=stats["samples"])
+                card_ranks[cid, kind] = rank
+        elif tier is not None and (tier not in deck_ranks or rank < deck_ranks[tier]):
+            result["decks"][str(tier)] = dict(item, kind="action", expected=True, samples=stats["samples"])
+            deck_ranks[tier] = rank
 
     for cid, card in result["cards"].items():
         alternatives = card["alternatives"]
@@ -583,22 +591,22 @@ def analyze_position_steps(
         if purchase is not None and "payment" not in purchase["action"]:
             action = dict(purchase["action"], payment=default_payment(board["players"][actor], cid))
             alternatives["buy"] = dict(purchase, action=action)
-        top = max(alternatives, key=lambda option: _card_action_rank(alternatives[option]))
+        top = min(alternatives, key=lambda option: card_ranks[cid, option])
         card.update(score=alternatives[top]["score"], best_action=top)
 
     # A human can pick a different take/return sequence that has the exact
     # same successor. Use its representative value and keep the chosen pickup.
-    take_options = {}
+    take_options, take_ranks = {}, {}
     takes = [move for move in legal_moves(board, distinct=False) if move["action"] == "take"]
     for index, move in zip(action_indices(board, takes, slots), takes, strict=True):
-        item = _entry(move, ratings[index], checkmate_depths.get(index))
+        depth = checkmate_depths.get(index)
+        item = _entry(move, ratings[index], depth, conditional_depth if index == selected else None)
         key = bytes(move["tokens"].get(c, 0) for c in COLORS)
-        previous = take_options.get(key)
-        if previous is None or (item.get("forced_win", False), _entry_probability(item)) > (
-            previous.get("forced_win", False),
-            _entry_probability(previous),
-        ):
+        # Match the main recommendation ordering, not the highest raw Q.
+        rank = _action_rank(ratings[index], index, depth, selected)
+        if key not in take_ranks or rank < take_ranks[key]:
             take_options[key] = item
+            take_ranks[key] = rank
     result["take_options"] = list(take_options.values())
     played = _actual(actual_operation, known, board, ratings, checkmate_depths, played_options)
     presented = played

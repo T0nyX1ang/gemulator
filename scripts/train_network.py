@@ -86,6 +86,12 @@ def main(argv=None):
         "--simulations", type=_positive, default=64, help="Opponent budget, also used by the student by default"
     )
     arena.add_argument("--student-simulations", type=_positive, help="Override the student's simulation budget")
+    arena.add_argument(
+        "--arena-mode",
+        choices=("mcts", "full"),
+        default="mcts",
+        help="MCTS only (default), or native live decisions including strict and conditional proofs",
+    )
     arena.add_argument("--leaf-batch-size", type=_positive, help="Set the native MCTS leaf batch size")
     arena.add_argument("--chance-alpha", type=float, help="Local draw widening exponent for native players (0 disables)")
     _threads(arena, "Maximum number of simultaneous game processes", processes=True)
