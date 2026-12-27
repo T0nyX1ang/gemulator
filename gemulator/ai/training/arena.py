@@ -6,7 +6,9 @@ from pathlib import Path
 from time import perf_counter
 
 from gemulator.ai.backend import load_model
-from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, terminal_winners
+from gemulator.ai.checkmate.solver import run_search
+from gemulator.ai.mcts.search import SIMULATIONS, MCTSSearch, SearchSettings, terminal_winners
+from gemulator.ai.runtime import choose_action_steps
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
 from gemulator.ai.training.files import file_hash, run_checkpoint, write_json
 from gemulator.ai.training.seeds import SeedStream, run_seed
@@ -19,26 +21,42 @@ _arena = None
 
 
 def _init_arena(
-    checkpoint, reference, adapter, adapter_arg, student_simulations, opponent_simulations, settings, training_arena
+    checkpoint,
+    reference,
+    adapter,
+    adapter_arg,
+    student_simulations,
+    opponent_simulations,
+    settings,
+    training_arena,
+    arena_mode="mcts",
 ):
     global _arena
-    student = load_model(checkpoint)
-    local = load_model(reference) if reference is not None else None
+    full = arena_mode == "full"
+    student = load_model(checkpoint, cache_batches=full)
+    local = load_model(reference, cache_batches=full) if reference is not None else None
     external = load_adapter(adapter, adapter_arg) if adapter is not None else None
     student_settings = replace(settings, simulations=student_simulations, forced_playouts=False)
     opponent_settings = replace(settings, simulations=opponent_simulations, forced_playouts=False)
-    _arena = student, local, external, student_settings, opponent_settings, training_arena
+    _arena = student, local, external, student_settings, opponent_settings, training_arena, arena_mode
 
 
 def _play(case):
     name, seed, student_seat = case
     if _arena is None:
         raise RuntimeError("Arena worker is not initialized.")
-    student, local, external, student_settings, opponent_settings, training_arena = _arena
+    student, local, external, student_settings, opponent_settings, training_arena, arena_mode = _arena
     started = perf_counter()
     rng = make_rng(SeedStream.ADAPTER.derive(seed))
-    student_tree = MCTSSearch(
-        student, settings=student_settings, seed=SeedStream.ARENA_PLAYER.derive(seed, student_seat), zero_sum_values=True
+    student_tree = (
+        MCTSSearch(
+            student,
+            settings=student_settings,
+            seed=SeedStream.ARENA_PLAYER.derive(seed, student_seat),
+            zero_sum_values=True,
+        )
+        if arena_mode == "mcts"
+        else None
     )
     opponent_tree = (
         MCTSSearch(
@@ -47,30 +65,59 @@ def _play(case):
             seed=SeedStream.ARENA_PLAYER.derive(seed, 1 - student_seat),
             zero_sum_values=True,
         )
-        if local is not None
+        if local is not None and arena_mode == "mcts"
         else None
     )
     board = new_game(seed=seed)
     winners, steps = (), 0
     clocks = [0.0, 0.0]
+    methods = [{"mcts": 0, "strict": 0, "conditional": 0, "adapter": 0} for _ in range(2)]
+    simulations = [0, 0]
+    # Full mode uses the live fresh-tree decision and proof limits; the outer
+    # game still has the arena turn-cap safeguard. Custom budgets use standard
+    # proof limits (all four official tiers currently share the same limits).
+    live_settings = [replace(student_settings, max_turns=0), replace(opponent_settings, max_turns=0)]
     while not winners:
         check_worker_cancelled()
         actor = board["current_player"]
         before = perf_counter()
         tree = student_tree if actor == student_seat else opponent_tree
-        if tree is not None:
+        native = student if actor == student_seat else local
+        if arena_mode == "full" and native is not None:
+            settings = live_settings[0 if actor == student_seat else 1]
+            level = next((name for name, budget in SIMULATIONS.items() if budget == settings.simulations), "standard")
+            decision = run_search(
+                choose_action_steps(
+                    snapshot(board),
+                    level,
+                    model=native,
+                    jobs=1,
+                    ignore_defender_blind=True,
+                    cancelled=worker_cancelled,
+                    search_settings=settings,
+                )
+            )
+            move = decision.action
+            st = decision.stats
+            method = "strict" if st.get("forced_win") else "conditional" if st.get("conditional_checkmate") else "mcts"
+            methods[actor][method] += 1
+            simulations[actor] += st["simulations"]
+        elif tree is not None:
             if training_arena:
                 temperature = tree.settings.arena_temperature(steps + 1)
                 greedy = tree.settings.arena_temperature_turns >= 0
             else:
                 temperature, greedy = 0, True
-            move = tree.search(
+            decision = tree.search(
                 snapshot(board),
                 temperature=temperature,
                 greedy=greedy,
                 cancelled=worker_cancelled,
                 details=False,
-            ).decision.action
+            ).decision
+            move = decision.action
+            methods[actor]["mcts"] += 1
+            simulations[actor] += decision.stats["simulations"]
         else:
             moves = legal_moves(board)
             (label,) = analyze_positions(
@@ -83,6 +130,7 @@ def _play(case):
             if len(target) != len(moves):
                 raise ValueError("The arena adapter must return one probability per legal move.")
             move = moves[max(range(len(moves)), key=target.__getitem__)]
+            methods[actor]["adapter"] += 1
         clocks[actor] += perf_counter() - before
         board = advance(board, move)
         steps += 1
@@ -92,6 +140,8 @@ def _play(case):
         "seed": seed,
         "student_seat": student_seat,
         "steps": steps,
+        "decision_methods": methods,
+        "native_simulations": simulations,
         "winners": winners,
         "scores": [score(p) for p in board["players"]],
         "turn_cap": board["phase"] != "finished",
@@ -115,17 +165,23 @@ def arena(args, *, search_settings=None):
     checkpoint = args.checkpoint or run_checkpoint(args.run)
     student_budget = args.student_simulations or args.simulations
     budget = str(student_budget) if student_budget == args.simulations else f"{student_budget}-vs-{args.simulations}"
-    result = args.run / f"arena-{name}-{budget}.json"
+    arena_mode = getattr(args, "arena_mode", "mcts")
+    if arena_mode not in ("mcts", "full") or (arena_mode == "full" and search_settings is not None):
+        raise ValueError("Full arena mode is only supported for standalone arena evaluation.")
+    suffix = "-full" if arena_mode == "full" else ""
+    result = args.run / f"arena-{name}-{budget}{suffix}.json"
     progress = result.with_suffix(".partial.json")
     saved = None
     if args.resume:
         source = progress if progress.exists() else result
         saved = json.loads(source.read_text(encoding="utf-8"))
+        saved.setdefault("arena_mode", "mcts")
     seed = run_seed(args.seed, saved["seed"] if saved else None)
     seeds = make_rng(seed).sample(range(2**31), args.pairs)
     cases = [(name, game_seed, seat) for game_seed in seeds for seat in (0, 1)]
     setup = {
         "opponents": [name],
+        "arena_mode": arena_mode,
         "simulations": args.simulations,
         "student_simulations": student_budget,
         "seed": seed,
@@ -165,6 +221,7 @@ def arena(args, *, search_settings=None):
         args.simulations,
         settings,
         search_settings is not None,
+        arena_mode,
     )
     completed = {}
     report = dict(setup, games=[], totals={})
