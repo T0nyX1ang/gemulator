@@ -9,7 +9,7 @@ from gemulator import engine
 from gemulator.ai import analyze_position, choose_action
 from gemulator.ai.checkmate import winning_moves
 from gemulator.ai.checkmate.analysis import LIMITS as CHECKMATE_LIMITS
-from gemulator.ai.checkmate.analysis import analyze_tactics
+from gemulator.ai.checkmate.analysis import analyze_tactics, tactics_steps
 from gemulator.ai.checkmate.parallel import _batch, default_jobs
 from gemulator.ai.checkmate.solver import (
     CHECKMATE,
@@ -151,6 +151,8 @@ class CheckmateSolverTests(unittest.TestCase):
         scored = report["actual_operation"]
         self.assertEqual(scored["checkmate"], {"status": CHECKMATE, "depth": 2})
         self.assertEqual((scored["score"], scored["checkmate_depth"]), (100.0, 2))
+        self.assertEqual(report["stats"]["selected_visits"], report["recommendation"]["visits"])
+        self.assertEqual(report["stats"]["tactical_nodes"], 0)
 
     def test_all_proven_openings_receive_full_credit_in_replay(self):
         game = crowded_game(0, nobles=False)
@@ -665,6 +667,8 @@ class ReplayProofTests(unittest.TestCase):
             public = store.analysis(0, viewer=0, level="fast")
         solver.assert_not_called()
         self.assertEqual(public["return_decision"]["win_rate"]["method"], "mcts")
+        self.assertEqual(public["stats"]["tactical_nodes"], 0)
+        self.assertEqual(public["stats"]["return_tactical_nodes"], 0)
 
     def test_winning_reservation_requires_a_winning_return(self):
         for inline in (True, False):
@@ -680,7 +684,14 @@ class ReplayProofTests(unittest.TestCase):
                         self.play(store, "reserve", level=2)
                         self.assertEqual(store._game["phase"], "return_tokens")
                         self.play(store, "return_tokens", tokens={color: 1})
-                    report = store.analysis(0, level="fast")
+                    with patch("gemulator.ai.runtime.tactics_steps", wraps=tactics_steps) as probes:
+                        report = store.analysis(0, level="fast")
+                    # One proof per decision, even with several guaranteed
+                    # returns for a single pre-draw reservation.
+                    self.assertEqual(probes.call_count, 2)
+                    self.assertEqual(
+                        report["stats"]["return_selected_visits"], report["return_decision"]["recommendation"]["visits"]
+                    )
                     played = report["actual_operation"]
                     self.assertEqual(played.get("forced_win", False), color == "red")
                     self.assertEqual(played["win_probability"] == 1.0, color == "red")
@@ -771,6 +782,55 @@ class AttackOnlyTests(unittest.TestCase):
 
 
 class WinningMoveTests(unittest.TestCase):
+    def test_strict_win_always_precedes_a_shorter_conditional_win(self):
+        view = engine.snapshot(two_turn_game())
+        moves = legal_moves(two_turn_game())
+        strict, optimistic = moves[1], moves[0]
+        calls = []
+
+        def probe(*args, ignore_defender_blind=False, **kwargs):
+            yield from ()
+            calls.append(ignore_defender_blind)
+            i, move, depth = (0, optimistic, 1) if ignore_defender_blind else (1, strict, 2)
+            return {i: move}, {
+                "status": CHECKMATE,
+                "depth": depth,
+                "complete": True,
+                "nodes": 5,
+                "proven_actions": [{"action": move, "depth": depth}],
+            }
+
+        with patch("gemulator.ai.runtime.tactics_steps", probe), patch.dict(SIMULATIONS, fast=8):
+            decision = choose_action(view, "fast", model=_TakeFirstModel(), ignore_defender_blind=True)
+            report = analyze_position(view, "fast", model=_TakeFirstModel())
+        self.assertEqual(calls, [False, False])
+        self.assertEqual(decision.action, strict)
+        self.assertEqual(decision.stats["simulations"], 0)
+        self.assertEqual(report["recommendation"]["action"], strict)
+        self.assertEqual(report["stats"]["selected_visits"], report["recommendation"]["visits"])
+        self.assertNotEqual(report["stats"]["selected_visits"], report["stats"]["raw_mcts_selected_visits"])
+
+    def test_optimistic_probe_only_uses_remaining_time(self):
+        view = engine.snapshot(two_turn_game())
+        limits = []
+
+        def probe(*args, time_limit=None, **kwargs):
+            yield from ()
+            limits.append(time_limit)
+            return {}, {"status": NO_CHECKMATE, "nodes": 7, "complete": True}
+
+        with (
+            patch("gemulator.ai.runtime.tactics_steps", probe),
+            patch("gemulator.ai.runtime.perf_counter", side_effect=(0, 0, 8, 10, 0, 0, 11, 12)),
+            patch.dict(CHECKMATE_LIMITS, fast=(3, 10)),
+            patch.dict(SIMULATIONS, fast=8),
+        ):
+            first = choose_action(view, "fast", model=_TakeFirstModel(), ignore_defender_blind=True)
+            second = choose_action(view, "fast", model=_TakeFirstModel(), ignore_defender_blind=True)
+        self.assertEqual(limits, [None, 2, None])
+        self.assertEqual(first.stats["nodes"], 8 + 14)
+        self.assertEqual(second.stats["nodes"], 8 + 7)
+
     def test_two_turn_win_with_no_possible_hidden_reply_is_strict(self):
         view = engine.snapshot(two_turn_game())
         with (
@@ -843,6 +903,11 @@ class WinningMoveTests(unittest.TestCase):
         self.assertFalse(decision.stats["forced_win"])
         self.assertIsNone(decision.stats["value"])
         self.assertNotEqual(replay["checkmate"]["attack"]["status"], CHECKMATE)
+        self.assertEqual(replay["recommendation"]["action"], buy)
+        self.assertTrue(replay["recommendation"]["conditional_checkmate"])
+        self.assertFalse(replay["recommendation"].get("forced_win"))
+        self.assertEqual(replay["win_rate"]["method"], "mcts")
+        self.assertEqual(replay["stats"]["tactical_simulations"], 0)
 
     def test_noble_from_a_quiet_reply_can_prevent_a_win(self):
         game = engine.new_game(seed=42)
@@ -897,7 +962,13 @@ class WinningMoveTests(unittest.TestCase):
             with patch("gemulator.ai.checkmate.solver._root_answers", wraps=_root_answers) as searches:
                 replay = analyze_position(view, "standard", model=model, actual_operation=actual)
         self.assertEqual(decision.stats["nodes"], 3 + analyze_tactics(view, "standard")[1]["nodes"])
-        self.assertEqual(replay["stats"]["nodes"], 3 + replay["checkmate"]["attack"]["nodes"])
+        self.assertEqual(replay["stats"]["tactical_simulations"], 3)
+        self.assertEqual(replay["stats"]["tactical_nodes"], 3)
+        self.assertEqual(replay["stats"]["eligible_tactical_candidates"], 2)
+        self.assertEqual(replay["stats"]["nodes"], 6 + replay["checkmate"]["attack"]["nodes"])
+        self.assertEqual(replay["recommendation"]["action"], decision.action)
+        self.assertEqual(replay["stats"]["selected_visits"], replay["recommendation"]["visits"])
+        self.assertEqual(replay["stats"]["tactical_selected_visits"], decision.stats["selected_visits"])
         self.assertEqual([call.args[2] for call in searches.call_args_list], [1])
         scored = [item for item in replay["actions"] if item.get("forced_win")]
         self.assertCountEqual([item["action"]["card_id"] for item in scored], ["c23", "c07"])

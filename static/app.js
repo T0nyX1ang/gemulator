@@ -1142,18 +1142,19 @@ function renderReplayAnalysis() {
     return;
   }
   const analysis = replay.analysis;
+  const tacticalSearch = (count) => count ? ` + ${count} 次战术选招模拟` : "";
   if (replay.stage === "return") {
     const count = analysis.stats.return_simulations;
     status.textContent = count
-      ? `${AI_LEVEL_NAMES[analysis.level]} · 退币 · ${count} 次模拟${analysis.cached ? " · 已缓存" : ""}`
+      ? `${AI_LEVEL_NAMES[analysis.level]} · 退币 · ${count} 次模拟${tacticalSearch(analysis.stats.return_tactical_simulations)}${analysis.cached ? " · 已缓存" : ""}`
       : "当前没有退币评分。";
     return;
   }
   const visited = analysis.actions.filter((item) => item.visits > 0).length;
   const returnSearch = analysis.stats.return_simulations
-    ? ` + ${analysis.stats.return_simulations} 次独立退币模拟`
+    ? ` + ${analysis.stats.return_simulations} 次独立退币模拟${tacticalSearch(analysis.stats.return_tactical_simulations)}`
     : "";
-  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · ${analysis.stats.simulations} 次模拟${returnSearch} · 已访问 ${visited}/${analysis.actions.length} 个候选 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
+  status.textContent = `${AI_LEVEL_NAMES[analysis.level]} · ${state.players[analysis.actor].name}的选择 · ${usesPublicAnalysis(analysis) ? "双方公开信息" : "行动方已知信息"} · ${analysis.stats.simulations} 次模拟${tacticalSearch(analysis.stats.tactical_simulations)}${returnSearch} · 已访问 ${visited}/${analysis.actions.length} 个候选 · ${analysis.stats.elapsed_ms} ms${analysis.cached ? " · 已缓存" : ""}`;
   $("#replay-score-result").hidden = false;
   renderCheckmateAnalysis(analysis.checkmate);
 }

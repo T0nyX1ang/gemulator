@@ -514,8 +514,10 @@ class GameStore:
             summary = {key: stats[key] for key in keys if key in stats}
             summary.update(method=stats.get("method", "mcts"), value=stats.get("value"))
             hand = job["view"]["players"][actor]
-            if len(hand["reserved"]) == len(hand["public_reserved"]) and stats.get("selected_visits"):
-                summary["selected_visits"] = stats["selected_visits"]
+            if len(hand["reserved"]) == len(hand["public_reserved"]):
+                for key in ("selected_visits", "eligible_root_candidates"):
+                    if stats.get(key):
+                        summary[key] = stats[key]
             continuing = self._game["phase"] in ("return_tokens", "choose_noble")
             previous = self._last_ai.get(actor) if continuing else None
             for before, after, command in transitions:

@@ -37,7 +37,7 @@ def _probe(view, limits, check_cancelled, jobs, include_openings, preferred_acti
         yield from checkmate_steps(
             view,
             max_depth=depth,
-            min_depth=1 if include_openings else 2,
+            min_depth=1 if include_openings or depth == 1 else 2,
             combine_reservations=include_openings,
             time_limit=seconds,
             classify=True,
@@ -49,6 +49,21 @@ def _probe(view, limits, check_cancelled, jobs, include_openings, preferred_acti
     )
 
 
+def _winning_choices(view, proofs):
+    """Map shortest proofs back to live actions, before any observed return."""
+    shortest = min(proof["depth"] for proof in proofs)
+    keys = set()
+    for proof in proofs:
+        if proof["depth"] != shortest:
+            continue
+        move = proof["action"]
+        if move["action"] == "reserve" and move.get("return_tokens"):
+            move, _ = reservation_parts(move)
+        keys.add(move_key(move))
+    plans = legal_moves(_position(view)[0])
+    return {i: move for i, move in enumerate(plans) if move_key(move) in keys}
+
+
 def tactics_steps(
     view,
     level,
@@ -58,6 +73,7 @@ def tactics_steps(
     include_openings=False,
     preferred_action=None,
     ignore_defender_blind=False,
+    time_limit=None,
 ):
     """Find proven openings for the acting seat from its own view."""
     actor = view["current_player"]
@@ -75,7 +91,7 @@ def tactics_steps(
     else:
         attack = yield from _probe(
             view,
-            LIMITS[level],
+            LIMITS[level] if time_limit is None else (LIMITS[level][0], time_limit),
             check_cancelled,
             jobs,
             include_openings,
@@ -83,18 +99,17 @@ def tactics_steps(
             ignore_defender_blind,
         )
         attack["nodes"] = attack.get("nodes", 0) + nodes
+    proofs = attack.get("proven_actions", ())
+    if proofs:
+        wins = _winning_choices(view, proofs)
     if include_openings:
-        for item in attack.get("proven_actions", ()):
+        for item in proofs:
             move = item["action"]
             item["explanation"] = describe(move, view)
             if move["action"] == "reserve" and move.get("return_tokens"):
                 item["parts"] = [describe(part, view) for part in reservation_parts(move)]
-        return {}, attack
-    wins_found = attack.pop("proven_actions", ())
-    if wins_found:
-        plans = legal_moves(_position(view)[0])
-        keys = {move_key(item["action"]) for item in wins_found}
-        wins = {i: move for i, move in enumerate(plans) if move_key(move) in keys}
+    else:
+        attack.pop("proven_actions", None)
     return wins, attack
 
 
