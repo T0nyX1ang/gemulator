@@ -34,10 +34,11 @@ from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, binary_model_bytes, depl
 from gemulator.ai.mcts.model import ENTITY_SCHEMA, ModelWeights
 from gemulator.ai.mcts.search import SIMULATIONS, Decision, MCTSSearch, SearchSettings, SearchStopped
 from gemulator.ai.runtime import _ratings, _replay_alternatives
-from gemulator.ai.training.arena import _init_arena, arena
+from gemulator.ai.training.arena import ArenaMappingError, _adapter_policy, _init_arena, arena
 from gemulator.ai.training.arena import _play as play_arena
 from gemulator.ai.training.data import _collect_games, _Focus, collect, example_counts, iter_examples
 from gemulator.ai.training.evolve import _play, _promoted
+from gemulator.ai.training.files import run_checkpoint
 from gemulator.ai.training.seeds import SeedStream, run_seed
 from gemulator.catalog import CARDS, COLORS
 from gemulator.compat import asdict
@@ -72,6 +73,28 @@ class _BatchModel(_FixedModel):
 
 
 class MCTSTests(unittest.TestCase):
+    def test_low_budget_pruning_keeps_actual_visits_when_every_edge_would_be_removed(self):
+        for budget in (2, 3, 4, 8, 800):
+            with self.subTest(budget=budget):
+                tree = MCTSSearch(
+                    _FixedModel(),
+                    settings=SearchSettings(simulations=budget, full_probability=1),
+                    selfplay=True,
+                    zero_sum_values=True,
+                )
+                result = tree.search(snapshot(new_game(seed=42)))
+                actual = tree.root_action_values()
+                actions = tree.root.actions
+                positive = {index for index, p in zip(actions, result.policy_target, strict=True) if p > 0}
+                self.assertTrue(positive)
+                self.assertTrue(positive.issubset(actual))
+                self.assertGreater(result.decision.stats["selected_visits"], 0)
+                self.assertAlmostEqual(sum(result.policy_target), 1.0)
+                if budget in (2, 3, 4):
+                    self.assertEqual(positive, set(actual))
+                    total = sum(n for n, _ in actual.values())
+                    self.assertEqual(tuple(result.policy_target), tuple(actual.get(a, (0, None))[0] / total for a in actions))
+
     def test_terminal_draw_backs_up_zero_for_the_played_purchase(self):
         game = late_game()
         for cid in ("c80", "c85", "c89", "c07"):
@@ -1201,6 +1224,153 @@ class EntityTests(unittest.TestCase):
                     self.assertEqual(train_main(argv + options), 0)
                     run.assert_called_once()
                     self.assertEqual(run.call_args.args[0].seed, expected)
+
+    def test_arena_adapter_rejects_bad_policy_and_partial_mapping(self):
+        board = new_game(seed=42)
+        moves = legal_moves(board)
+        n = len(moves)
+        policy = [1 / n] * n
+        good = [(policy, 0.0, n)]
+        self.assertIs(_adapter_policy(good, moves, board, 42, 1, 99)[0], policy)
+        for malformed in ({0: 0, 1: 0}, {0, 1}):
+            with self.subTest(target=malformed), self.assertRaises(ArenaMappingError):
+                _adapter_policy([(malformed, 0.0, 2)], moves[:2], board, 42, 1, 99)
+        cases = (
+            [],
+            [(policy, 0.0)],
+            [([0.0] * n, 0.0, 0)],
+            [(policy, 0.0, 0)],
+            [(policy, 0.0, n - 1)],
+            [(policy, 0.0, n + 1)],
+            [(policy, 0.0, True)],
+            [(policy[:-1], 0.0, n)],
+            [([0.0] * n, 0.0, n)],
+            [([0.5] * n, 0.0, n)],
+            [([float("nan"), *policy[1:]], 0.0, n)],
+            [([float("inf"), *policy[1:]], 0.0, n)],
+            [([-0.1, *policy[1:]], 0.0, n)],
+            [([2.0, *policy[1:]], 0.0, n)],
+        )
+        for labels in cases:
+            with self.subTest(labels=labels), self.assertRaises(ArenaMappingError) as caught:
+                _adapter_policy(labels, moves, board, 42, 1, 99)
+            details = caught.exception.diagnostic
+            self.assertEqual((details["seed"], details["student_seat"], details["adapter_seed"]), (42, 1, 99))
+            self.assertEqual(details["view"]["viewer"], board["current_player"])
+            self.assertNotIn("decks", details["view"])
+            self.assertEqual(details["legal_moves"], moves)
+
+    def test_arena_adapter_mapping_metrics_and_abort(self):
+        class Adapter:
+            def __init__(self, valid):
+                self.valid = valid
+
+            def analyze_batch(self, positions, **kwargs):
+                return [([1 / len(moves)] * len(moves), 0.0, len(moves) if self.valid else 0) for _, moves, _ in positions]
+
+        settings = SearchSettings(max_turns=2)
+        for valid in (False, True):
+            with (
+                self.subTest(valid=valid),
+                patch("gemulator.ai.training.arena._arena", None),
+                patch("gemulator.ai.training.arena.load_model", return_value=_FixedModel()),
+                patch("gemulator.ai.training.arena.load_adapter", return_value=Adapter(valid)),
+            ):
+                _init_arena("student", None, "adapter", [], 4, 4, settings, False)
+                if valid:
+                    result = play_arena(("adapter", 42, 1))
+                    mapping = result["adapter_mapping"]
+                    self.assertEqual(mapping["positions"], 1)
+                    self.assertEqual(mapping["legal_moves"], mapping["mapped_moves"])
+                    self.assertGreater(mapping["legal_moves"], 0)
+                else:
+                    with self.assertRaises(ArenaMappingError):
+                        play_arena(("adapter", 42, 1))
+
+    def test_arena_explicit_temperature_turns_are_sampled(self):
+        original = MCTSSearch.search
+        for turns in (-1, 0, 1, 8):
+            seen = []
+
+            def trace(tree, *args, seen=seen, **kwargs):
+                seen.append((kwargs["temperature"], kwargs["greedy"]))
+                return original(tree, *args, **kwargs)
+
+            settings = SearchSettings(max_turns=2, arena_temperature_turns=turns)
+            with (
+                self.subTest(turns=turns),
+                patch("gemulator.ai.training.arena._arena", None),
+                patch("gemulator.ai.training.arena.load_model", return_value=_FixedModel()),
+                patch.object(MCTSSearch, "search", trace),
+            ):
+                _init_arena("student", "reference", None, [], 8, 8, settings, True)
+                play_arena(("reference", 42, 0))
+            self.assertEqual(seen, [(settings.arena_temperature(ply), settings.arena_temperature(ply) == 0) for ply in (1, 2)])
+
+    def test_arena_temperature_includes_mandatory_return_in_same_turn(self):
+        game = new_game(seed=42)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        original = MCTSSearch.search
+        seen = []
+
+        def trace(tree, view, **kwargs):
+            seen.append((view["phase"], kwargs["temperature"], kwargs["greedy"]))
+            result = original(tree, view, **kwargs)
+            if len(seen) == 1:
+                result.decision.action = {"action": "reserve", "level": 2, "player_id": 0}
+            return result
+
+        settings = SearchSettings(max_turns=2, arena_temperature_turns=1)
+        with (
+            patch("gemulator.ai.training.arena._arena", None),
+            patch("gemulator.ai.training.arena.new_game", return_value=game),
+            patch("gemulator.ai.training.arena.load_model", return_value=_FixedModel()),
+            patch.object(MCTSSearch, "search", trace),
+        ):
+            _init_arena("student", "reference", None, [], 8, 8, settings, True)
+            play_arena(("reference", 42, 0))
+        self.assertEqual(seen, [("action", 0.5, False), ("return_tokens", 0.5, False), ("action", 0.0, True)])
+
+    def test_arena_checkpoint_ambiguity_requires_explicit_choice(self):
+        with TemporaryDirectory() as directory:
+            run = Path(directory)
+            old = run / "checkpoint.json.gz"
+            new = run / "checkpoint.bin.gz"
+            self.assertEqual(run_checkpoint(run), old)
+            new.write_bytes(b"new checkpoint")
+            self.assertEqual(run_checkpoint(run), new)
+            old.write_bytes(b"old checkpoint")
+            with self.assertRaisesRegex(ValueError, "--checkpoint"):
+                run_checkpoint(run)
+            args = SimpleNamespace(
+                run=run,
+                checkpoint=new,
+                reference=new,
+                opponent="reference",
+                adapter=None,
+                adapter_arg=[],
+                pairs=1,
+                seed=543,
+                simulations=7,
+                student_simulations=None,
+                leaf_batch_size=1,
+                threads=2,
+                resume=False,
+            )
+            with (
+                patch("gemulator.ai.training.arena.process_workers", ThreadPoolExecutor),
+                patch("gemulator.ai.training.arena._init_arena"),
+                patch(
+                    "gemulator.ai.training.arena._play",
+                    side_effect=lambda c: {"opponent": c[0], "seed": c[1], "student_seat": c[2], "winners": [c[2]]},
+                ),
+                patch("builtins.print"),
+            ):
+                result = arena(args)
+            self.assertEqual(result["student_sha256"], result["reference_sha256"])
+            args.checkpoint = None
+            with self.assertRaisesRegex(ValueError, "--checkpoint"):
+                arena(args)
 
     def test_full_arena_uses_live_search_and_seat_budgets(self):
         settings = SearchSettings(max_turns=2, leaf_batch_size=2, chance_alpha=0)

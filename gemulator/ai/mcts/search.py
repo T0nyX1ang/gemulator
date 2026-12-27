@@ -384,7 +384,10 @@ class _Node:
                 force_count = int(math.sqrt(settings.forced_playouts_k * prior * self.n))
                 minimum = math.ceil(exploration * prior / gap - 1)
                 counts[i] = min(count, max(count - force_count, minimum, 0))
-        return [count if count > 1 else 0 for count in counts]
+        counts = [count if count > 1 else 0 for count in counts]
+        # At tiny budgets every visited edge can be pruned. Preserve the
+        # actual search evidence instead of falling back to uniform targets.
+        return counts if any(counts) else [self.visits[index] for index, _ in choices]
 
 
 class _Chance:

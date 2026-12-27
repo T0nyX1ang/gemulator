@@ -160,7 +160,9 @@ MCTS 通过注入的模型获得合法动作的先验概率和双方估值。模
 
 中断后可在原命令末尾加 `--resume`，并保留原目录、输入和训练设置。采集从最近一次写入进度的批次边界继续，通常每约 25 局保存一次。拟合从最近完成的轮次恢复模型、AdamW、学习率和样本顺序，正在进行的轮次会重跑。擂台跳过已写入结果的对局。
 
-擂台结束时，终端事件 `arena_finished` 的 `opponent` 表示对手类型，`student_results` 统计本地受测模型的胜负平。
+若训练目录同时包含两种格式的权重，运行擂台时必须用 `--checkpoint` 指定受测文件。擂台结束时，终端事件 `arena_finished` 的 `opponent` 表示对手类型，`student_results` 统计本地受测模型的胜负平。
+
+外部适配器须按合法动作顺序返回归一化的概率分布，并报告全部动作均已映射。校验失败时擂台在落子前停止，诊断信息写入 `*.mapping-error.json`。结果文件的 `adapter_mapping` 汇总映射统计，续跑时缺少校验记录的旧对局单列为 `unverified_legacy_games`。
 
 独立擂台默认使用 `--arena-mode mcts`，仅运行 MCTS。指定 `--arena-mode full` 后，双方本地 AI 均按实战流程选招，依次考虑严格必胜、乐观胜势和普通 MCTS。预留后需要退币时，AI 在看到翻牌结果后独立决策。外部适配器和自进化擂台保持原有流程。
 
@@ -203,6 +205,8 @@ uv run --no-dev --extra speedup python -m scripts.train_network evolve `
 默认每轮采集 300 局训练和 8 局验证，保留最近三轮样本用于拟合，可用 `--games`、`--validation-games` 和 `--history-iterations` 调节。自对弈按完整对局分配进程，`--threads` 控制拟合线程，默认值与 `fit` 一致。到达 `--max-turns` 的棋局按当前声望及购牌数判定，统计中的 `turn_caps` 记录这类棋局。默认连续三轮未晋级时停止，可在续训时指定 `--stop-after-failures 0` 关闭这项限制。
 
 `--iterations` 是累计轮数。续训沿用保存的训练与搜索配置，复用已完成的采样和拟合结果，并从已记录的擂台对局接续。每轮先后手结果记录在 `run.json`。初始模型、候选和当前冠军均使用 `--checkpoint-format` 指定的格式，默认使用 `json.gz`。
+
+自进化擂台的 `--arena-temperature-turns` 默认为 `-1`，温度随决策次数指数衰减。设为 `0` 时全程贪心选招，设为正整数 N 时前 N 手按温度 0.5 采样，之后贪心选招。预留与随后的强制退币算同一手。
 
 ### 必胜检查
 

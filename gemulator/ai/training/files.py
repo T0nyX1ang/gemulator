@@ -27,6 +27,10 @@ def checkpoint_format(args, saved):
 def run_checkpoint(run):
     json_path = run / "checkpoint.json.gz"
     binary_path = run / "checkpoint.bin.gz"
+    if json_path.exists() and binary_path.exists():
+        raise ValueError(
+            f"Both checkpoint formats exist in {run}. Specify --checkpoint explicitly for arena or use a new run directory."
+        )
     return binary_path if not json_path.exists() and binary_path.exists() else json_path
 
 

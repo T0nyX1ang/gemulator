@@ -1,7 +1,10 @@
 """Run paired matches against an entity checkpoint or an external adapter."""
 
 import json
+import math
+from collections.abc import Mapping
 from dataclasses import replace
+from numbers import Integral, Real
 from pathlib import Path
 from time import perf_counter
 
@@ -18,6 +21,64 @@ from gemulator.engine import new_game, score, snapshot
 from gemulator.rules import advance, legal_moves
 
 _arena = None
+
+
+class ArenaMappingError(ValueError):
+    """A serializable adapter failure, including its reproducible acting view."""
+
+    def __init__(self, diagnostic):
+        self.diagnostic = diagnostic
+        super().__init__(diagnostic)
+
+    def __str__(self):
+        d = self.diagnostic
+        return (
+            f"Invalid arena adapter mapping: {d['reason']} "
+            f"(seed={d['seed']}, student_seat={d['student_seat']}, turn={d['view']['turn']}, "
+            f"phase={d['view']['phase']}, adapter_seed={d['adapter_seed']})."
+        )
+
+
+def _adapter_policy(labels, moves, board, seed, student_seat, adapter_seed):
+    def error(reason, label):
+        return ArenaMappingError(
+            {
+                "reason": reason,
+                "seed": seed,
+                "student_seat": student_seat,
+                "adapter_seed": adapter_seed,
+                "view": snapshot(board),
+                "legal_moves": moves,
+                "label": repr(label)[:8192],
+            }
+        )
+
+    try:
+        (label,) = labels
+        target, _, covered = label
+        count = len(target)
+    except (TypeError, ValueError) as exc:
+        raise error("Expected one (policy, value, mapped count) label.", labels) from exc
+    if count != len(moves) or not count or isinstance(target, Mapping) or not hasattr(target, "__getitem__"):
+        raise error("Expected one probability per legal move in move order.", label)
+    if isinstance(covered, bool) or not isinstance(covered, Integral) or covered != len(moves):
+        raise error(f"Incomplete action mapping: {covered!r}/{len(moves)} legal moves.", label)
+
+    def probability(p):
+        if isinstance(p, bool) or not isinstance(p, Real):
+            return False
+        try:
+            value = float(p)
+        except (OverflowError, ValueError):
+            return False
+        return math.isfinite(value) and 0 <= value <= 1
+
+    if not all(probability(p) for p in target):
+        raise error("Probabilities must be finite numbers between zero and one.", label)
+    total = math.fsum(target)
+    if not math.isclose(total, 1.0, rel_tol=1e-6, abs_tol=1e-8):
+        raise error(f"Probability mass must sum to one (got {total!r}).", label)
+    return target, total
 
 
 def _init_arena(
@@ -73,6 +134,7 @@ def _play(case):
     clocks = [0.0, 0.0]
     methods = [{"mcts": 0, "strict": 0, "conditional": 0, "adapter": 0} for _ in range(2)]
     simulations = [0, 0]
+    mapping = {"positions": 0, "legal_moves": 0, "mapped_moves": 0}
     # Full mode uses the live fresh-tree decision and proof limits; the outer
     # game still has the arena turn-cap safeguard. Custom budgets use standard
     # proof limits (all four official tiers currently share the same limits).
@@ -104,8 +166,11 @@ def _play(case):
             simulations[actor] += st["simulations"]
         elif tree is not None:
             if training_arena:
-                temperature = tree.settings.arena_temperature(steps + 1)
-                greedy = tree.settings.arena_temperature_turns >= 0
+                # A mandatory return belongs to the reservation's turn. Keep
+                # the default exponential schedule indexed by decision as before.
+                ply = board["turn"] if tree.settings.arena_temperature_turns >= 0 else steps + 1
+                temperature = tree.settings.arena_temperature(ply)
+                greedy = temperature == 0
             else:
                 temperature, greedy = 0, True
             decision = tree.search(
@@ -120,22 +185,24 @@ def _play(case):
             simulations[actor] += decision.stats["simulations"]
         else:
             moves = legal_moves(board)
-            (label,) = analyze_positions(
+            adapter_seed = rng.getrandbits(31)
+            labels = analyze_positions(
                 external,
-                ((board, moves, rng.getrandbits(31)),),
+                ((board, moves, adapter_seed),),
                 simulations=opponent_settings.simulations,
                 prior_weight=0.0,
             )
-            target, _, _ = label
-            if len(target) != len(moves):
-                raise ValueError("The arena adapter must return one probability per legal move.")
+            target, _ = _adapter_policy(labels, moves, board, seed, student_seat, adapter_seed)
             move = moves[max(range(len(moves)), key=target.__getitem__)]
+            mapping["positions"] += 1
+            mapping["legal_moves"] += len(moves)
+            mapping["mapped_moves"] += len(moves)
             methods[actor]["adapter"] += 1
         clocks[actor] += perf_counter() - before
         board = advance(board, move)
         steps += 1
         winners = terminal_winners(board, student_settings.max_turns)
-    return {
+    result = {
         "opponent": name,
         "seed": seed,
         "student_seat": student_seat,
@@ -148,6 +215,9 @@ def _play(case):
         "search_seconds": clocks,
         "seconds": perf_counter() - started,
     }
+    if external is not None:
+        result["adapter_mapping"] = mapping
+    return result
 
 
 def _record(games):
@@ -236,12 +306,16 @@ def arena(args, *, search_settings=None):
     pending = [case for case in cases if case not in completed]
     if pending:
         write_json(progress, report)
-        with process_workers(args.threads, initializer=_init_arena, initargs=initargs) as pool:
-            for case, game in work_results(pool, _play, pending, jobs=args.threads, ordered=False):
-                completed[case] = game
-                report["games"].append(game)
-                write_json(progress, report)
-                print(json.dumps(dict(event="arena_game", completed=len(completed), **game)), flush=True)
+        try:
+            with process_workers(args.threads, initializer=_init_arena, initargs=initargs) as pool:
+                for case, game in work_results(pool, _play, pending, jobs=args.threads, ordered=False):
+                    completed[case] = game
+                    report["games"].append(game)
+                    write_json(progress, report)
+                    print(json.dumps(dict(event="arena_game", completed=len(completed), **game)), flush=True)
+        except ArenaMappingError as exc:
+            write_json(result.with_suffix(".mapping-error.json"), exc.diagnostic)
+            raise
     games = [completed[case] for case in cases]
     totals = dict(
         _record(games),
@@ -249,6 +323,13 @@ def arena(args, *, search_settings=None):
         second=_record([game for game in games if game["student_seat"] == 1]),
     )
     report.update(games=games, totals={name: totals})
+    if args.adapter is not None:
+        checked = [game["adapter_mapping"] for game in games if "adapter_mapping" in game]
+        report["adapter_mapping"] = {
+            "checked_games": len(checked),
+            "unverified_legacy_games": len(games) - len(checked),
+            **{key: sum(row[key] for row in checked) for key in ("positions", "legal_moves", "mapped_moves")},
+        }
     write_json(result, report)
     progress.unlink(missing_ok=True)
     print(json.dumps({"event": "arena_finished", "opponent": name, "student_results": totals}), flush=True)
