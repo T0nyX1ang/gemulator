@@ -8,6 +8,7 @@ import unittest
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from copy import deepcopy
 from importlib.util import find_spec
 from pathlib import Path
 from random import Random
@@ -577,6 +578,37 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
             self.assertEqual(public[field], hidden[field])
         self.assertIsNone(public["return_decision"]["revealed_card"])
         self.assertNotIn("return_view", public["actual_operation"])
+
+    def test_pending_reservation_scores_only_the_opening(self):
+        game = new_game(seed=65)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        for target in ({"level": 1}, {"card_id": game["market"]["1"][0]}):
+            with self.subTest(target=target), patch.dict(SIMULATIONS, fast=24):
+                store = GameStore(model=_FixedModel())
+                store._game = deepcopy(game)
+                store._start_history()
+                move = dict(target, action="reserve", player_id=0, revision=game["revision"])
+                state = store.action(move)
+                self.assertEqual(state["phase"], "return_tokens")
+                pending = {}
+                for viewer in (0, 1):
+                    report = store.analysis(0, viewer=viewer, level="fast")
+                    played = report["actual_operation"]
+                    pending[viewer] = played
+                    self.assertEqual(played["status"], "scored")
+                    self.assertNotIn("return_tokens", played["action"])
+                    self.assertNotIn("return_decision", report)
+                    self.assertNotIn("after_draw", played)
+                    self.assertNotIn("return_simulations", report["stats"])
+                    candidate = next(x for x in report["actions"] if x["action"] == played["action"])
+                    for key in ("q", "score", "visits", "win_probability"):
+                        self.assertEqual(played[key], candidate[key])
+                store.action({"action": "return_tokens", "tokens": {"gold": 1}, "player_id": 0, "revision": state["revision"]})
+                for viewer in (0, 1):
+                    finished = store.analysis(0, viewer=viewer, level="fast")
+                    self.assertIn("return_decision", finished)
+                    for key in ("q", "score", "visits", "win_probability"):
+                        self.assertEqual(finished["actual_operation"]["opening"][key], pending[viewer][key])
 
     def test_replay_take_uses_the_main_recommendations_return(self):
         game = crowded_game(0, nobles=False)

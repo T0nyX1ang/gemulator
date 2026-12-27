@@ -256,7 +256,9 @@ function formatWinProbability(value, exact = false) {
 function formatReplayScore(item) {
   if (!Number.isFinite(item.score)) return "未估值";
   const score = formatAIScore(item.score);
-  return !item.forced_win && score === "+100.0" ? "≥99.9" : score;
+  if (!item.forced_win && score === "+100.0") return "≥99.9";
+  if (!item.forced_loss && score === "-100.0") return "≤-99.9";
+  return score;
 }
 
 function formatActionScore(item) {
@@ -1060,7 +1062,10 @@ function checkmateStepText({ action, explanation, reveal, parts }) {
   const revealed = reveal ? `${draw} ${reveal}` : "";
   const chosen = noble ? `贵族 ${noble}` : "";
   if (parts) {
-    return [[parts[0], revealed].filter(Boolean).join(" · "), [parts[1], chosen].filter(Boolean).join(" · ")].join("\n");
+    const player = state.players[action.player_id].name;
+    const opening = [parts[0], revealed].filter(Boolean).join(" · ");
+    const repayment = [parts[1], chosen].filter(Boolean).join(" · ");
+    return `${opening}\n${player} ${repayment}`;
   }
   return [explanation, chosen, revealed].filter(Boolean).join(" · ");
 }
@@ -1148,6 +1153,10 @@ function renderReplayAnalysis() {
     status.textContent = count
       ? `${AI_LEVEL_NAMES[analysis.level]} · 退币 · ${count} 次模拟${tacticalSearch(analysis.stats.return_tactical_simulations)}${analysis.cached ? " · 已缓存" : ""}`
       : "当前没有退币评分。";
+    if (analysis.return_decision?.checkmate) {
+      $("#replay-score-result").hidden = false;
+      renderCheckmateAnalysis(analysis.return_decision.checkmate);
+    }
     return;
   }
   const visited = analysis.actions.filter((item) => item.visits > 0).length;
@@ -1267,7 +1276,11 @@ function renderWinRate() {
   }
   if (!rate) return;
   const exact = rate.method === "terminal" || rate.method === "forced";
-  const labels = { terminal: "终局结果", forced: "当前胜率（已证明必胜）", mcts: "当前胜率（MCTS 搜索估计）" };
+  const labels = {
+    terminal: "终局结果",
+    forced: rate.probabilities[state.current_player] === 0 ? "当前胜率（已证明必败）" : "当前胜率（已证明必胜）",
+    mcts: "当前胜率（MCTS 搜索估计）",
+  };
   const [first, second, draw] = rate.probabilities;
   const drawResult = rate.method === "terminal" && draw === 1 ? " · 平局" : "";
   box.textContent = `${labels[rate.method]} · ${state.players[0].name} ${formatWinProbability(first, exact)} · ${state.players[1].name} ${formatWinProbability(second, exact)}${drawResult}`;

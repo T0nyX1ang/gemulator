@@ -345,10 +345,10 @@ def _return_ratings(model, level, recorded, stats, cancelled, jobs, actor_view, 
         if key in search:
             stats["return_" + key] = search[key]
     depths = _proof_depths(tree, attack.get("proven_actions", ()))
-    return _ratings(tree), tree.root_value(), depths, selected, conditional_depth
+    return _ratings(tree), tree.root_value(), depths, selected, conditional_depth, attack
 
 
-def _actual(actual, known, board, ratings, checkmate_depths, played_options=None):
+def _actual(actual, known, board, ratings, checkmate_depths, played_options=None, *, pending_opening=None):
     if actual is None:
         return None
     action, followups = _recorded_action(actual)
@@ -365,6 +365,11 @@ def _actual(actual, known, board, ratings, checkmate_depths, played_options=None
     }
     if action.get("card_id") is not None and action["card_id"] not in known:
         return dict(result, status="hidden", action=None, followups=[])
+    if not actual["complete"] and pending_opening is not None:
+        # The reservation itself is already recorded; its later return is not.
+        # Use only the pre-draw opening rating, never a hypothetical return.
+        rating = _rating_fields(pending_opening, pending_opening.get("checkmate_depth"))
+        return dict(result, **rating, status="scored" if rating["score"] is not None else "unvisited")
     if actual["complete"]:
         plan = dict(action, followups=followups)
         (index,) = action_indices(board, (plan,), noble_slots(board))
@@ -522,13 +527,20 @@ def analyze_position_steps(
     ranked = sorted(ratings, key=lambda index: _action_rank(ratings[index], index, root_depths.get(index), selected))
     # The actual flip only supplies the separate return decision.
     played_parent = None
-    return_value = None
+    return_value = return_attack = None
     if deferred and plan and plan["action"] == "reserve" and actual_operation and actual_operation["complete"]:
         (played_parent,) = action_indices(board, (plan,), slots)
         if "return_view" in actual_operation:
             parent = ratings[played_parent]
             played_options = {}
-            reply_ratings, return_value, return_depths, return_selected, return_conditional = yield from _return_ratings(
+            (
+                reply_ratings,
+                return_value,
+                return_depths,
+                return_selected,
+                return_conditional,
+                return_attack,
+            ) = yield from _return_ratings(
                 model, level, actual_operation, stats, cancelled, jobs, actor == viewer, forced_loss
             )
             return_order = {}
@@ -608,7 +620,13 @@ def analyze_position_steps(
             take_options[key] = item
             take_ranks[key] = rank
     result["take_options"] = list(take_options.values())
-    played = _actual(actual_operation, known, board, ratings, checkmate_depths, played_options)
+    pending_opening = None
+    if deferred and plan and plan["action"] == "reserve" and actual_operation and not actual_operation["complete"]:
+        (parent,) = action_indices(board, (plan,), slots)
+        pending_opening = _entry(plan, ratings[parent], root_depths.get(parent))
+    played = _actual(
+        actual_operation, known, board, ratings, checkmate_depths, played_options, pending_opening=pending_opening
+    )
     presented = played
     if played_parent is not None and played is not None:
         opening = _entry(plan, ratings[played_parent], root_depths.get(played_parent))
@@ -622,6 +640,7 @@ def analyze_position_steps(
                 "recommendation": _replay_move(best_return, return_view, returning=True),
                 "alternatives": _replay_alternatives(result["return_options"], return_view, returning=True),
                 "revealed_card": _reservation_reveal(plan, board, return_view),
+                "checkmate": {"attack": return_attack},
                 "win_rate": _win_rate(return_view, return_value, attack=return_proof, forced_loss=forced_loss),
             }
     result["actual_operation"] = presented

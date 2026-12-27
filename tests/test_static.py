@@ -649,6 +649,11 @@ def _check_game(page, address):
     page.goto(address)
     page.wait_for_function("Gemulator.engine === 'micropython' && typeof state !== 'undefined' && state !== null")
     _check_batched_predictions(page)
+    assert page.evaluate("""() => [
+        formatReplayScore({score: -100}), formatReplayScore({score: -100, forced_loss: true}),
+        formatReplayScore({score: -99.95}), formatReplayScore({score: -99.94}),
+        formatReplayScore({score: 100}), formatReplayScore({score: 100, forced_win: true})
+    ]""") == ["≤-99.9", "-100.0", "≤-99.9", "-99.9", "≥99.9", "+100.0"]
     assert page.locator(".gem-card").count() == 12
     assert page.locator("#nobles .noble-name").all_text_contents() == page.evaluate(
         "state.nobles.map(({id}) => '贵族 ' + id.slice(1))"
@@ -931,6 +936,17 @@ def _check_game(page, address):
     assert page.evaluate("""getComputedStyle(document.querySelector('#replay-checkmate-line li')).fontSize ===
                             getComputedStyle(document.querySelector('#replay-score-best')).fontSize""")
     page.evaluate("""() => {
+        const line = [1, 0].map(player_id => ({
+            action: {action: "reserve", player_id, level: 3},
+            parts: ["盲抽预留", "归还 祖母绿 x1"],
+        }));
+        renderCheckmateAnalysis({attack: {...replay.analysis.checkmate.attack, line}});
+    }""")
+    for name, text in zip(
+        ("玩家二", "玩家一"), evidence.locator("#replay-checkmate-line li").all_text_contents(), strict=True
+    ):
+        assert text == f"{name} 盲抽预留\n{name} 归还 祖母绿 x1"
+    page.evaluate("""() => {
         const attack = {...replay.analysis.checkmate.attack, status:'unknown', complete:false, reason:'time', line:[]};
         renderCheckmateAnalysis({attack});
     }""")
@@ -953,7 +969,8 @@ def _check_game(page, address):
     page.locator("#replay-next").click()
     page.wait_for_function("replay?.step === 1 && replay.analysisStatus === 'ready'")
     assert page.evaluate("replay.analysis.win_rate") == analysis["win_rate"]
-    assert "玩家一 0.0%" in page.locator("#win-rate-result").inner_text()
+    win_rate = page.locator("#win-rate-result").inner_text()
+    assert "当前胜率（已证明必败）" in win_rate and "玩家一 0.0%" in win_rate
     assert alternatives.count() == 0
     for row in (player_row, best_row):
         assert row.is_visible() and "评分 -100.0" in row.inner_text()

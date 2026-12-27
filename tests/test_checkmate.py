@@ -649,6 +649,10 @@ class ReplayProofTests(unittest.TestCase):
                 self.assertEqual(returned["win_rate"], {"method": "forced", "probabilities": [0, 1, 0]})
                 self.assertEqual(returned["actual"].get("forced_win", False), wins)
                 self.assertEqual(returned["recommendation"]["checkmate_depth"], 2)
+                proof = returned["checkmate"]["attack"]
+                self.assertEqual((proof["status"], proof["depth"]), ("checkmate", 2))
+                self.assertTrue(proof["line"])
+                self.assertEqual(proof["line"][0]["action"]["action"], "return_tokens")
                 self.assertGreater(report["stats"]["return_checkmate_nodes"], 0)
                 self.assertEqual(store.analysis(1, level="fast")["win_rate"], cold)
                 self.assertEqual(cold["method"], "forced" if wins else "mcts")
@@ -656,6 +660,8 @@ class ReplayProofTests(unittest.TestCase):
                 self.assertEqual(public["stats"]["return_checkmate_nodes"], 0)
                 self.assertEqual(public["return_decision"]["win_rate"]["method"], "mcts")
                 self.assertIsNone(public["return_decision"]["revealed_card"])
+                self.assertEqual(public["return_decision"]["checkmate"]["attack"]["status"], "skipped")
+                self.assertNotIn("line", public["return_decision"]["checkmate"]["attack"])
 
     def test_public_replay_does_not_probe_a_return_as_the_actor(self):
         game = late_game()
