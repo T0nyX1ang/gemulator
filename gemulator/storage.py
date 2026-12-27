@@ -74,6 +74,10 @@ class GameStore:
             }
         )
         action["player_id"] = before["current_player"]
+        # The rules have already validated this command. A zero repayment is
+        # a no-op, not a replay stage (including legacy imported records).
+        if not any((action.get("return_tokens") or {}).values()):
+            action.pop("return_tokens", None)
         if action["action"] == "buy" and action.get("payment") is None:
             action["payment"] = default_payment(before["players"][before["current_player"]], action["card_id"])
         self._entries.append(
@@ -257,32 +261,24 @@ class GameStore:
             not before["final_round"] and score(before["players"][actor]) < ENDGAME_SCORE
         ):
             return None
-        actual = self._actual_operation(step - 1)
-        if not actual or not actual["complete"]:
-            return None
-        previous = {"actor": actor}
-        if actual["action"]["action"] == "reserve" and reserve_needs_return(before):
-            previous["after_return"] = snapshot(current, actor)
-
         # Only a strict replay proof of the recorded move carries over. Never
         # use the live AI verdict, an example line or a different winning move.
         for strength in SIMULATIONS:
             cached = self._analysis_cache.get((step - 1, actor, strength))
             played = cached.get("actual_operation") if cached else None
-            if not played:
-                continue
-            if played.get("forced_win"):
-                previous["depth"] = played["checkmate_depth"]
-                return previous
-            reservation_depth = played.get("checkmate", {}).get("reservation_depth")
-            if reservation_depth and "after_return" in previous:
-                previous["depth"] = reservation_depth
-                return previous
-        if (step - 1, actor, level) in self._analysis_cache:
+            if played and played.get("forced_win"):
+                return {"actor": actor, "depth": played["checkmate_depth"]}
+        actual = self._actual_operation(step - 1, actor)
+        if not actual or not actual["complete"]:
             return None
-        # Direct jumps and imported games have no preceding analysis cached.
-        previous.update(view=snapshot(dict(before, log=[]), actor), operation=actual)
-        return previous
+        # Start at the last decision the mover made. A reservation can be
+        # unprovable before the draw and winning after the actual reveal.
+        view = actual.pop("return_view", None)
+        if view is None:
+            if (step - 1, actor, level) in self._analysis_cache:
+                return None
+            view = snapshot(dict(before, log=[]), actor)
+        return {"actor": actor, "view": view, "operation": actual}
 
     def _recent_decision(self, step, level, stats, previous):
         entry = self._display_entry(step)
@@ -326,6 +322,16 @@ class GameStore:
                 job["requests"].discard(request_id)
                 if job["requests"]:
                     return {"cancelled": False}
+            self._analysis_job = None
+            job["event"].set()
+            return {"cancelled": True}
+
+    def cancel_analysis_job(self, identifier):
+        """Cancel exactly the browser computation that failed or was aborted."""
+        with self._lock:
+            job = self._analysis_job
+            if job is None or job["id"] != identifier:
+                return {"cancelled": False}
             self._analysis_job = None
             job["event"].set()
             return {"cancelled": True}

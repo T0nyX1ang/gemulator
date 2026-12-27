@@ -335,6 +335,11 @@ class GameRecordTests(HTTPTestCase):
             record = deepcopy(self.record)
             change(record)
             variants.append(record)
+        for phase in ("choose_noble", "return_tokens", "finished"):
+            record = deepcopy(self.record)
+            record["initial"]["phase"] = phase
+            record["actions"] = []
+            variants.append(record)
         variants.extend((None, [], {}))
         for index, record in enumerate(variants):
             with self.subTest(case=index, record_type=type(record).__name__):
@@ -344,6 +349,29 @@ class GameRecordTests(HTTPTestCase):
                 self.assertIs(store._ai_job, job)
                 self.assertIs(store._analysis_job, analysis)
                 self.assertFalse(analysis["event"].is_set())
+
+    def test_zero_return_is_not_a_separate_replay_stage(self):
+        command = {"action": "reserve", "level": 1, "return_tokens": {"white": 0}}
+        record = dict(self.record, actions=[command])
+        for imported in (True, False):
+            with self.subTest(imported=imported):
+                app = Application()
+                if imported:
+                    app.restore_session(record)
+                else:
+                    app.request("/api/actions", "POST", body=dict(command, player_id=0, revision=1))
+                self.assertNotIn("parts", app.store.read()["log"][-1])
+                self.assertNotIn("return_tokens", app.export_session()["actions"][0])
+
+    def test_browser_cancellation_only_releases_the_matching_job(self):
+        query = {"step": ["0"], "level": ["fast"]}
+        first = self.source.begin_analysis(query)
+        self.assertTrue(self.source.cancel_analysis_job(first["id"])["cancelled"])
+        replacement = self.source.begin_analysis(query)
+        self.assertNotEqual(replacement["id"], first["id"])
+        self.assertFalse(self.source.cancel_analysis_job(first["id"])["cancelled"])
+        self.assertEqual(self.source.begin_analysis(query), {"id": replacement["id"], "follower": True})
+        self.assertTrue(self.source.cancel_analysis_job(replacement["id"])["cancelled"])
 
     def test_import_invalidates_old_ai_and_analysis_results(self):
         store = self.server.store

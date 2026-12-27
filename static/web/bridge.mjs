@@ -173,22 +173,11 @@ async function request(url, options = {}) {
           { op: "compute-analysis", job },
           options.signal,
         );
-        return rpc(table, { op: "complete-analysis", id: job.id, result });
+        return await rpc(table, { op: "complete-analysis", id: job.id, result });
       } catch (error) {
-        const position = Object.fromEntries(
-          Object.entries(query)
-            .filter(([key]) => key !== "mode")
-            .map(([key, values]) => [
-              key,
-              key === "step" || key === "viewer" ? Number(values[0]) : values[0],
-            ]),
-        );
-        await rpc(table, {
-          op: "request",
-          path: "/api/replay-analysis-cancel",
-          method: "POST",
-          body: position,
-        }).catch(() => {});
+        // The server assigned an exact identity even when the GET omitted
+        // viewer/game/session/level. Never cancel a newer replacement job.
+        await rpc(table, { op: "cancel-analysis", id: job.id }).catch(() => {});
         throw error;
       } finally {
         pendingAnalysis.delete(job.id);

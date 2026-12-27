@@ -53,6 +53,21 @@ def explain_action(move, board, defense=None, *, forced_win=False, checkmate_dep
     return f"{detail} · {reason}" if reason else detail
 
 
+def _confirm_win(view, plan, depth, seconds, started, check):
+    """Confirm the selected aggressive move within the original proof deadline."""
+    actor = view["current_player"]
+    replies = depth - actor
+    # The back seat ends the round. With only one reply, the defender
+    # cannot both draw a hidden card and purchase it.
+    if not replies or (replies == 1 and all(cid is not None for _, cid in reservations(view["players"][1 - actor]))):
+        return True, 0
+    if seconds:
+        seconds -= perf_counter() - started
+        if seconds <= 0:
+            return False, 0
+    return (yield from played_win_steps(view, plan, (depth, seconds), check))
+
+
 def choose_action_steps(view, level="strong", *, model=None, cancelled=None, jobs=1, ignore_defender_blind=False):
     started = perf_counter()
     check_cancelled(cancelled)
@@ -65,54 +80,38 @@ def choose_action_steps(view, level="strong", *, model=None, cancelled=None, job
         ignore_defender_blind=ignore_defender_blind,
     )
     win_depth = attack["depth"] if wins else None
-    conditional = bool(
-        wins
-        and ignore_defender_blind
-        and (
-            win_depth != 1 or (view["current_player"] == 0 and any(cid is None for _, cid in reservations(view["players"][1])))
-        )
-    )
-    forced = bool(wins) and not conditional
     if len(wins) == 1:
         plan = next(iter(wins.values()))
-        stats = {
-            "method": "checkmate",
-            "forced_win": forced,
-            "value": 100.0 if forced else None,
-            "simulations": 0,
-            "samples": 0,
-            "checkmate_depth": win_depth,
-            "nodes": attack["nodes"],
-            "elapsed_ms": round((perf_counter() - started) * 1000),
-        }
-        if conditional:
-            stats["conditional_checkmate"] = True
-        return Decision(
-            plan,
-            explain_action(plan, view, forced_win=forced, checkmate_depth=win_depth, conditional_checkmate=conditional),
-            stats,
-        )
-    tree = _search(load_model() if model is None else model, level)
-    decision = tree.search(view, cancelled=cancelled, greedy=True, root_choices=tuple(wins) if wins else None).decision
+        decision = Decision(plan, "", {"method": "checkmate", "value": None, "simulations": 0, "samples": 0})
+    else:
+        tree = _search(load_model() if model is None else model, level)
+        decision = tree.search(view, cancelled=cancelled, greedy=True, root_choices=tuple(wins) if wins else None).decision
+        if wins:
+            root_actions = tree.root.actions
+            win_ids = {root_actions[i]: plan for i, plan in wins.items()}
+            ratings = _ratings(tree, only=win_ids)
+            best = max(win_ids, key=lambda i: (_evaluated_q(ratings[i]), ratings[i]["visits"], -i))
+            decision.action = win_ids[best]
+            decision.stats.update(value=ratings[best]["q"], selected_visits=ratings[best]["visits"])
+            if ratings[best]["q"] is not None:
+                decision.stats["mcts_score"] = round(100 * ratings[best]["q"], 2)
     decision.stats["nodes"] = decision.stats["simulations"] + attack.get("nodes", 0)
+    forced = bool(wins)
     if wins:
-        root_actions = tree.root.actions
-        win_ids = {root_actions[i]: plan for i, plan in wins.items()}
-        ratings = _ratings(tree, only=win_ids)
-        best = max(win_ids, key=lambda i: (_evaluated_q(ratings[i]), ratings[i]["visits"], -i))
-        decision.action = win_ids[best]
-        decision.stats["selected_visits"] = ratings[best]["visits"]
-        decision.stats.update(value=1.0 if forced else ratings[best]["q"], forced_win=forced, checkmate_depth=win_depth)
-        if conditional:
+        if ignore_defender_blind:
+            forced, nodes = yield from _confirm_win(view, decision.action, win_depth, LIMITS[level][1], started, check)
+            decision.stats["nodes"] += nodes
+        decision.stats.update(forced_win=forced, checkmate_depth=win_depth)
+        if forced:
+            decision.stats["value"] = 1.0
+        else:
             decision.stats["conditional_checkmate"] = True
-        if ratings[best]["q"] is not None:
-            decision.stats["mcts_score"] = round(100 * ratings[best]["q"], 2)
     decision.explanation = explain_action(
         decision.action,
         view,
         forced_win=forced,
         checkmate_depth=win_depth,
-        conditional_checkmate=conditional,
+        conditional_checkmate=bool(wins) and not forced,
     )
     decision.stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
     if decision.stats["value"] is not None:
@@ -267,22 +266,30 @@ def _reservation_ratings(tree, ratings, proofs, forced_loss):
     return options
 
 
-def _return_ratings(model, level, recorded, minimum, stats, cancelled):
-    """Search the observed return decision independently, including all legal alternatives."""
+def _action_rank(item, index, depth):
+    return (depth if depth is not None else float("inf"), -item["visits"], -_evaluated_q(item), index)
+
+
+def _return_ratings(model, level, recorded, minimum, stats, cancelled, jobs, prove):
+    """Search and strictly prove the observed return, without using it before the draw."""
     view = recorded["return_view"]
-    action, followups = _recorded_action(recorded)
-    reply = {
-        "action": "return_tokens",
-        "player_id": view["current_player"],
-        "tokens": action["return_tokens"],
-        "followups": followups,
-    }
+    _, reply = reservation_parts(_recorded_plan(recorded))
+    attack = {}
+    if prove:
+        check = None if cancelled is None else lambda: check_cancelled(cancelled)
+        _, attack = yield from tactics_steps(
+            view, level, check_cancelled=check, jobs=jobs, include_openings=True, preferred_action=reply
+        )
     tree = _search(model, level)
     decision = tree.search(view, greedy=True, cancelled=cancelled, root_visit_floor=(reply, minimum)).decision
     stats["return_simulations"] = decision.stats["simulations"]
     stats["return_candidates"] = decision.stats["root_candidates"]
-    stats["nodes"] += stats["return_simulations"]
-    return _ratings(tree).values(), tree.root_value()
+    stats["return_checkmate_nodes"] = attack.get("nodes", 0)
+    stats["nodes"] += stats["return_simulations"] + stats["return_checkmate_nodes"]
+    proofs = attack.get("proven_actions", ())
+    indices = action_indices(tree.root.board, (proof["action"] for proof in proofs), tree.root.slots)
+    depths = {index: proof["depth"] for index, proof in zip(indices, proofs, strict=True)}
+    return _ratings(tree), tree.root_value(), depths
 
 
 def _actual(actual, known, board, ratings, checkmate_depths, played_options=None):
@@ -315,7 +322,8 @@ def _actual(actual, known, board, ratings, checkmate_depths, played_options=None
                 and actual["return_view"]["players"][board["current_player"]]["reserved"][-1].get("id") is None
             )
         if item is not None:
-            rating = _rating_fields(item, checkmate_depths.get(index))
+            depth = item.get("checkmate_depth") if item.get("after_draw") else checkmate_depths.get(index)
+            rating = _rating_fields(item, depth)
             result.update(rating, status="scored" if rating["score"] is not None else "unvisited")
     return result
 
@@ -402,9 +410,14 @@ def analyze_position_steps(
                 preferred = _recorded_plan(actual_operation) or plan
     forced_loss, previous_nodes = False, 0
     if previous_turn and previous_turn["actor"] != actor:
-        recorded = previous_turn.get("operation")
-        opening = _recorded_plan(recorded, "after_return" in previous_turn) if recorded else None
-        forced_loss, previous_nodes = yield from played_win_steps(previous_turn, opening, LIMITS[level], check)
+        if previous_turn.get("depth"):
+            forced_loss = True
+        else:
+            previous_view = previous_turn["view"]
+            opening = _recorded_plan(previous_turn["operation"])
+            if opening and opening["action"] == "reserve" and previous_view["phase"] == "return_tokens":
+                _, opening = reservation_parts(opening)
+            forced_loss, previous_nodes = yield from played_win_steps(previous_view, opening, LIMITS[level], check)
     if forced_loss:
         attack = {"status": SKIPPED, "attacker": actor, "reason": "opponent_forced_win"}
     else:
@@ -442,15 +455,7 @@ def analyze_position_steps(
                 root_depths[parent] = choices[0]["checkmate_depth"]
     root_value = tree.root_value()
     del tree, root
-    ranked = sorted(
-        ratings,
-        key=lambda index: (
-            root_depths.get(index, float("inf")),
-            -ratings[index]["visits"],
-            -_evaluated_q(ratings[index]),
-            index,
-        ),
-    )
+    ranked = sorted(ratings, key=lambda index: _action_rank(ratings[index], index, root_depths.get(index)))
     # The actual flip only supplies the separate return decision.
     played_parent = None
     return_value = None
@@ -459,22 +464,26 @@ def analyze_position_steps(
         if "return_view" in actual_operation:
             parent = ratings[played_parent]
             played_options = {}
-            reply_ratings, return_value = _return_ratings(model, level, actual_operation, minimum, stats, cancelled)
-            for rating in reply_ratings:
+            reply_ratings, return_value, return_depths = yield from _return_ratings(
+                model, level, actual_operation, minimum, stats, cancelled, jobs, prove=actor == viewer and not forced_loss
+            )
+            return_order = {}
+            for reply_id, rating in reply_ratings.items():
                 move = _with_return(plan, rating["action"])
                 (index,) = action_indices(board, (move,), slots)
                 rating["forced_loss"] = forced_loss
+                # A pre-draw universal proof is still valid, but any newly
+                # discovered proof belongs exclusively to the observed return.
+                depths = [d for d in (return_depths.get(reply_id), checkmate_depths.get(index)) if d is not None]
+                depth = min(depths) if depths else None
+                return_order[index] = _action_rank(rating, reply_id, depth)
                 played_options[index] = dict(
-                    _entry(move, rating, checkmate_depths.get(index)),
+                    _entry(move, rating, depth),
                     after_draw=True,
                     reservation_visits=parent["visits"],
                     reservation_q=parent["q"],
                 )
-            result["return_options"] = sorted(
-                played_options.values(),
-                key=lambda opt: (opt.get("forced_win", False), opt["visits"], _entry_probability(opt)),
-                reverse=True,
-            )
+            result["return_options"] = [played_options[i] for i in sorted(played_options, key=lambda i: return_order[i])]
         else:
             played_options = groups.get(played_parent, {})
     for index in ranked:

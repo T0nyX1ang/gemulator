@@ -620,6 +620,52 @@ class ReplayProofTests(unittest.TestCase):
         self.assertEqual(store.analysis(1, level="fast")["win_rate"], {"method": "forced", "probabilities": [1, 0, 0]})
         self.assertEqual(store.analysis(2, level="fast")["win_rate"], {"method": "terminal", "probabilities": [1, 0, 0]})
 
+    def test_blind_draw_can_make_only_some_returns_winning(self):
+        game = late_game()
+        game["current_player"] = 1
+        # c23 needs three blue. The actual draw gives the second seat a
+        # private winning purchase only if it keeps two blue and the gold.
+        give_tokens(game, 1, {"blue": -1, "white": 4, "red": 4, "gold": 1})
+        avoid_scoring_market(game, game["players"][1])
+        give_tokens(game, 1, {"gold": -1})
+        game["decks"]["1"].remove("c23")
+        game["decks"]["1"].append("c23")
+        for color, wins in (("red", True), ("gold", False)):
+            with self.subTest(color=color):
+                store = self.table(deepcopy(game))
+                self.play(store, "reserve", level=1)
+                self.play(store, "return_tokens", tokens={color: 1})
+                with patch.dict(CHECKMATE_LIMITS, fast=(1, 0)):
+                    self.assertEqual(store.analysis(1, level="fast")["win_rate"]["method"], "mcts")
+                store._analysis_cache.clear()
+                cold = store.analysis(1, level="fast")["win_rate"]
+                store._analysis_cache.clear()
+                report = store.analysis(0, level="fast")
+                self.assertEqual(report["win_rate"]["method"], "mcts")
+                self.assertFalse(report["actual_operation"]["opening"].get("forced_win"))
+                returned = report["return_decision"]
+                self.assertEqual(returned["win_rate"], {"method": "forced", "probabilities": [0, 1, 0]})
+                self.assertEqual(returned["actual"].get("forced_win", False), wins)
+                self.assertEqual(returned["recommendation"]["checkmate_depth"], 2)
+                self.assertGreater(report["stats"]["return_checkmate_nodes"], 0)
+                self.assertEqual(store.analysis(1, level="fast")["win_rate"], cold)
+                self.assertEqual(cold["method"], "forced" if wins else "mcts")
+                public = store.analysis(0, viewer=0, level="fast")
+                self.assertEqual(public["stats"]["return_checkmate_nodes"], 0)
+                self.assertEqual(public["return_decision"]["win_rate"]["method"], "mcts")
+                self.assertIsNone(public["return_decision"]["revealed_card"])
+
+    def test_public_replay_does_not_probe_a_return_as_the_actor(self):
+        game = late_game()
+        game["current_player"] = 1
+        give_tokens(game, 1, {"white": 4, "red": 3})
+        store = self.table(game)
+        self.play(store, "reserve", card_id=game["market"]["1"][0], return_tokens={"red": 1})
+        with patch("gemulator.ai.checkmate.analysis.checkmate_steps") as solver:
+            public = store.analysis(0, viewer=0, level="fast")
+        solver.assert_not_called()
+        self.assertEqual(public["return_decision"]["win_rate"]["method"], "mcts")
+
     def test_winning_reservation_requires_a_winning_return(self):
         for inline in (True, False):
             for color, expected in (("gold", "mcts"), ("red", "forced")):
@@ -725,6 +771,18 @@ class AttackOnlyTests(unittest.TestCase):
 
 
 class WinningMoveTests(unittest.TestCase):
+    def test_two_turn_win_with_no_possible_hidden_reply_is_strict(self):
+        view = engine.snapshot(two_turn_game())
+        with (
+            patch.dict(SIMULATIONS, fast=16),
+            patch.dict(CHECKMATE_LIMITS, fast=(2, 0)),
+            patch("gemulator.ai.runtime.search_jobs", return_value=1),
+        ):
+            decision = choose_action(view, "fast", model=_TakeFirstModel(), ignore_defender_blind=True)
+        self.assertEqual(decision.stats["checkmate_depth"], 2)
+        self.assertTrue(decision.stats["forced_win"])
+        self.assertNotIn("conditional_checkmate", decision.stats)
+
     def test_only_winning_reply_skips_model_inference(self):
         game = late_game()
         _show(game, "c23")

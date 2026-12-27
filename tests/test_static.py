@@ -219,6 +219,8 @@ def _check_table_layout(page):
         (1024, 568),
         (820, 1060),
         (899, 750),
+        (540, 681),
+        (390, 568),
         (390, 700),
         (375, 620),
         (320, 568),
@@ -299,10 +301,19 @@ def _check_table_layout(page):
             const log = rect('.action-column');
             const panel = rect('.action-panel');
             const players = rect('.players-column');
+            const heading = rect('.players-column > .section-label');
+            const titleSize = selector => getComputedStyle(document.querySelector(selector + ' > span:first-child')).fontSize;
+            if (titleSize('.players-column > .section-label') !== titleSize('.market-heading')) return false;
+            const first = rect('#players > .player-panel:first-child');
+            const second = rect('#players > .player-panel:last-child');
             const stacked = innerWidth < 900 || (innerWidth < 1100 && innerWidth <= innerHeight);
             if (stacked !== (log.top >= rect('#nobles').bottom)) return false;
-            if (stacked ? panel.bottom > rect('.turn-tag').top || players.bottom > rect('.market-heading').top
-                        : players.right > panel.left || Math.abs(panel.top - players.top) > 0.5) return false;
+            if (!heading.height || heading.bottom > rect('.turn-tag').top) return false;
+            if (stacked) {
+                if (panel.bottom > heading.top || players.bottom > rect('.market-heading').top ||
+                    first.right > second.left || Math.abs(first.top - second.top) > 0.5 ||
+                    Math.abs(first.width - second.width) > 0.5 || second.right > players.right + 0.5) return false;
+            } else if (players.right > panel.left || Math.abs(panel.top - players.top) > 0.5) return false;
             const bottom = Math.max(players.bottom, rect('#nobles').bottom, stacked ? 0 : log.bottom);
             if (bottom - rect('#game').top > innerHeight || market.height < 43.9) return false;
             const nobles = rect('#nobles');
@@ -514,6 +525,16 @@ def _check_table_layout(page):
                         throw Error('Misaligned game result');
                     if (live !== JSON.stringify(layout())) throw Error('Game result resized the table');
                 }
+                state = {...original, market: {...original.market, 1: original.market[1].slice(0, 1)},
+                    deck_counts: {...original.deck_counts, 1: 0}};
+                renderBoard();
+                const row = document.querySelector('.market-row:last-child');
+                const card = row.querySelector('.gem-card').getBoundingClientRect();
+                if (row.scrollWidth > row.clientWidth + 1 || row.querySelectorAll('.empty-slot').length !== 3 ||
+                    ![...row.children].every(slot => {
+                        const box = slot.getBoundingClientRect();
+                        return Math.abs(box.width - card.width) < 0.5 && Math.abs(box.height - card.height) < 0.5;
+                    })) throw Error('Sold-out slots changed market card sizes');
             } finally {
                 dialog.close();
                 detail.innerHTML = '';
@@ -521,6 +542,7 @@ def _check_table_layout(page):
                 replay = null;
                 renderTurnHeading();
                 renderAction();
+                renderBoard();
                 refreshRatingBadges();
             }
         }""")

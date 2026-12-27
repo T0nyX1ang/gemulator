@@ -3,7 +3,7 @@
 from gemulator.ai import ANALYSIS_LEVEL, SIMULATIONS, Decision
 from gemulator.catalog import CARDS, NOBLES, TOKEN_COLORS
 from gemulator.compat import deepcopy, uuid4
-from gemulator.engine import RuleError, apply_action
+from gemulator.engine import TARGET_SCORE, RuleError, apply_action, eligible_nobles, score
 from gemulator.storage import DEFAULT_CONTROLLERS, GameStore, StaleStateError
 
 ACTIONS = {"take", "buy", "reserve", "return_tokens", "choose_noble", "pass"}
@@ -274,6 +274,31 @@ def _saved_board(board):
         require(isinstance(tokens, dict) and set(tokens) == set(TOKEN_COLORS))
         require(all(type(n) is int and n >= 0 for n in tokens.values()))
     require(all(sum(tokens[c] for tokens in holdings) == (5 if c == "gold" else 4) for c in TOKEN_COLORS))
+    # An imported initial state may be a legitimate midgame snapshot. Check
+    # phase invariants rather than requiring an empty, turn-one board.
+    actor, phase = board["current_player"], board["phase"]
+    counts = [sum(p["tokens"].values()) for p in board["players"]]
+    require(counts[1 - actor] <= 10)
+    if phase == "return_tokens":
+        require(10 < counts[actor] <= 13)
+    else:
+        require(counts[actor] <= 10)
+    if phase == "choose_noble":
+        require(len(eligible_nobles(board)) > 1)
+    if phase == "finished":
+        ranks = [(score(p), -len(p["cards"])) for p in board["players"]]
+        require(board["final_round"] and actor == 1 and max(r[0] for r in ranks) >= TARGET_SCORE)
+        require(board["winners"] == [i for i, rank in enumerate(ranks) if rank == max(ranks)])
+    else:
+        require(not board["winners"])
+        # Only a purchase awaiting a noble choice can have scored without
+        # finishing the actor's turn yet.
+        if phase != "choose_noble":
+            require(score(board["players"][actor]) < TARGET_SCORE)
+        if board["final_round"]:
+            require(actor == 1 and score(board["players"][0]) >= TARGET_SCORE)
+        else:
+            require(score(board["players"][1 - actor]) < TARGET_SCORE)
 
 
 class Application:
@@ -363,6 +388,9 @@ class Application:
 
     def complete_analysis(self, identifier, result):
         return self.store.complete_analysis(identifier, result)
+
+    def cancel_analysis_job(self, identifier):
+        return self.store.cancel_analysis_job(identifier)
 
     def export_session(self, *, resume=True):
         """Store one opening and action deltas; runtime-only state is optional."""

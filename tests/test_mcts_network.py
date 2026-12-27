@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from gemulator import engine
-from gemulator.ai import analyze_position
+from gemulator.ai import analyze_position, choose_action
 from gemulator.ai.backend import load_model
 from gemulator.ai.effects import public_effects
 from gemulator.ai.mcts.action_ids import IDLE_TAKE, INDEXED_ACTIONS, action_indices, indexed_moves, noble_slots
@@ -42,7 +42,16 @@ from gemulator.engine import new_game, snapshot
 from gemulator.rules import _take_move, advance, legal_moves
 from gemulator.storage import GameStore
 from scripts.train_network import main as train_main
-from tests.scenarios import act, crowded_game, give_tokens, grant, mixed_reservation_position, put_on_market, scarce_position
+from tests.scenarios import (
+    act,
+    crowded_game,
+    give_tokens,
+    grant,
+    late_game,
+    mixed_reservation_position,
+    put_on_market,
+    scarce_position,
+)
 
 
 class _FixedModel:
@@ -60,6 +69,38 @@ class _BatchModel(_FixedModel):
 
 
 class MCTSTests(unittest.TestCase):
+    def test_terminal_draw_backs_up_zero_for_the_played_purchase(self):
+        game = late_game()
+        for cid in ("c80", "c85", "c89", "c07"):
+            grant(game, 0, cid)
+        game["decks"]["1"].remove("c23")
+        game["players"][1]["reserved"].append("c23")
+        game = act(game, "take", tokens={"white": 2})
+        move = {"action": "buy", "card_id": "c23", "player_id": 1}
+        self.assertEqual(advance(game, move)["winners"], [0, 1])
+        actual = {"step": 1, "through_step": 1, "action": move, "followups": [], "complete": True}
+        with patch.dict(SIMULATIONS, fast=24), patch("gemulator.ai.runtime.search_jobs", return_value=1):
+            report = analyze_position(snapshot(game), "fast", model=_FixedModel(), actual_operation=actual)
+        item = report["actual_operation"]
+        self.assertGreater(item["visits"], 0)
+        self.assertEqual((item["q"], item["score"], item["win_probability"]), (0, 0, 0.5))
+
+    def test_live_and_replay_break_visit_ties_by_q(self):
+        class EqualPriors:
+            def predict_position(self, board, actions, slots):
+                if board["turn"] == 1:
+                    return (1 / 3,) * 3 + (0.0,) * (len(actions) - 3), (0, 0)
+                delta = 0.001 if board["players"][0]["tokens"]["red"] else 0.0
+                return (1 / len(actions),) * len(actions), (-delta, delta)
+
+        view = snapshot(new_game(seed=15))
+        with patch.dict(SIMULATIONS, fast=4):
+            live = choose_action(view, "fast", model=EqualPriors())
+            replay = analyze_position(view, "fast", model=EqualPriors())
+        self.assertEqual([item["visits"] for item in replay["actions"][:3]], [1, 1, 1])
+        self.assertGreater(replay["actions"][0]["q"], replay["actions"][1]["q"])
+        self.assertEqual(live.action, replay["recommendation"]["action"])
+
     def test_live_effects_use_only_preexisting_public_targets(self):
         game = new_game(seed=42)
         cid = game["market"]["1"][0]

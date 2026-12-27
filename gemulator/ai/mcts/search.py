@@ -151,7 +151,7 @@ def terminal_winners(game, limit=0):
 
 def outcome(winners, actor):
     if len(winners) == 2:
-        return 0.01, 0.01
+        return 0.0, 0.0
     return (1.0, -1.0) if actor in winners else (-1.0, 1.0)
 
 
@@ -760,17 +760,22 @@ class MCTSSearch:
         if len(choices) != len(first_position.actions):
             probabilities = {edge: probability for (edge, _), probability in zip(choices, policy, strict=True)}
             policy = tuple(probabilities.get(edge, 0.0) for edge, _ in first_position.choices)
-        if excluded or temperature <= 0.02:
+        if greedy:
+            # Same tie order as replay: visits, evaluated Q, then action ID.
+            def rank(i):
+                edge = choices[i][0]
+                q = self._root.edge_q[edge] if self._root.visits[edge] else float("-inf")
+                action = first_position.actions[first_position.indices[edge]]
+                return counts[i], q, -action
+
+            chosen = max(range(len(counts)), key=rank)
+        elif excluded or temperature <= 0.02:
             top = max(counts)
             indices = [i for i, visits in enumerate(counts) if visits == top]
-            chosen = indices[0] if greedy else indices[int(self.rng.random() * len(indices))]
+            chosen = indices[int(self.rng.random() * len(indices))]
         else:
             weights = _distribution(counts, temperature)
-            chosen = (
-                max(range(len(weights)), key=lambda i: weights[i])
-                if greedy
-                else self.rng.choices(range(len(weights)), weights)[0]
-            )
+            chosen = self.rng.choices(range(len(weights)), weights)[0]
         edge = choices[chosen][0]
         plan = first_position.move(first_position.indices[edge])
         value = self._root.edge_q[edge] if self._root.visits[edge] else self._root.q[0]

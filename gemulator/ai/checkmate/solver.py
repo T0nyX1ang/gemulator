@@ -1315,32 +1315,18 @@ def _check_preferred(search, position, recorded, depths, result):
     return proofs, answers, reach_by_depth
 
 
-def played_win_steps(previous, plan, limits, check_cancelled):
-    """Verify just the preceding move, using the mover's information at that turn."""
-    depth = previous.get("depth")
-    after_return = previous.get("after_return")
-    if depth and after_return is None:
-        return True, 0
+def played_win_steps(view, plan, limits, check_cancelled):
+    """Strictly verify one decision, counting a pending return as part of this turn."""
     max_depth, seconds = limits
-    actor = previous["actor"]
+    actor = view["current_player"]
     search = _Search(actor, seconds, check_cancelled, _BROWSER_SLICE_NODES)
     try:
-        if not depth:
-            position, _ = _position(previous["view"], actor)
-            if position is None or plan is None:
-                return False, 0
-            result = {}
-            yield from _check_preferred(search, position, plan, range(1, max_depth + 1), result)
-            depth = result.get("depth")
-        if depth and after_return is not None:
-            # A winning reservation guarantees some return for each draw.
-            # Check the actual return and noble choice against every reply.
-            position, _ = _position(after_return, actor)
-            if position is None:
-                return False, search.nodes
-            verdict, _ = yield from search.node_steps(position, max(1, depth - 1))
-            return verdict == CHECKMATE, search.nodes
-        return bool(depth), search.nodes
+        position, _ = _position(view, actor)
+        if position is None or plan is None:
+            return False, 0
+        result = {}
+        yield from _check_preferred(search, position, plan, range(1, max_depth + 1), result)
+        return bool(result.get("depth")), search.nodes
     except _Limit:
         return False, search.nodes
 
