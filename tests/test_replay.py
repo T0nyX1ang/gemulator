@@ -829,8 +829,6 @@ class ReplayRegressionTests(unittest.TestCase):
                         worlds=3,
                         chance_alpha=0.35,
                         leaf_batch_size=8,
-                        forced_playouts=False,
-                        max_turns=0,
                     ),
                 )
                 tree.search(snapshot(game), greedy=True)

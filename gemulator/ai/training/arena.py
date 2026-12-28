@@ -3,7 +3,6 @@
 import json
 import math
 from collections.abc import Mapping
-from dataclasses import replace
 from numbers import Integral, Real
 from pathlib import Path
 from time import perf_counter
@@ -12,6 +11,7 @@ from gemulator.ai.backend import load_model
 from gemulator.ai.checkmate.solver import run_search
 from gemulator.ai.mcts.search import SIMULATIONS, MCTSSearch, SearchSettings, terminal_winners
 from gemulator.ai.runtime import choose_action_steps
+from gemulator.ai.training import TrainingSearchSettings, _upgrade_training_priors
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
 from gemulator.ai.training.files import file_hash, run_checkpoint, write_json
 from gemulator.ai.training.seeds import SeedStream, run_seed
@@ -97,8 +97,27 @@ def _init_arena(
     student = load_model(checkpoint, cache_batches=full)
     local = load_model(reference, cache_batches=full) if reference is not None else None
     external = load_adapter(adapter, adapter_arg) if adapter is not None else None
-    student_settings = replace(settings, simulations=student_simulations, forced_playouts=False)
-    opponent_settings = replace(settings, simulations=opponent_simulations, forced_playouts=False)
+    # Standalone matches keep the historical offline turn cap, without
+    # exposing training-only parameters in the ordinary search settings.
+    if not isinstance(settings, TrainingSearchSettings):
+        if training_arena:
+            raise TypeError("Training arena requires TrainingSearchSettings.")
+        settings = TrainingSearchSettings(**asdict(settings), forced_playouts=False)
+    student_settings = TrainingSearchSettings(**dict(asdict(settings), simulations=student_simulations, forced_playouts=False))
+    # Training evaluation and the reference never see training or student noise.
+    opponent_settings = TrainingSearchSettings(
+        **dict(
+            asdict(settings),
+            simulations=opponent_simulations,
+            forced_playouts=False,
+            prior_temperature=1.0,
+            dirichlet_epsilon=0.0,
+        )
+    )
+    if training_arena:
+        student_settings = TrainingSearchSettings(
+            **dict(asdict(student_settings), prior_temperature=1.0, dirichlet_epsilon=0.0)
+        )
     _arena = student, local, external, student_settings, opponent_settings, training_arena, arena_mode
 
 
@@ -138,7 +157,7 @@ def _play(case):
     # Full mode uses the live fresh-tree decision and proof limits; the outer
     # game still has the arena turn-cap safeguard. Custom budgets use standard
     # proof limits (all four official tiers currently share the same limits).
-    live_settings = [replace(student_settings, max_turns=0), replace(opponent_settings, max_turns=0)]
+    live_settings = [student_settings.as_play(), opponent_settings.as_play()]
     while not winners:
         check_worker_cancelled()
         actor = board["current_player"]
@@ -156,6 +175,7 @@ def _play(case):
                     jobs=1,
                     cancelled=worker_cancelled,
                     search_settings=settings,
+                    opening_seed=seed,
                 )
             )
             move = decision.action
@@ -176,6 +196,7 @@ def _play(case):
                 snapshot(board),
                 temperature=temperature,
                 greedy=greedy,
+                opening_seed=seed,
                 cancelled=worker_cancelled,
                 details=False,
             ).decision
@@ -269,21 +290,27 @@ def arena(args, *, search_settings=None):
     if args.reference is not None:
         setup["reference_sha256"] = file_hash(args.reference)
     if search_settings is None:
+        if saved is not None:
+            saved.setdefault("leaf_batch_size", 1)
+            saved.setdefault("chance_alpha", 0.0)
+        keys = ("leaf_batch_size", "chance_alpha", "prior_temperature", "dirichlet_alpha", "dirichlet_epsilon")
         options = {}
-        for key, legacy in (("leaf_batch_size", 1), ("chance_alpha", 0.0)):
-            previous = saved.setdefault(key, legacy) if saved is not None else None
+        for key in keys:
             requested = getattr(args, key, None)
-            if requested is not None or previous is not None:
-                options[key] = previous if requested is None else requested
+            if requested is not None:
+                options[key] = requested
+            elif saved is not None and key in saved:
+                options[key] = saved[key]
         settings = SearchSettings(**options)
-        setup["leaf_batch_size"] = settings.leaf_batch_size
-        setup["chance_alpha"] = settings.chance_alpha
+        for key in keys:
+            setup[key] = getattr(settings, key)
     else:
         settings = search_settings
         setup["search"] = asdict(search_settings)
         if saved is not None and "search" in saved:
             saved["search"].setdefault("leaf_batch_size", 1)
             saved["search"].setdefault("chance_alpha", 0.0)
+            _upgrade_training_priors(saved["search"])
     initargs = (
         checkpoint,
         args.reference,

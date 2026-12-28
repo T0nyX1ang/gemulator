@@ -13,7 +13,7 @@ from gemulator.ai.mcts.action_ids import (
     repeated_takes,
 )
 from gemulator.ai.mcts.board import draw_level, position_key, prepare_draw
-from gemulator.compat import OrderedDict, Record, dataclass, make_rng, perf_counter, zip
+from gemulator.compat import IS_MICROPYTHON, OrderedDict, Record, dataclass, make_rng, perf_counter, zip
 from gemulator.engine import RuleError, _advance_generated_take, score
 from gemulator.rules import _take_move, advance, describe, public_view, reservations, sample_position
 
@@ -32,6 +32,8 @@ def check_cancelled(cancelled):
 
 @dataclass(frozen=True, slots=True)
 class SearchSettings(Record):
+    """Parameters shared by live play, replay, and training search."""
+
     # MicroPython needs an ordered mapping to bind positional arguments.
     __annotations__ = OrderedDict(
         (
@@ -41,16 +43,8 @@ class SearchSettings(Record):
             ("fpu", float),
             ("fpu_root", float),
             ("dirichlet_alpha", float),
+            ("dirichlet_epsilon", float),
             ("prior_temperature", float),
-            ("forced_playouts", bool),
-            ("forced_playouts_k", float),
-            ("full_probability", float),
-            ("full_ratio", int),
-            ("temperature_start", float),
-            ("temperature_end", float),
-            ("temperature_half_life", int),
-            ("arena_temperature_turns", int),
-            ("max_turns", int),
             ("trim_tree", bool),
             ("leaf_batch_size", int),
             ("chance_alpha", float),
@@ -62,72 +56,36 @@ class SearchSettings(Record):
     fpu = 0.0593
     fpu_root = 0.0593
     dirichlet_alpha = 0.3
-    prior_temperature = 1.1
-    forced_playouts = True
-    forced_playouts_k = 1.5
-    full_probability = 0.25
-    full_ratio = 5
-    temperature_start = 1.25
-    temperature_end = 0.8
-    temperature_half_life = 6
-    arena_temperature_turns = -1
-    max_turns = 124  # A self-play training safeguard. Zero disables it.
+    dirichlet_epsilon = 0.0
+    prior_temperature = 1.0
     trim_tree = True
     leaf_batch_size = 8
     chance_alpha = 0.35
 
     def __post_init__(self):
-        integers = (
-            self.simulations,
-            self.worlds,
-            self.full_ratio,
-            self.temperature_half_life,
-            self.arena_temperature_turns,
-            self.max_turns,
-            self.leaf_batch_size,
-        )
+        integers = (self.simulations, self.worlds, self.leaf_batch_size)
         if (
             any(type(n) is not int for n in integers)
-            or min(self.simulations, self.full_ratio, self.leaf_batch_size) < 1
+            or min(self.simulations, self.leaf_batch_size) < 1
             or not 0 <= self.worlds <= len(WORLD_SEEDS)
-            or self.temperature_half_life == 0
-            or self.arena_temperature_turns < -1
-            or self.max_turns < 0
-            or self.max_turns % 2
         ):
-            raise ValueError("Invalid search budget, leaf batch size, world count, temperature half-life, or even turn limit.")
+            raise ValueError("Invalid search budget, leaf batch size, or world count.")
         values = (
             self.cpuct,
             self.fpu,
             self.fpu_root,
             self.dirichlet_alpha,
+            self.dirichlet_epsilon,
             self.prior_temperature,
-            self.forced_playouts_k,
-            self.full_probability,
-            self.temperature_start,
-            self.temperature_end,
         )
         if (
             any(not math.isfinite(x) for x in values)
             or not 0 <= self.chance_alpha <= 1
             or self.cpuct <= 0
             or self.prior_temperature <= 0
-            or self.forced_playouts_k < 0
-            or not 0 <= self.full_probability <= 1
-            or min(self.temperature_start, self.temperature_end) < 0
+            or not 0 <= self.dirichlet_epsilon <= 1
         ):
-            raise ValueError("Invalid search exploration, chance widening, or temperature setting.")
-
-    def selfplay_temperature(self, ply):
-        half = self.temperature_half_life
-        if half < 0:
-            return self.temperature_start if ply <= -half else self.temperature_end
-        return self.temperature_end + (self.temperature_start - self.temperature_end) * 0.5 ** (ply / half)
-
-    def arena_temperature(self, ply):
-        if self.arena_temperature_turns >= 0:
-            return 0.5 if ply <= self.arena_temperature_turns else 0.0
-        return 0.5 * 0.5 ** (ply / abs(self.temperature_half_life))
+            raise ValueError("Invalid search exploration, chance widening, or prior setting.")
 
 
 @dataclass
@@ -162,6 +120,87 @@ def _distribution(weights, temperature=1.0):
     scaled = [weight / top if temperature == 1 else (weight / top) ** (1 / temperature) for weight in weights]
     total = sum(scaled)
     return tuple(weight / total for weight in scaled)
+
+
+def _root_gamma(rng, alpha):
+    # Match CPython's Gamma sampling, including the browser's MT19937 stream.
+    if not IS_MICROPYTHON:
+        return rng.gammavariate(alpha, 1.0)
+    if alpha > 1.0:
+        ainv = math.sqrt(2.0 * alpha - 1.0)
+        bbb = alpha - math.log(4.0)
+        ccc = alpha + ainv
+        magic = 1.0 + math.log(4.5)
+        while True:
+            u1 = rng.random()
+            if not 1e-7 < u1 < 0.9999999:
+                continue
+            u2 = 1.0 - rng.random()
+            v = math.log(u1 / (1.0 - u1)) / ainv
+            x = alpha * math.exp(v)
+            z = u1 * u1 * u2
+            r = bbb + ccc * v - x
+            if r + magic - 4.5 * z >= 0.0 or r >= math.log(z):
+                return x
+    if alpha == 1.0:
+        return -math.log(1.0 - rng.random())
+    e = math.exp(1.0)
+    b = (e + alpha) / e
+    while True:
+        p = b * rng.random()
+        if p <= 1.0:
+            x = p ** (1.0 / alpha)
+            if rng.random() <= math.exp(-x):
+                return x
+        elif p < b:
+            x = -math.log((b - p) / alpha)
+            if rng.random() <= x ** (alpha - 1.0):
+                return x
+
+
+def _root_noise_rng(actions, view, visible_key, opening_seed):
+    from hashlib import sha256
+
+    if opening_seed is None:
+        # Live and replay share the visible-board stream across revisions.
+        key = visible_key + repr(tuple(actions)).encode()
+    else:
+        # Preserve the experimental paired-opening seed protocol.
+        key = repr(
+            (
+                opening_seed,
+                view["current_player"],
+                view["turn"],
+                view["revision"],
+                view["phase"],
+                tuple(actions),
+                0,
+            )
+        ).encode()
+    return make_rng(int.from_bytes(sha256(key).digest(), "big"))
+
+
+def _root_priors(priors, settings, rng=None, *, training=False):
+    """Shared temperature/Dirichlet transform; only the RNG source differs by mode."""
+    if len(priors) <= 1 and not training:
+        return priors
+    alpha, epsilon = settings.dirichlet_alpha, settings.dirichlet_epsilon
+    noisy = bool(alpha and epsilon)
+    if noisy:
+        if alpha < 0:  # Existing adaptive training concentration remains supported.
+            alpha = 10 / len(priors)
+        if rng is None:
+            raise ValueError("A noise RNG is required when Dirichlet mixing is enabled.")
+
+        # Draw before normalization as in training, including singleton roots.
+        noise = tuple(_root_gamma(rng, alpha) for _ in priors)
+
+    # Preserve exact legacy training normalization when tau=1 and noise is on.
+    if settings.prior_temperature != 1 or (training and noisy):
+        priors = _distribution(priors, settings.prior_temperature)
+    if not noisy:
+        return priors
+    return tuple((1 - epsilon) * prior + epsilon * weight for prior, weight in zip(priors, _distribution(noise), strict=True))
 
 
 class _Position:
@@ -330,7 +369,7 @@ class _Node:
                     best, highest = i, urgency
             return best
 
-        forced = settings.forced_playouts_k * iteration
+        forced = settings.forced_playouts_k * iteration if force else 0
         for i, prior in choices:
             count = counts[i]
             if virtual is not None and i in virtual:
@@ -412,6 +451,14 @@ class MCTSSearch:
 
     def __init__(self, model, *, settings=None, seed=0, selfplay=False, noble_order=None, zero_sum_values=False, rng=None):
         self.model = model
+        if selfplay:
+            # The browser build omits the native training package.
+            from gemulator.ai.training import TrainingSearchSettings
+
+            if settings is None:
+                settings = TrainingSearchSettings()
+            elif not isinstance(settings, TrainingSearchSettings):
+                raise TypeError("Self-play requires TrainingSearchSettings.")
         self.settings = SearchSettings() if settings is None else settings
         self.rng = make_rng(seed) if rng is None else rng
         self.selfplay = selfplay
@@ -449,28 +496,16 @@ class MCTSSearch:
             self._legal_cache[key] = moves
         return _Position(board, moves, slots)
 
-    def _learn(self, key, position, priors, values, *, noise=False):
+    def _learn(self, key, position, priors, values):
         node = key[0]
         if self.zero_sum_values:
             value = (values[0] - values[1]) / 2
             values = value, -value
-        if noise:
-            priors = self._noise(priors)
         node.bind_policy(position, priors)
         self._positions[key] = position
         node.evaluations += 1
         node.update_value(values)
         return values
-
-    def _noise(self, priors):
-        alpha = self.settings.dirichlet_alpha
-        if not alpha:
-            return priors
-        if alpha < 0:
-            alpha = 10 / len(priors)
-        noise = tuple(self.rng.gammavariate(alpha, 1) for _ in priors)
-        priors = _distribution(priors, self.settings.prior_temperature)
-        return tuple(0.75 * prior + 0.25 * weight for prior, weight in zip(priors, _distribution(noise), strict=True))
 
     def _transition(self, prepared, move, level, observer):
         drawn = prepared["decks"][level][-1] if level is not None and prepared["decks"][level] else None
@@ -558,7 +593,7 @@ class MCTSSearch:
             node, board, position, children = entry
             if position is not None:
                 continue
-            winners = terminal_winners(board, self.settings.max_turns)
+            winners = terminal_winners(board, self._turn_limit)
             if winners:
                 self._backup(path, node.actor, outcome(winners, node.actor))
                 break
@@ -658,6 +693,8 @@ class MCTSSearch:
         details=True,
         root_choices=None,
         root_visit_floor=None,
+        opening_seed=None,
+        apply_root_prior=True,
     ):
         """Search normally, filling any shortfall for a recorded root plan only at the end."""
         if view["phase"] == "finished" or view["viewer"] != view["current_player"]:
@@ -680,7 +717,8 @@ class MCTSSearch:
         view = public_view(view, keep_actor=True)
         observer = None if any(cid is None for _, cid in reservations(view["players"][actor])) else actor
         budget = self.settings.simulations if full else max(1, self.settings.simulations // self.settings.full_ratio)
-        forced = full and self.settings.forced_playouts
+        forced = self.selfplay and full and self.settings.forced_playouts
+        self._turn_limit = getattr(self.settings, "max_turns", 0)
         opening_plan, minimum = (None, 0) if root_visit_floor is None else root_visit_floor
         if not 0 <= minimum <= budget:
             raise ValueError("Root visit floor exceeds the simulation budget.")
@@ -688,6 +726,19 @@ class MCTSSearch:
         hidden = any(cid is None for player in view["players"] for _, cid in reservations(player))
         board = sample_position(view, make_rng(seeds[0]))
         identity = position_key(board, observer), root_choices, tuple(sorted(excluded))
+        if opening_seed is not None and (type(opening_seed) is not int or opening_seed < 0):
+            raise ValueError("Expected a nonnegative opening seed or None.")
+        # Root calibration is independent of move sampling and chance widening.
+        # Preserve full-budget training's RNG and skip ordinary proof tie-breaks.
+        transform = apply_root_prior and (full if self.selfplay else root_choices is None)
+        settings = self.settings
+        noisy = bool(settings.dirichlet_alpha and settings.dirichlet_epsilon)
+        if transform and (settings.prior_temperature != 1 or noisy):
+            seed = opening_seed if noisy and not self.selfplay else None
+            revision = view["revision"] if seed is not None else None
+            identity += (settings.prior_temperature, settings.dirichlet_alpha, settings.dirichlet_epsilon, seed, revision)
+        else:
+            transform = False
         # Only reuse within the same observable root. Advancing a tree to a
         # different root would require the real sequence of visible events.
         if view["id"] != self.game or (full and self.selfplay) or excluded:
@@ -728,7 +779,12 @@ class MCTSSearch:
                         if not position.actions:
                             raise RuleError("没有合法行动。")
                         priors, values = self.model.predict_position(sampled, position.actions, position.slots)
-                        self._learn(key, position, priors, values, noise=full and self.selfplay)
+                        if transform:
+                            rng = self.rng if self.selfplay else None
+                            if noisy and not self.selfplay and len(priors) > 1:
+                                rng = _root_noise_rng(position.actions, view, identity[0], opening_seed)
+                            priors = _root_priors(priors, settings, rng, training=self.selfplay)
+                        self._learn(key, position, priors, values)
                     if slot == 0:
                         first_position = position
                         if root_choices is not None:

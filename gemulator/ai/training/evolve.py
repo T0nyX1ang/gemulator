@@ -14,7 +14,8 @@ from gemulator.ai.backend.numpy.inference import load_numpy
 from gemulator.ai.mcts.action_ids import noble_slots
 from gemulator.ai.mcts.board import encode_entity_board, noble_entities
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, state_bytes
-from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, terminal_winners
+from gemulator.ai.mcts.search import MCTSSearch, terminal_winners
+from gemulator.ai.training import TrainingSearchSettings, _upgrade_training_priors
 from gemulator.ai.training.arena import arena
 from gemulator.ai.training.files import (
     _replace_with_retry,
@@ -85,7 +86,7 @@ def add_arguments(parser, positive):
         "update_threshold": "Required win rate among decisive arena games",
         "stop_after_failures": "Consecutive rejections before stopping (changeable on resume); zero disables",
     }
-    for defaults in (EvolutionSettings(), SearchSettings()):
+    for defaults in (EvolutionSettings(), TrainingSearchSettings()):
         for key, default in asdict(defaults).items():
             flag = "--" + key.replace("_", "-")
             options = {"action": BooleanOptionalAction} if isinstance(default, bool) else {"type": type(default)}
@@ -191,7 +192,7 @@ def _event(event, **fields):
 
 def _settings(args, config_class, saved):
     overrides = {
-        field.name: getattr(args, field.name) for field in fields(config_class) if getattr(args, field.name) is not None
+        field.name: getattr(args, field.name) for field in fields(config_class) if getattr(args, field.name, None) is not None
     }
     if saved is not None:
         mismatches = [key for key, value in overrides.items() if key != "stop_after_failures" and value != saved[key]]
@@ -231,13 +232,14 @@ def _evolve(args, run):
             raise ValueError("Resume uses the saved initial checkpoint and run seed.")
         state["search"].setdefault("leaf_batch_size", 1)
         state["search"].setdefault("chance_alpha", 0.0)
+        _upgrade_training_priors(state["search"])
     elif state_path.exists() or run_checkpoint(run).exists() or any(run.glob("round-*")):
         raise ValueError("Choose a new evolution directory or pass --resume.")
 
     file_format = checkpoint_format(args, state)
     exported = run / f"checkpoint.{file_format}"
     training = _settings(args, EvolutionSettings, state["training"] if state else None)
-    search = _settings(args, SearchSettings, state["search"] if state else None)
+    search = _settings(args, TrainingSearchSettings, state["search"] if state else None)
     if not search.full_probability or not search.max_turns:
         raise ValueError("Evolution requires a positive full-search probability and an even positive turn cap.")
     if state is None:
