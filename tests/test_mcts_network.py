@@ -153,7 +153,10 @@ class MCTSTests(unittest.TestCase):
                 SearchSettings(**{key: getattr(train, key)})
         projected = train.as_play()
         self.assertEqual(type(projected), SearchSettings)
-        self.assertEqual(asdict(projected), {key: getattr(train, key) for key in common})
+        self.assertEqual((play.chance_alpha, train.chance_alpha, projected.chance_alpha), (0, 0.35, 0))
+        self.assertEqual(asdict(projected), dict({key: getattr(train, key) for key in common}, chance_alpha=0.0))
+        with self.assertRaisesRegex(ValueError, "widening"):
+            MCTSSearch(_FixedModel(), settings=SearchSettings(chance_alpha=0.35))
         self.assertEqual(
             train.as_play(prior_temperature=1, dirichlet_epsilon=0),
             SearchSettings(**dict(asdict(projected), prior_temperature=1, dirichlet_epsilon=0)),
@@ -256,7 +259,8 @@ class MCTSTests(unittest.TestCase):
         fresh.settings = settings
         fresh.search(view)
         self.assertEqual(tree.root_action_values(), fresh.root_action_values())
-        self.assertEqual(tree._chance_rng.getstate(), fresh._chance_rng.getstate())
+        self.assertFalse(hasattr(tree, "_chance_rng"))
+        self.assertFalse(hasattr(fresh, "_chance_rng"))
         tree.settings = noisy_settings
         tree.search(view, opening_seed=42)
         keyed = tree.root
@@ -950,10 +954,14 @@ assert result._fields == ('decision', 'q')
             {"action": "reserve", "player_id": 0, "level": 1},
         ):
             index = moves.index(move)
+            live = MCTSSearch(_BatchModel(), settings=SearchSettings(simulations=25, worlds=1))
+            live.search(view, root_choices=(index,))
+            self.assertEqual(len(live._root.children), 1)
+            self.assertFalse(hasattr(live, "_chance_rng"))
             for visits, count in ((7, 1), (8, 2), (23, 2), (24, 3)):
                 with self.subTest(move=move, visits=visits):
-                    settings = SearchSettings(simulations=visits + 1, worlds=1)
-                    tree = MCTSSearch(_BatchModel(), settings=settings)
+                    settings = TrainingSearchSettings(simulations=visits + 1, worlds=1, full_probability=1)
+                    tree = TrainingMCTSSearch(_BatchModel(), settings=settings)
                     tree.search(view, root_choices=(index,))
                     action = tree.root.actions[index]
                     self.assertEqual(tree.root_action_values()[action][0], visits)
@@ -986,7 +994,7 @@ assert result._fields == ('decision', 'q')
                     draws.add(after["players"][1]["reserved"][-1])
                 return after, revealed
 
-        tree = TrackDraws(PreferBlind(), settings=SearchSettings(simulations=36, worlds=1))
+        tree = TrackDraws(PreferBlind(), settings=SearchSettings(simulations=36, worlds=3))
         tree.search(snapshot(game), root_choices=(legal_moves(game).index(take),))
         self.assertGreater(len(draws), 1)
         opponent = next(iter(tree._root.children.values()))
@@ -1693,7 +1701,7 @@ class EntityTests(unittest.TestCase):
                 progress = result.with_suffix(".partial.json")
                 legacy = dict(original, games=original["games"][:2])
                 self.assertEqual(legacy.pop("arena_mode"), "mcts")
-                self.assertEqual(legacy.pop("chance_alpha"), 0.35)
+                self.assertEqual(legacy.pop("chance_alpha"), 0.0)
                 legacy.pop("leaf_batch_size")
                 self.assertEqual(legacy["prior_temperature"], 1.0)
                 self.assertEqual(legacy["dirichlet_epsilon"], 0.0)
@@ -1724,7 +1732,7 @@ class EntityTests(unittest.TestCase):
                 worker.reset_mock()
                 arena(args)
                 self.assertEqual(worker.call_count, 2)
-                self.assertEqual(json.loads(result.read_text(encoding="utf-8")), dict(original, chance_alpha=0.0))
+                self.assertEqual(json.loads(result.read_text(encoding="utf-8")), original)
                 self.assertFalse(progress.exists())
                 args.arena_mode = "full"
                 full = run / "arena-reference-20-full.json"
@@ -1737,6 +1745,10 @@ class EntityTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "settings must match"):
                     arena(args)
                 args.resume = False
+                args.chance_alpha = 0.35
+                with self.assertRaisesRegex(ValueError, "widening"):
+                    arena(args)
+                args.chance_alpha = None
                 arena(args)
                 self.assertEqual(json.loads(full.read_text(encoding="utf-8"))["checkmate_mode"], "strict")
                 args.resume = True

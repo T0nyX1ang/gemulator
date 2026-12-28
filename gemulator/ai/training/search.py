@@ -44,6 +44,7 @@ class TrainingSearchSettings(SearchSettings):
 
     prior_temperature: float = 1.1
     dirichlet_epsilon: float = 0.25
+    chance_alpha: float = 0.35
     forced_playouts: bool = True
     forced_playouts_k: float = 1.5
     full_probability: float = 0.25
@@ -77,7 +78,7 @@ class TrainingSearchSettings(SearchSettings):
 
     def as_play(self, **overrides):
         """Project shared values into an ordinary play configuration."""
-        values = {name: getattr(self, name) for name in SearchSettings.__annotations__}
+        values = {name: getattr(self, name) for name in SearchSettings.__annotations__ if name != "chance_alpha"}
         values.update(overrides)
         return SearchSettings(**values)
 
@@ -159,7 +160,9 @@ class TrainingMCTSSearch(MCTSSearch):
     def __init__(self, model, *, settings=None, seed=0, selfplay=True, noble_order=None, zero_sum_values=False, rng=None):
         if settings is None:
             settings = (
-                TrainingSearchSettings() if selfplay else TrainingSearchSettings(prior_temperature=1, dirichlet_epsilon=0)
+                TrainingSearchSettings()
+                if selfplay
+                else TrainingSearchSettings(prior_temperature=1, dirichlet_epsilon=0, chance_alpha=0)
             )
         super().__init__(model, settings=settings, noble_order=noble_order, zero_sum_values=zero_sum_values)
         self.rng = make_rng(seed) if rng is None else rng

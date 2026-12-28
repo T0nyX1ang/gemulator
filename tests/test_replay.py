@@ -10,8 +10,8 @@ from gemulator.ai import Decision, choose_action
 from gemulator.ai.checkmate import winning_moves
 from gemulator.ai.checkmate.solver import _card_mask
 from gemulator.ai.mcts.action_ids import action_indices
-from gemulator.ai.mcts.search import MCTSSearch, SearchSettings
 from gemulator.ai.runtime import _ratings, _search, load_model
+from gemulator.ai.training.search import TrainingMCTSSearch, TrainingSearchSettings
 from gemulator.api import Application, RequestError
 from gemulator.catalog import CARDS, COLOR_NAMES, COLORS
 from gemulator.engine import new_game, snapshot
@@ -706,9 +706,9 @@ class ReserveModel(UniformModel):
         return super().predict_position(board, actions, slots)
 
 
-class ChanceTrace(MCTSSearch):
+class ChanceTrace(TrainingMCTSSearch):
     def __init__(self, model, *, settings):
-        super().__init__(model, settings=settings)
+        super().__init__(model, settings=settings, selfplay=False)
         self.events = []
         self.samples = []
 
@@ -824,10 +824,11 @@ class ReplayRegressionTests(unittest.TestCase):
             with self.subTest(move=move):
                 tree = ChanceTrace(
                     ReserveModel(move),
-                    settings=SearchSettings(
+                    settings=TrainingSearchSettings(
                         simulations=400,
                         worlds=3,
-                        chance_alpha=0.35,
+                        prior_temperature=1,
+                        dirichlet_epsilon=0,
                         leaf_batch_size=8,
                     ),
                 )

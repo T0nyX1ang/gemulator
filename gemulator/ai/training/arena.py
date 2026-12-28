@@ -9,7 +9,7 @@ from time import perf_counter
 
 from gemulator.ai.backend import load_model
 from gemulator.ai.checkmate.solver import run_search
-from gemulator.ai.mcts.search import SIMULATIONS, SearchSettings
+from gemulator.ai.mcts.search import SIMULATIONS, MCTSSearch, SearchSettings
 from gemulator.ai.runtime import choose_action_steps
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
 from gemulator.ai.training.files import file_hash, run_checkpoint, write_json
@@ -310,6 +310,8 @@ def arena(args, *, search_settings=None):
             elif saved is not None and key in saved:
                 options[key] = saved[key]
         settings = SearchSettings(**options)
+        if arena_mode == "full":
+            MCTSSearch.validate_settings(settings)
         for key in keys:
             setup[key] = getattr(settings, key)
     else:

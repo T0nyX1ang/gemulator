@@ -60,7 +60,7 @@ class SearchSettings(Record):
     prior_temperature = 1.0
     trim_tree = True
     leaf_batch_size = 8
-    chance_alpha = 0.35
+    chance_alpha = 0.0
 
     def __post_init__(self):
         integers = (self.simulations, self.worlds, self.leaf_batch_size)
@@ -391,6 +391,8 @@ class MCTSSearch:
     def validate_settings(settings):
         if type(settings) is not SearchSettings:
             raise TypeError("Live play and replay require SearchSettings; project training settings with as_play().")
+        if settings.chance_alpha:
+            raise ValueError("Progressive widening is only supported by training search.")
 
     def __init__(self, model, *, settings=None, noble_order=None, zero_sum_values=False):
         self.model = model
@@ -681,7 +683,7 @@ class MCTSSearch:
         seeds = WORLD_SEEDS[: min(self.settings.worlds, max(1, budget - minimum))] or (-1,)
         hidden = any(cid is None for player in view["players"] for _, cid in reservations(player))
         board = sample_position(view, make_rng(seeds[0]))
-        identity = position_key(board, observer), root_choices, tuple(sorted(excluded))
+        identity = position_key(board, observer), root_choices, tuple(sorted(excluded)), self.settings.chance_alpha
         if opening_seed is not None and (type(opening_seed) is not int or opening_seed < 0):
             raise ValueError("Expected a nonnegative opening seed or None.")
         # Root calibration is independent of chance widening and proof tie-breaks.
