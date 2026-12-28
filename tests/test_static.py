@@ -1294,6 +1294,18 @@ class StaticSiteTests(unittest.TestCase):
 
             temp = stack.enter_context(TemporaryDirectory(prefix="gemulator-static-test-"))
             directory, _ = build(Path(temp) / "site")
+            package = directory / "python" / "gemulator"
+            self.assertFalse((package / "ai" / "training").exists())
+            search_source = (package / "ai" / "mcts" / "search.py").read_text(encoding="utf-8")
+            for offline_name in (
+                "selfplay",
+                "forced_playouts",
+                "full_probability",
+                "full_ratio",
+                "policy_target",
+                "max_turns",
+            ):
+                self.assertNotIn(offline_name, search_source)
             # Serve from a nested URL to catch absolute asset references.
             server = stack.enter_context(StaticServer(("127.0.0.1", 0), partial(Handler, directory=str(directory.parent))))
             thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)

@@ -718,9 +718,9 @@ class ChanceTrace(MCTSSearch):
         self.samples.append((branch, entry, before, branch.visits, seed, board))
         return entry
 
-    def _simulate(self, world, seed, observer, forced, cancelled, choices, opening, pending):
+    def _simulate(self, world, seed, observer, cancelled, choices, opening, pending):
         self.samples = []
-        accepted = super()._simulate(world, seed, observer, forced, cancelled, choices, opening, pending)
+        accepted = super()._simulate(world, seed, observer, cancelled, choices, opening, pending)
         for branch, entry, before, visits, chance_seed, board in self.samples:
             if not accepted:
                 # Aborted simulation never commits an expansion or visit.
@@ -782,7 +782,7 @@ class ReplayRegressionTests(unittest.TestCase):
             self.fail("Expected AI decisions by seat")
         played = recent[0]
         tree = _search(model, "fast")
-        ordinary = tree.search(snapshot(game), greedy=True).decision
+        ordinary = tree.search(snapshot(game)).decision
         # Live records include an explicit payment even when the search uses the default.
         self.assertEqual(advance(game, played["action"]), advance(game, ordinary.action))
         self.assertEqual(played["stats"]["method"], "mcts")
@@ -808,7 +808,7 @@ class ReplayRegressionTests(unittest.TestCase):
         # It must be the shared root statistic, not a fabricated score.
         view = public_view(app.store.replay(14, viewer=1)["state"])
         tree = _search(load_model(), "fast")
-        tree.search(view, greedy=True, root_visit_floor=(actual["action"], 50))
+        tree.search(view, root_visit_floor=(actual["action"], 50))
         self.assertFalse(any(move["action"] == "pass" for move in tree.root.moves))
         (index,) = action_indices(tree.root.board, (actual["action"],), tree.root.slots)
         self.assertEqual((actual["visits"], actual["q"]), tree.root_action_values()[index])
@@ -831,7 +831,7 @@ class ReplayRegressionTests(unittest.TestCase):
                         leaf_batch_size=8,
                     ),
                 )
-                tree.search(snapshot(game), greedy=True)
+                tree.search(snapshot(game))
                 if "card_id" in move:
                     self.assertIn((31416, "c74", False, 1, 1), tree.events)
                     self.assertIn((31416, "c74", True, 1, 2), tree.events)

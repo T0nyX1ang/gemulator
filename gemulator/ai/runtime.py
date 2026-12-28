@@ -34,11 +34,6 @@ def load_model(path=None, backend="auto"):
     return load_backend(path, backend, cache_batches=True)
 
 
-def _play_settings(settings):
-    if settings is not None and type(settings) is not SearchSettings:
-        raise TypeError("Live play and replay require SearchSettings; project training settings with as_play().")
-
-
 def _search(model, level, *, settings=None):
     return MCTSSearch(
         model,
@@ -79,7 +74,7 @@ def _tactical_decision_steps(view, level, model, cancelled, jobs, *, replay=Fals
         decision = Decision(plan, "", {"method": "checkmate", "simulations": 0, "samples": 0})
     else:
         tree = _search(load_model() if model is None else model, level, settings=search_settings)
-        decision = tree.search(view, cancelled=cancelled, greedy=True, root_choices=tuple(wins)).decision
+        decision = tree.search(view, cancelled=cancelled, root_choices=tuple(wins)).decision
         win_ids = {tree.root.actions[i]: plan for i, plan in wins.items()}
         ratings = _ratings(tree, only=win_ids)
         best = max(win_ids, key=lambda i: (_evaluated_q(ratings[i]), ratings[i]["visits"], -i))
@@ -100,14 +95,15 @@ def _tactical_decision_steps(view, level, model, cancelled, jobs, *, replay=Fals
 
 
 def choose_action_steps(view, level="strong", *, model=None, cancelled=None, jobs=1, search_settings=None, opening_seed=None):
-    _play_settings(search_settings)
+    if search_settings is not None:
+        MCTSSearch.validate_settings(search_settings)
     started = perf_counter()
     decision, attack = yield from _tactical_decision_steps(
         view, level, model, cancelled, jobs, search_settings=search_settings
     )
     if decision is None:
         tree = _search(load_model() if model is None else model, level, settings=search_settings)
-        decision = tree.search(view, cancelled=cancelled, greedy=True, opening_seed=opening_seed).decision
+        decision = tree.search(view, cancelled=cancelled, opening_seed=opening_seed).decision
         decision.stats["nodes"] = decision.stats["simulations"] + attack.get("nodes", 0)
     decision.stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
     if decision.stats["value"] is not None:
@@ -294,7 +290,6 @@ def _replay_search(
     stats = tree.search(
         view,
         cancelled=cancelled,
-        greedy=True,
         root_visit_floor=floor,
         opening_seed=opening_seed,
         apply_root_prior=selection is None,
@@ -456,7 +451,8 @@ def analyze_position_steps(
     opening_seed=None,
 ):
     """Rate the available moves and the recorded operation without revealing blind reserves."""
-    _play_settings(search_settings)
+    if search_settings is not None:
+        MCTSSearch.validate_settings(search_settings)
     started = perf_counter()
     actor, viewer = view["current_player"], view["viewer"]
     stats = {"simulations": 0, "samples": 0, "nodes": 0, "elapsed_ms": 0}

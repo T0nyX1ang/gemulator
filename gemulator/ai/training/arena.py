@@ -9,11 +9,12 @@ from time import perf_counter
 
 from gemulator.ai.backend import load_model
 from gemulator.ai.checkmate.solver import run_search
-from gemulator.ai.mcts.search import SIMULATIONS, MCTSSearch, SearchSettings, terminal_winners
+from gemulator.ai.mcts.search import SIMULATIONS, SearchSettings
 from gemulator.ai.runtime import choose_action_steps
 from gemulator.ai.training import TrainingSearchSettings, _upgrade_training_priors
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
 from gemulator.ai.training.files import file_hash, run_checkpoint, write_json
+from gemulator.ai.training.search import TrainingMCTSSearch, terminal_winners
 from gemulator.ai.training.seeds import SeedStream, run_seed
 from gemulator.ai.training.workers import check_worker_cancelled, process_workers, work_results, worker_cancelled
 from gemulator.compat import asdict, make_rng
@@ -129,20 +130,22 @@ def _play(case):
     started = perf_counter()
     rng = make_rng(SeedStream.ADAPTER.derive(seed))
     student_tree = (
-        MCTSSearch(
+        TrainingMCTSSearch(
             student,
             settings=student_settings,
             seed=SeedStream.ARENA_PLAYER.derive(seed, student_seat),
+            selfplay=False,
             zero_sum_values=True,
         )
         if arena_mode == "mcts"
         else None
     )
     opponent_tree = (
-        MCTSSearch(
+        TrainingMCTSSearch(
             local,
             settings=opponent_settings,
             seed=SeedStream.ARENA_PLAYER.derive(seed, 1 - student_seat),
+            selfplay=False,
             zero_sum_values=True,
         )
         if local is not None and arena_mode == "mcts"

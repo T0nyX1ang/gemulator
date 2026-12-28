@@ -49,6 +49,7 @@ from gemulator.ai.training.arena import _play as play_arena
 from gemulator.ai.training.data import _collect_games, _Focus, collect, example_counts, iter_examples
 from gemulator.ai.training.evolve import _play, _promoted
 from gemulator.ai.training.files import run_checkpoint
+from gemulator.ai.training.search import TrainingMCTSSearch, _training_root_priors
 from gemulator.ai.training.seeds import SeedStream, run_seed
 from gemulator.catalog import CARDS, COLORS
 from gemulator.compat import asdict
@@ -157,14 +158,51 @@ class MCTSTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 TrainingSearchSettings(**overrides)
         with self.assertRaises(TypeError):
-            MCTSSearch(_FixedModel(), settings=play, selfplay=True)
-        tree = MCTSSearch(_FixedModel(), selfplay=True)
+            TrainingMCTSSearch(_FixedModel(), settings=play)
+        tree = TrainingMCTSSearch(_FixedModel())
         self.assertEqual(tree.settings, TrainingSearchSettings())
         view = snapshot(new_game(seed=42))
         with self.assertRaises(TypeError):
             choose_action(view, "fast", model=_FixedModel(), search_settings=train)
         with self.assertRaises(TypeError):
             analyze_position(view, "fast", model=_FixedModel(), search_settings=train)
+
+    def test_search_rejects_mismatched_settings_even_after_construction(self):
+        train = TrainingSearchSettings(simulations=16, max_turns=42)
+        with self.assertRaisesRegex(TypeError, "as_play"):
+            MCTSSearch(_FixedModel(), settings=train)
+
+        view = snapshot(new_game(seed=42))
+        live = MCTSSearch(_FixedModel(), settings=train.as_play())
+        offline = TrainingMCTSSearch(_FixedModel(), settings=train, selfplay=False)
+        live.settings = train
+        offline.settings = train.as_play()
+        with self.assertRaisesRegex(TypeError, "as_play"):
+            live.search(view)
+        with self.assertRaisesRegex(TypeError, "TrainingSearchSettings"):
+            offline.search(view)
+
+    def test_offline_search_inherits_shared_tree_without_training_payload_in_live(self):
+        self.assertTrue(issubclass(TrainingMCTSSearch, MCTSSearch))
+        view = snapshot(new_game(seed=42))
+        common = SearchSettings(simulations=32)
+        live = MCTSSearch(_BatchModel(), settings=common, zero_sum_values=True)
+        offline = TrainingMCTSSearch(
+            _BatchModel(),
+            settings=TrainingSearchSettings(**asdict(common), max_turns=0),
+            selfplay=False,
+            zero_sum_values=True,
+        )
+        a = live.search(view)
+        b = offline.search(view, greedy=True)
+        self.assertFalse(hasattr(live, "rng"))
+        self.assertFalse(hasattr(live, "selfplay"))
+        self.assertEqual(a._fields, ("decision", "q"))
+        self.assertEqual(a.decision.action, b.decision.action)
+        self.assertEqual(a.q, b.q)
+        self.assertEqual(live.root_action_values(), offline.root_action_values())
+        self.assertTrue(b.full_search)
+        self.assertEqual(len(b.policy_target), len(b.action_specs))
 
     def test_root_prior_default_profiles_and_legacy_training_rng(self):
         play, train = SearchSettings(), TrainingSearchSettings()
@@ -178,7 +216,7 @@ class MCTSTests(unittest.TestCase):
                     concentration = alpha if alpha > 0 else 10 / len(priors)
                     noise = _distribution(tuple(reference.gammavariate(concentration, 1) for _ in priors))
                     expected = tuple(0.75 * p + 0.25 * n for p, n in zip(_distribution(priors, tau), noise, strict=True))
-                    self.assertEqual(_root_priors(priors, settings, rng, training=True), expected)
+                    self.assertEqual(_training_root_priors(priors, settings, rng), expected)
                     self.assertEqual(rng.getstate(), reference.getstate())
         legacy = {"prior_temperature": 1.1, "dirichlet_alpha": 0.3}
         _upgrade_training_priors(legacy)
@@ -193,31 +231,31 @@ class MCTSTests(unittest.TestCase):
         settings = SearchSettings(simulations=24, trim_tree=False)
         noisy_settings = SearchSettings(**dict(asdict(settings), prior_temperature=1.1, dirichlet_epsilon=0.25))
         tree = MCTSSearch(_BatchModel(), settings=noisy_settings)
-        rng_state = tree.rng.getstate()
+        self.assertFalse(hasattr(tree, "rng"))
         with patch("gemulator.ai.mcts.search._root_priors", wraps=_root_priors) as transform:
-            tree.search(view, greedy=True)
+            tree.search(view)
             noisy = tree.root
             self.assertEqual(len(list(tree.root_observations())), 3)
             self.assertEqual(transform.call_count, 3)
-            tree.search(dict(view, revision=99), greedy=True)
+            tree.search(dict(view, revision=99))
             self.assertIs(tree.root, noisy)
             self.assertEqual(transform.call_count, 3)
             tree.settings = settings
-            tree.search(view, greedy=True)
+            tree.search(view)
             self.assertIsNot(tree.root, noisy)
             self.assertEqual(transform.call_count, 3)
-        self.assertEqual(tree.rng.getstate(), rng_state)
+        self.assertFalse(hasattr(tree, "rng"))
         fresh = MCTSSearch(_BatchModel(), settings=noisy_settings)
-        fresh.search(dict(view, revision=99), greedy=True)
+        fresh.search(dict(view, revision=99))
         self.assertEqual(fresh.root.choices, noisy.choices)
         fresh.settings = settings
-        fresh.search(view, greedy=True)
+        fresh.search(view)
         self.assertEqual(tree.root_action_values(), fresh.root_action_values())
         self.assertEqual(tree._chance_rng.getstate(), fresh._chance_rng.getstate())
         tree.settings = noisy_settings
-        tree.search(view, greedy=True, opening_seed=42)
+        tree.search(view, opening_seed=42)
         keyed = tree.root
-        tree.search(view, greedy=True, opening_seed=43)
+        tree.search(view, opening_seed=43)
         self.assertIsNot(tree.root, keyed)
 
     def test_play_and_replay_share_root_priors_in_action_and_return_phases(self):
@@ -228,7 +266,7 @@ class MCTSTests(unittest.TestCase):
             view = snapshot(board)
             with self.subTest(phase=view["phase"]):
                 expected = MCTSSearch(model, settings=settings, zero_sum_values=True)
-                raw = expected.search(view, greedy=True).decision
+                raw = expected.search(view).decision
                 played = choose_action(view, "fast", model=model, search_settings=settings)
                 report = analyze_position(view, "fast", model=model, search_settings=settings)
                 self.assertEqual(played.action, raw.action)
@@ -239,28 +277,32 @@ class MCTSTests(unittest.TestCase):
     def test_root_priors_skip_proof_tiebreaks_and_partial_selfplay(self):
         view = snapshot(new_game(seed=42))
         settings = SearchSettings(simulations=16, prior_temperature=1.2, dirichlet_epsilon=0.25)
-        with patch("gemulator.ai.mcts.search._root_priors", side_effect=AssertionError("unexpected transform")):
+        with (
+            patch("gemulator.ai.mcts.search._root_priors", side_effect=AssertionError("unexpected transform")),
+            patch(
+                "gemulator.ai.training.search._training_root_priors",
+                side_effect=AssertionError("unexpected training transform"),
+            ),
+        ):
             tree = MCTSSearch(_FixedModel(), settings=settings)
-            tree.search(view, root_choices=(0, 1), greedy=True)
-            tree.search(view, greedy=True, apply_root_prior=False)
+            tree.search(view, root_choices=(0, 1))
+            tree.search(view, apply_root_prior=False)
             partial = TrainingSearchSettings(simulations=16, full_probability=0)
-            training = MCTSSearch(_FixedModel(), settings=partial, selfplay=True)
+            training = TrainingMCTSSearch(_FixedModel(), settings=partial)
             training.search(view)
-        with patch("gemulator.ai.mcts.search._root_priors", wraps=_root_priors) as transform:
+        with patch("gemulator.ai.training.search._training_root_priors", wraps=_training_root_priors) as transform:
             full = TrainingSearchSettings(simulations=16, full_probability=1)
-            training = MCTSSearch(_FixedModel(), settings=full, selfplay=True)
+            training = TrainingMCTSSearch(_FixedModel(), settings=full)
             training.search(view)
             transform.assert_called_once()
-            self.assertTrue(transform.call_args.kwargs["training"])
             self.assertIs(transform.call_args.args[2], training.rng)
 
     def test_low_budget_pruning_keeps_actual_visits_when_every_edge_would_be_removed(self):
         for budget in (2, 3, 4, 8, 800):
             with self.subTest(budget=budget):
-                tree = MCTSSearch(
+                tree = TrainingMCTSSearch(
                     _FixedModel(),
                     settings=TrainingSearchSettings(simulations=budget, full_probability=1),
-                    selfplay=True,
                     zero_sum_values=True,
                 )
                 result = tree.search(snapshot(new_game(seed=42)))
@@ -467,11 +509,13 @@ class UniformModel:
         return (1.0 / len(actions),) * len(actions), (0.0, 0.0)
 
 tree = MCTSSearch(UniformModel(), settings=SearchSettings(simulations=3))
-result = tree.search(snapshot(new_game(seed=42)), greedy=True)
+result = tree.search(snapshot(new_game(seed=42)))
 assert result.decision.stats['backend'] == 'custom'
 assert result.decision.stats['simulations'] == 3
 assert 'numpy' not in sys.modules
 assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
+assert not any(name.startswith('gemulator.ai.training') for name in sys.modules)
+assert result._fields == ('decision', 'q')
 """,
             ],
             cwd=Path(__file__).resolve().parents[1],
@@ -535,10 +579,10 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         settings = SearchSettings(simulations=64)
         normal = MCTSSearch(_BatchModel(), settings=settings)
         replay = MCTSSearch(_BatchModel(), settings=settings)
-        expected = normal.search(view, greedy=True)
+        expected = normal.search(view)
         # This action is visited naturally but would not be the first PUCT pick.
         plan = legal_moves(game)[5]
-        actual = replay.search(view, greedy=True, root_visit_floor=(plan, 3))
+        actual = replay.search(view, root_visit_floor=(plan, 3))
         self.assertEqual(actual.decision.stats["played_visit_floor"], 3)
         self.assertEqual(replay.model.batch_sizes, normal.model.batch_sizes)
         self.assertEqual(replay.root_action_values(), normal.root_action_values())
@@ -549,18 +593,18 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         trace = []
 
         class TraceSearch(MCTSSearch):
-            def _simulate(self, world, seed, observer, forced, cancelled, choices, opening, pending):
+            def _simulate(self, world, seed, observer, cancelled, choices, opening, pending):
                 root = self._root
                 completed = root.visits[0]
                 queued = (root.virtual or {}).get(0, 0)
-                accepted = super()._simulate(world, seed, observer, forced, cancelled, choices, opening, pending)
+                accepted = super()._simulate(world, seed, observer, cancelled, choices, opening, pending)
                 if accepted:
                     trace.append((opening, completed, queued))
                 return accepted
 
         game = new_game(seed=31)
         tree = TraceSearch(_BatchModel(), settings=SearchSettings(simulations=64, worlds=3))
-        result = tree.search(snapshot(game), greedy=True, root_visit_floor=(legal_moves(game)[0], 8))
+        result = tree.search(snapshot(game), root_visit_floor=(legal_moves(game)[0], 8))
         # Root expansion consumes one simulation. The last eight start mid-batch.
         self.assertEqual(len(trace), 63)
         self.assertTrue(all(opening is None for opening, _, _ in trace[:-8]))
@@ -709,7 +753,7 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
                 self.assertEqual(played["score"], -60.0)
                 reference = MCTSSearch(model, settings=SearchSettings(simulations=7), zero_sum_values=True)
                 reply = {"action": "return_tokens", "tokens": {"gold": 1}, "player_id": 0}
-                reference.search(actual["return_view"], greedy=True, root_visit_floor=(reply, 1))
+                reference.search(actual["return_view"], root_visit_floor=(reply, 1))
                 values = reference.root_action_values()
                 for item in report["return_options"]:
                     reply["tokens"] = item["action"]["return_tokens"]
@@ -885,7 +929,7 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         self.assertEqual(model.batch_sizes, [4])
         self.assertEqual(len(tree._positions), 1)
         self.assertTrue(all(node.in_flight == 0 and node.virtual is None for node in tree._tree_nodes))
-        tree.search(game, greedy=True)
+        tree.search(game)
         self.assertEqual(sum(count for count, _ in tree.root_action_values().values()), 17)
         self.assertTrue(all(node.in_flight == 0 and node.virtual is None for node in tree._tree_nodes))
 
@@ -1066,7 +1110,9 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         self.assertIsNot(left.actions, right.actions)
         settings = SearchSettings(simulations=24, worlds=12)
         results = [
-            MCTSSearch(_BatchModel(), settings=settings, seed=3).search(engine.snapshot(position))
+            TrainingMCTSSearch(
+                _BatchModel(), settings=TrainingSearchSettings(**asdict(settings), max_turns=0), selfplay=False, seed=3
+            ).search(engine.snapshot(position))
             for position in (game, other)
         ]
         first, second = results
@@ -1076,7 +1122,9 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         self.assertEqual(first.decision.stats["samples"], 12)
         exported = engine.snapshot(other)
         exported["players"][1]["reserved"] = engine.snapshot(other, 1)["players"][1]["reserved"]
-        sanitized = MCTSSearch(_BatchModel(), settings=settings, seed=3).search(exported)
+        sanitized = TrainingMCTSSearch(
+            _BatchModel(), settings=TrainingSearchSettings(**asdict(settings), max_turns=0), selfplay=False, seed=3
+        ).search(exported)
         self.assertEqual(sanitized.policy_target, first.policy_target)
         plans = legal_moves(game)
         for plan in plans:
@@ -1145,13 +1193,13 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
             node.backup(i, (-0.9, 0.9))
         for i in (0, 1, 0, 7, 2, 6):
             node.reserve(i)
-            expected = node.pick(settings, False, False, 0, position.choices)
-            self.assertEqual(node.pick(settings, False, False, 0, position.choices, position), expected)
+            expected = node.pick(settings, False, position.choices)
+            self.assertEqual(node.pick(settings, False, position.choices, position), expected)
         for i in (0, 1, 0, 7, 2, 6):
             node.release(i)
             node.backup(i, (0.5, -0.5))
-            expected = node.pick(settings, False, False, 0, position.choices)
-            self.assertEqual(node.pick(settings, False, False, 0, position.choices, position), expected)
+            expected = node.pick(settings, False, position.choices)
+            self.assertEqual(node.pick(settings, False, position.choices, position), expected)
 
     def test_unvisited_prior_shortcut_respects_ties_pending_and_visited_edges(self):
         settings = SearchSettings(simulations=1)
@@ -1159,12 +1207,12 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         tree.search(snapshot(new_game(seed=1)))
         node = tree._root
         choices = ((2, 0.4), (0, 0.4), (1, 0.2))
-        self.assertEqual(node.pick(settings, False, True, 1, choices), 2)
+        self.assertEqual(node.pick(settings, True, choices), 2)
         node.reserve(2)
-        self.assertEqual(node.pick(settings, False, True, 1, choices), 0)
+        self.assertEqual(node.pick(settings, True, choices), 0)
         node.release(2)
         node.backup(1, (1.0, -1.0))
-        self.assertEqual(node.pick(settings, False, True, 2, choices), 1)
+        self.assertEqual(node.pick(settings, True, choices), 1)
 
     def test_both_seats_must_idle_before_a_fresh_search_excludes_unchanged_returns(self):
         class PreferIdle(_BatchModel):
@@ -1176,7 +1224,11 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
         game = new_game(seed=42)
         give_tokens(game, 0, dict.fromkeys(COLORS, 2))
         give_tokens(game, 1, dict(dict.fromkeys(COLORS, 2), red=1, gold=1))
-        tree = MCTSSearch(PreferIdle(), settings=SearchSettings(simulations=24))
+        tree = TrainingMCTSSearch(
+            PreferIdle(),
+            settings=TrainingSearchSettings(simulations=24, max_turns=0, prior_temperature=1, dirichlet_epsilon=0),
+            selfplay=False,
+        )
         for seat in (0, 1):
             move = tree.search(snapshot(game), greedy=True).decision.action
             self.assertEqual(move, {"action": "take", "player_id": seat, "tokens": {"red": 1}, "return_tokens": {"red": 1}})
@@ -1228,7 +1280,11 @@ assert not any(name.startswith('gemulator.ai.backend') for name in sys.modules)
                     return tuple(float(a == target) for a in actions), (0.0, 0.0)
                 return super().predict_position(board, actions, slots)
 
-        tree = MCTSSearch(PreferRepeat(), settings=SearchSettings(simulations=24))
+        tree = TrainingMCTSSearch(
+            PreferRepeat(),
+            settings=TrainingSearchSettings(simulations=24, max_turns=0, prior_temperature=1, dirichlet_epsilon=0),
+            selfplay=False,
+        )
         second = tree.search(snapshot(game), greedy=True)
         self.assertEqual(second.decision.action, repeat)
         for move in (repeat, *cycle[:-1]):
@@ -1467,7 +1523,7 @@ class EntityTests(unittest.TestCase):
                         play_arena(("adapter", 42, 1))
 
     def test_arena_explicit_temperature_turns_are_sampled(self):
-        original = MCTSSearch.search
+        original = TrainingMCTSSearch.search
         for turns in (-1, 0, 1, 8):
             seen = []
 
@@ -1480,7 +1536,7 @@ class EntityTests(unittest.TestCase):
                 self.subTest(turns=turns),
                 patch("gemulator.ai.training.arena._arena", None),
                 patch("gemulator.ai.training.arena.load_model", return_value=_FixedModel()),
-                patch.object(MCTSSearch, "search", trace),
+                patch.object(TrainingMCTSSearch, "search", trace),
             ):
                 _init_arena("student", "reference", None, [], 8, 8, settings, True)
                 play_arena(("reference", 42, 0))
@@ -1489,7 +1545,7 @@ class EntityTests(unittest.TestCase):
     def test_arena_temperature_includes_mandatory_return_in_same_turn(self):
         game = new_game(seed=42)
         give_tokens(game, 0, dict.fromkeys(COLORS, 2))
-        original = MCTSSearch.search
+        original = TrainingMCTSSearch.search
         seen = []
 
         def trace(tree, view, **kwargs):
@@ -1504,7 +1560,7 @@ class EntityTests(unittest.TestCase):
             patch("gemulator.ai.training.arena._arena", None),
             patch("gemulator.ai.training.arena.new_game", return_value=game),
             patch("gemulator.ai.training.arena.load_model", return_value=_FixedModel()),
-            patch.object(MCTSSearch, "search", trace),
+            patch.object(TrainingMCTSSearch, "search", trace),
         ):
             _init_arena("student", "reference", None, [], 8, 8, settings, True)
             play_arena(("reference", 42, 0))
@@ -1937,7 +1993,7 @@ class EntityTests(unittest.TestCase):
             [len(model.entity[name + ".bias"]) for name in ("value_in", "value_hidden", "value_out")], [96, 48, 2]
         )
         tree = MCTSSearch(model, settings=SearchSettings(simulations=3), zero_sum_values=True)
-        result = tree.search(snapshot(new_game(seed=21)), greedy=True)
+        result = tree.search(snapshot(new_game(seed=21)))
         self.assertIn(result.decision.action["action"], ("take", "reserve"))
         self.assertEqual(result.decision.stats["backend"], "numpy")
         self.assertAlmostEqual(sum([prior for _, prior in tree.root.choices]), 1.0, delta=1e-6)

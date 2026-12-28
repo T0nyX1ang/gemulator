@@ -14,7 +14,7 @@ from gemulator.ai.mcts.action_ids import (
 )
 from gemulator.ai.mcts.board import draw_level, position_key, prepare_draw
 from gemulator.compat import OrderedDict, Record, dataclass, make_rng, perf_counter, zip
-from gemulator.engine import RuleError, _advance_generated_take, score
+from gemulator.engine import RuleError, _advance_generated_take
 from gemulator.rules import _take_move, advance, describe, public_view, reservations, sample_position
 
 SIMULATIONS = {"fast": 400, "standard": 800, "strong": 1600, "extreme": 3200}
@@ -93,18 +93,11 @@ class Decision(Record):
     __annotations__ = OrderedDict((("action", dict), ("explanation", str), ("stats", dict)))
 
 
-SearchResult = namedtuple("SearchResult", ("decision", "policy_target", "q", "full_search", "action_specs"))
+SearchResult = namedtuple("SearchResult", ("decision", "q"))
 
 
-def terminal_winners(game, limit=0):
-    if game["phase"] == "finished":
-        return tuple(game["winners"])
-    if limit and game["phase"] == "action" and game["turn"] > limit:
-        turns = sum(player["turns"] for player in game["players"])
-        if turns >= limit and turns % 2 == 0:
-            ranks = [(score(player), -len(player["cards"])) for player in game["players"]]
-            return tuple(seat for seat, rank in enumerate(ranks) if rank == max(ranks))
-    return ()
+def terminal_winners(game):
+    return tuple(game["winners"]) if game["phase"] == "finished" else ()
 
 
 def outcome(winners, actor):
@@ -144,23 +137,21 @@ def _root_noise_rng(actions, view, visible_key, opening_seed):
     return make_rng(int.from_bytes(sha256(key).digest(), "big"))
 
 
-def _root_priors(priors, settings, rng=None, *, training=False):
-    """Shared temperature/Dirichlet transform; only the RNG source differs by mode."""
-    if len(priors) <= 1 and not training:
+def _root_priors(priors, settings, rng=None):
+    """Apply temperature and Dirichlet mixing using an explicit noise stream."""
+    if len(priors) <= 1 and rng is None:
         return priors
     alpha, epsilon = settings.dirichlet_alpha, settings.dirichlet_epsilon
     noisy = bool(alpha and epsilon)
     if noisy:
-        if alpha < 0:  # Existing adaptive training concentration remains supported.
+        if alpha < 0:  # Adaptive concentration.
             alpha = 10 / len(priors)
         if rng is None:
             raise ValueError("A noise RNG is required when Dirichlet mixing is enabled.")
 
-        # Draw before normalization as in training, including singleton roots.
         noise = tuple(rng.gammavariate(alpha, 1.0) for _ in priors)
 
-    # Preserve exact legacy training normalization when tau=1 and noise is on.
-    if settings.prior_temperature != 1 or (training and noisy):
+    if settings.prior_temperature != 1:
         priors = _distribution(priors, settings.prior_temperature)
     if not noisy:
         return priors
@@ -309,7 +300,7 @@ class _Node:
         indices.sort()
         return [choices[i] for i in indices]
 
-    def pick(self, settings, force, root, iteration, choices, position=None):
+    def pick(self, settings, root, choices, position=None, *, priority=None):
         fpu = self.q[0] - (settings.fpu_root if root else settings.fpu)
         visits = self.n + self.evaluations - 1 + self.in_flight
         explore = settings.cpuct * math.sqrt(visits)
@@ -319,7 +310,7 @@ class _Node:
         best, highest = 0, -math.inf
         counts, values, virtual = self.visits, self.edge_q, self.virtual
         best_unvisited = -math.inf
-        if not force and virtual is None:
+        if priority is None and virtual is None:
             for i, prior in choices:
                 count = counts[i]
                 if count:
@@ -333,7 +324,6 @@ class _Node:
                     best, highest = i, urgency
             return best
 
-        forced = settings.forced_playouts_k * iteration if force else 0
         for i, prior in choices:
             count = counts[i]
             if virtual is not None and i in virtual:
@@ -342,14 +332,15 @@ class _Node:
                 count += pending
             elif count:
                 estimate = values[i]
-            elif not force:
+            elif priority is None:
                 # Unvisited edges share the same FPU and positive exploration
                 # scale. A lower or equal prior cannot beat an earlier one.
                 if prior <= best_unvisited:
                     continue
                 best_unvisited = prior
-            if force and count < int(math.sqrt(prior * forced)):
-                urgency = 1e6 + prior
+            override = priority(i, prior, count) if priority is not None else None
+            if override is not None:
+                urgency = override
             elif count:
                 urgency = estimate + explore * prior / (count + 1)
             else:
@@ -372,25 +363,8 @@ class _Node:
         total = self.n + self.evaluations
         self.q = first + (values[0] - first) / total, second + (values[1] - second) / total
 
-    def counts(self, settings, choices, prune):
-        counts = [self.visits[index] for index, _ in choices]
-        if not prune or not self.n:
-            return counts
-        best = max(range(len(counts)), key=lambda i: counts[i])
-        exploration = settings.cpuct * math.sqrt(self.n)
-        best_index, best_prior = choices[best]
-        target = self.edge_q[best_index] + exploration * best_prior / (counts[best] + 1)
-        for i, (index, prior) in enumerate(choices):
-            count = counts[i]
-            gap = target - self.edge_q[index]
-            if count and i != best and gap > 0:
-                force_count = int(math.sqrt(settings.forced_playouts_k * prior * self.n))
-                minimum = math.ceil(exploration * prior / gap - 1)
-                counts[i] = min(count, max(count - force_count, minimum, 0))
-        counts = [count if count > 1 else 0 for count in counts]
-        # At tiny budgets every visited edge can be pruned. Preserve the
-        # actual search evidence instead of falling back to uniform targets.
-        return counts if any(counts) else [self.visits[index] for index, _ in choices]
+    def counts(self, choices):
+        return [self.visits[index] for index, _ in choices]
 
 
 class _Chance:
@@ -413,19 +387,15 @@ class MCTSSearch:
     provide predict_batch(positions), with results returned in request order.
     """
 
-    def __init__(self, model, *, settings=None, seed=0, selfplay=False, noble_order=None, zero_sum_values=False, rng=None):
-        self.model = model
-        if selfplay:
-            # The browser build omits the native training package.
-            from gemulator.ai.training import TrainingSearchSettings
+    @staticmethod
+    def validate_settings(settings):
+        if type(settings) is not SearchSettings:
+            raise TypeError("Live play and replay require SearchSettings; project training settings with as_play().")
 
-            if settings is None:
-                settings = TrainingSearchSettings()
-            elif not isinstance(settings, TrainingSearchSettings):
-                raise TypeError("Self-play requires TrainingSearchSettings.")
+    def __init__(self, model, *, settings=None, noble_order=None, zero_sum_values=False):
+        self.model = model
         self.settings = SearchSettings() if settings is None else settings
-        self.rng = make_rng(seed) if rng is None else rng
-        self.selfplay = selfplay
+        self.validate_settings(self.settings)
         self.noble_order = noble_order
         self.zero_sum_values = zero_sum_values
         self.game = None
@@ -527,23 +497,17 @@ class MCTSSearch:
         self._chance_choices[branch] = entry, index
         return entry
 
-    def _simulate(self, world, seed, observer, forced, cancelled, choices, opening, pending):
+    def _simulate(self, world, seed, observer, cancelled, choices, opening, pending):
         path, chances = [], []
         node, board, position, children = world
         while position.actions:
             check_cancelled(cancelled)
-            edge = (
-                opening
-                if not path and opening is not None
-                else node.pick(
-                    self.settings,
-                    forced and not path,
-                    not path,
-                    node.n + node.in_flight + 1 if not path else 0,
-                    choices if not path else position.choices,
-                    position if path else None,
-                )
-            )
+            if path:
+                edge = node.pick(self.settings, False, position.choices, position)
+            elif opening is not None:
+                edge = opening
+            else:
+                edge = self._pick_root(node, choices)
             path.append((node, edge))
             branch = children.get(edge)
             if branch is None:
@@ -557,7 +521,7 @@ class MCTSSearch:
             node, board, position, children = entry
             if position is not None:
                 continue
-            winners = terminal_winners(board, self._turn_limit)
+            winners = self._terminal_winners(board)
             if winners:
                 self._backup(path, node.actor, outcome(winners, node.actor))
                 break
@@ -647,13 +611,46 @@ class MCTSSearch:
                 visits = node.visits[edge]
                 yield opening, move, visits, node.edge_q[edge] if visits else None
 
+    def _search_budget(self, view):
+        return self.settings.simulations
+
+    def _prior_context(self, root_choices, opening_seed, apply_root_prior):
+        return apply_root_prior and root_choices is None, opening_seed
+
+    def _reset_root(self):
+        return False
+
+    def _transform_root(self, priors, position, view, visible_key, opening_seed, noisy):
+        rng = _root_noise_rng(position.actions, view, visible_key, opening_seed) if noisy and len(priors) > 1 else None
+        return _root_priors(priors, self.settings, rng)
+
+    def _terminal_winners(self, board):
+        return terminal_winners(board)
+
+    def _pick_root(self, node, choices):
+        return node.pick(self.settings, True, choices)
+
+    def _root_counts(self, choices, excluded):
+        return self._root.counts(choices)
+
+    def _choose_root(self, position, choices, counts, excluded):
+        # Same tie order as replay: visits, evaluated Q, then action ID.
+        def rank(i):
+            edge = choices[i][0]
+            q = self._root.edge_q[edge] if self._root.visits[edge] else float("-inf")
+            action = position.actions[position.indices[edge]]
+            return counts[i], q, -action
+
+        return max(range(len(counts)), key=rank)
+
+    def _make_result(self, decision, position, choices, counts):
+        return SearchResult(decision, self._root.q)
+
     def search(
         self,
         view,
         *,
-        temperature=None,
         cancelled=None,
-        greedy=False,
         details=True,
         root_choices=None,
         root_visit_floor=None,
@@ -661,16 +658,14 @@ class MCTSSearch:
         apply_root_prior=True,
     ):
         """Search normally, filling any shortfall for a recorded root plan only at the end."""
+        # A reusable tree can receive new settings between searches.
+        self.validate_settings(self.settings)
         if view["phase"] == "finished" or view["viewer"] != view["current_player"]:
             raise RuleError("需要从行动方视角分析尚未结束的对局。")
         check_cancelled(cancelled)
         start = perf_counter()
-        actor, turn = view["current_player"], view["turn"]
-        if temperature is None:
-            temperature = self.settings.selfplay_temperature(turn) if self.selfplay else 0
-        if not math.isfinite(temperature) or temperature < 0:
-            raise ValueError("Action temperature must be finite and nonnegative.")
-        full = not self.selfplay or self.rng.random() < self.settings.full_probability
+        actor = view["current_player"]
+        budget = self._search_budget(view)
         if root_choices is not None:
             root_choices = tuple(root_choices)
         excluded = set()
@@ -680,9 +675,6 @@ class MCTSSearch:
                 excluded.add(IDLE_TAKE)
         view = public_view(view, keep_actor=True)
         observer = None if any(cid is None for _, cid in reservations(view["players"][actor])) else actor
-        budget = self.settings.simulations if full else max(1, self.settings.simulations // self.settings.full_ratio)
-        forced = self.selfplay and full and self.settings.forced_playouts
-        self._turn_limit = getattr(self.settings, "max_turns", 0)
         opening_plan, minimum = (None, 0) if root_visit_floor is None else root_visit_floor
         if not 0 <= minimum <= budget:
             raise ValueError("Root visit floor exceeds the simulation budget.")
@@ -692,20 +684,19 @@ class MCTSSearch:
         identity = position_key(board, observer), root_choices, tuple(sorted(excluded))
         if opening_seed is not None and (type(opening_seed) is not int or opening_seed < 0):
             raise ValueError("Expected a nonnegative opening seed or None.")
-        # Root calibration is independent of move sampling and chance widening.
-        # Preserve full-budget training's RNG and skip ordinary proof tie-breaks.
-        transform = apply_root_prior and (full if self.selfplay else root_choices is None)
+        # Root calibration is independent of chance widening and proof tie-breaks.
+        transform, prior_seed = self._prior_context(root_choices, opening_seed, apply_root_prior)
         settings = self.settings
         noisy = bool(settings.dirichlet_alpha and settings.dirichlet_epsilon)
         if transform and (settings.prior_temperature != 1 or noisy):
-            seed = opening_seed if noisy and not self.selfplay else None
+            seed = prior_seed if noisy else None
             revision = view["revision"] if seed is not None else None
             identity += (settings.prior_temperature, settings.dirichlet_alpha, settings.dirichlet_epsilon, seed, revision)
         else:
             transform = False
         # Only reuse within the same observable root. Advancing a tree to a
         # different root would require the real sequence of visible events.
-        if view["id"] != self.game or (full and self.selfplay) or excluded:
+        if view["id"] != self.game or self._reset_root() or excluded:
             self._trees.clear()
             self.game = view["id"]
         cached = self._trees.get(identity)
@@ -744,10 +735,7 @@ class MCTSSearch:
                             raise RuleError("没有合法行动。")
                         priors, values = self.model.predict_position(sampled, position.actions, position.slots)
                         if transform:
-                            rng = self.rng if self.selfplay else None
-                            if noisy and not self.selfplay and len(priors) > 1:
-                                rng = _root_noise_rng(position.actions, view, identity[0], opening_seed)
-                            priors = _root_priors(priors, settings, rng, training=self.selfplay)
+                            priors = self._transform_root(priors, position, view, identity[0], prior_seed, noisy)
                         self._learn(key, position, priors, values)
                     if slot == 0:
                         first_position = position
@@ -784,7 +772,7 @@ class MCTSSearch:
                 if step >= floor_start and target is not None and self._root.scheduled_visits(target) < minimum:
                     opening = target
                 self._chance_choices = {}
-                while not self._simulate(world, seed, observer, forced, cancelled, choices, opening, pending):
+                while not self._simulate(world, seed, observer, cancelled, choices, opening, pending):
                     self._flush(pending, predict_batch, cancelled)
                 self._chance_choices.clear()
                 if pending and len(pending) == batch_size:
@@ -801,27 +789,8 @@ class MCTSSearch:
             raise RuleError("没有合法行动。")
         self._root_position = first_position
         choices = worlds[0][1]
-        counts = self._root.counts(self.settings, choices, forced and not excluded)
-        policy = _distribution(counts)
-        if len(choices) != len(first_position.actions):
-            probabilities = {edge: probability for (edge, _), probability in zip(choices, policy, strict=True)}
-            policy = tuple(probabilities.get(edge, 0.0) for edge, _ in first_position.choices)
-        if greedy:
-            # Same tie order as replay: visits, evaluated Q, then action ID.
-            def rank(i):
-                edge = choices[i][0]
-                q = self._root.edge_q[edge] if self._root.visits[edge] else float("-inf")
-                action = first_position.actions[first_position.indices[edge]]
-                return counts[i], q, -action
-
-            chosen = max(range(len(counts)), key=rank)
-        elif excluded or temperature <= 0.02:
-            top = max(counts)
-            indices = [i for i, visits in enumerate(counts) if visits == top]
-            chosen = indices[int(self.rng.random() * len(indices))]
-        else:
-            weights = _distribution(counts, temperature)
-            chosen = self.rng.choices(range(len(weights)), weights)[0]
+        counts = self._root_counts(choices, excluded)
+        chosen = self._choose_root(first_position, choices, counts, excluded)
         edge = choices[chosen][0]
         plan = first_position.move(first_position.indices[edge])
         value = self._root.edge_q[edge] if self._root.visits[edge] else self._root.q[0]
@@ -838,10 +807,9 @@ class MCTSSearch:
         }
         if minimum and any(target is not None and self._root.visits[target] >= minimum for _, _, target in worlds):
             stats["played_visit_floor"] = minimum
-        return SearchResult(
+        return self._make_result(
             Decision(plan, describe(plan, first_position.board) if details else "", stats),
-            policy,
-            self._root.q,
-            full,
-            first_position.actions,
+            first_position,
+            choices,
+            counts,
         )
