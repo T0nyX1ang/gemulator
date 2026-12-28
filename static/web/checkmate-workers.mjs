@@ -7,7 +7,7 @@ export function createCheckmatePool(spawn, rpc) {
   async function evaluate(work, signal, report, timeout) {
     signal.throwIfAborted();
     if (report.timed_out) return report;
-    const { attacker, depth, decisive, pools, positions, batches, ignore_defender_blind } = work;
+    const { attacker, depth, decisive, pools, positions, batches } = work;
     const jobs = Math.min(work.jobs, checkmateWorkerLimit);
     report.jobs = jobs;
     const running = new Map();
@@ -28,7 +28,7 @@ export function createCheckmatePool(spawn, rpc) {
         const worker = await slot;
         if (done || report.timed_out) return;
         let response = await rpc(worker, {
-          op: "checkmate-batch", attacker, depth, decisive, pools, positions: used, plans, ignore_defender_blind,
+          op: "checkmate-batch", attacker, depth, decisive, pools, positions: used, plans,
         });
         while (response.paused && !done && !report.timed_out) {
           response = await rpc(worker, { op: "resume-checkmate" });

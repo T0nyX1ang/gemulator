@@ -19,7 +19,7 @@ from gemulator.engine import new_game, snapshot
 from gemulator.rules import advance, legal_moves, public_view
 from gemulator.storage import StaleStateError
 from tests.http_client import HTTPTestCase
-from tests.scenarios import assert_components, give_tokens, grant
+from tests.scenarios import act, assert_components, give_tokens, grant
 
 
 def _analysis_job(store):
@@ -740,6 +740,58 @@ class ChanceTrace(MCTSSearch):
 
 
 class ReplayRegressionTests(unittest.TestCase):
+    def test_public_refill_can_refute_a_win_in_both_play_and_replay(self):
+        game = new_game(seed=42)
+        game["turn"] = 55
+        first, second = game["players"]
+        first.update(
+            cards=["c79", "c81", "c24", "c25", "c26", "c27", "c00", "c01", "c02", "c03"],
+            reserved=["c42"],
+            public_reserved=["c42"],
+            turns=27,
+        )
+        second.update(cards=["c77", "c89", "c28", "c29", "c16", "c17", "c18"], turns=27)
+        give_tokens(game, 0, {"white": 3, "blue": 1})
+        give_tokens(game, 1, {"black": 3})
+        _stock(
+            game,
+            {
+                "1": ["c10", "c11", "c12", "c13"],
+                "2": ["c40", "c41", "c46", "c47"],
+                "3": ["c71", "c74", "c75", "c78"],
+            },
+            {"3": ["c85"]},
+            nobles=("n00", "n01", "n02"),
+        )
+        # Neither player has a blind reservation. A public refill lets the
+        # second player tie on points and win on the number of cards bought.
+        after = act(game, "buy", card_id="c71")
+        after = act(after, "take", tokens={"white": 1, "blue": 1, "black": 1})
+        after = act(after, "buy", card_id="c42")
+        self.assertEqual(act(after, "buy", card_id="c85")["winners"], [1])
+
+        app = Application()
+        state = app.restore_session(record(game, controllers=("ai", "ai")))
+        model = UniformModel()
+        app.store._model = model
+        with patch("gemulator.ai.runtime.search_jobs", return_value=1):
+            replay = app.store.analysis(0, viewer=0, level="fast")
+            response: dict[str, Any] = app.request("/api/ai-step", "POST", body={"revision": state["revision"]})
+        played = response["last_ai"][0]
+        tree = _search(model, "fast")
+        ordinary = tree.search(snapshot(game), greedy=True).decision
+        # Live records include an explicit payment even when the search uses the default.
+        self.assertEqual(advance(game, played["action"]), advance(game, ordinary.action))
+        self.assertEqual(played["stats"]["method"], "mcts")
+        self.assertEqual(played["stats"]["simulations"], tree.settings.simulations)
+        self.assertEqual(played["stats"]["selected_visits"], ordinary.stats["selected_visits"])
+        self.assertNotIn("checkmate_depth", played["stats"])
+        self.assertEqual(replay["checkmate"]["attack"]["status"], "no_checkmate")
+        self.assertEqual(replay["recommendation"]["action"], ordinary.action)
+        self.assertEqual(replay["root_value"], tree.root_value())
+        self.assertEqual(replay["win_rate"]["method"], "mcts")
+        self.assertEqual(replay["stats"]["tactical_nodes"], 0)
+
     def test_public_pass_from_other_world_is_scored_without_revealing_private_cards(self):
         app = Application()
         app.restore_session(public_pass_record())

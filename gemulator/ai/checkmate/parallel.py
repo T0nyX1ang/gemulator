@@ -42,7 +42,7 @@ class _Cancelled(Exception):
     pass
 
 
-def _batch(attacker, depth, plans, flag_name, decisive, group_slots, ignore_defender_blind=False):
+def _batch(attacker, depth, plans, flag_name, decisive, group_slots):
     global _worker_search
     try:
         flag = SharedMemory(name=flag_name)
@@ -54,7 +54,7 @@ def _batch(attacker, depth, plans, flag_name, decisive, group_slots, ignore_defe
         return 0, {}
 
     if _worker_search is None or _worker_search[0] != flag_name:
-        _worker_search = (flag_name, _Search(attacker, 0, None, ignore_defender_blind=ignore_defender_blind))
+        _worker_search = (flag_name, _Search(attacker, 0, None))
     search = _worker_search[1]
     start_nodes = search.nodes
     results = {}
@@ -96,7 +96,6 @@ def evaluate_roots(
     decisive,
     deadline=None,
     parts=None,
-    ignore_defender_blind=False,
     *,
     check_cancelled=None,
 ):
@@ -126,9 +125,7 @@ def evaluate_roots(
                 batch = next(batches, None)
                 if batch is None:
                     break
-                pending.add(
-                    pool.submit(_batch, attacker, depth, batch, flag.name, decisive, group_slots, ignore_defender_blind)
-                )
+                pending.add(pool.submit(_batch, attacker, depth, batch, flag.name, decisive, group_slots))
             if not pending:
                 return nodes, results, jobs, False
             if check_cancelled is not None:
@@ -152,14 +149,7 @@ def evaluate_roots(
             # The caller's serial fallback shares the original deadline.
             return None
         remaining = [plan for plan in plans if plan[0] not in results]
-        count, fallback = evaluate_batch(
-            attacker,
-            depth,
-            remaining,
-            decisive,
-            check_cancelled,
-            ignore_defender_blind=ignore_defender_blind,
-        )
+        count, fallback = evaluate_batch(attacker, depth, remaining, decisive, check_cancelled)
         results.update(fallback)
         return nodes + count, results, 1, False
     finally:

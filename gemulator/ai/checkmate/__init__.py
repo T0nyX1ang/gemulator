@@ -15,12 +15,12 @@ def _position(view):
     return game, unseen
 
 
-def winning_moves(view, *, check_cancelled=None, ignore_defender_blind=False):
+def winning_moves(view, *, check_cancelled=None):
     """Return the legal move indices that guarantee an immediate win."""
-    return _winning_moves(view, check_cancelled=check_cancelled, ignore_defender_blind=ignore_defender_blind)[0]
+    return _winning_moves(view, check_cancelled=check_cancelled)[0]
 
 
-def _winning_moves(view, *, check_cancelled=None, ignore_defender_blind=False):
+def _winning_moves(view, *, check_cancelled=None):
     """Map legal move indices to plans that guarantee the acting seat wins.
 
     Uses the same order as legal_moves. A first-seat plan must end the round
@@ -65,17 +65,11 @@ def _winning_moves(view, *, check_cancelled=None, ignore_defender_blind=False):
                 wins[index] = move
         elif after["final_round"]:
             if replies is None:
-                replies = _SecondSeatReplies(game, unseen, ignore_defender_blind=ignore_defender_blind)
+                replies = _SecondSeatReplies(game, unseen)
             if not replies.can_prevent_win(after, cid):
                 wins[index] = move
     if deferred:
-        result = solve_checkmate(
-            view,
-            max_depth=1,
-            classify=True,
-            check_cancelled=check_cancelled,
-            ignore_defender_blind=ignore_defender_blind,
-        )
+        result = solve_checkmate(view, max_depth=1, classify=True, check_cancelled=check_cancelled)
         nodes += result["nodes"]
         proven = {move_key(item["action"]) for item in result["proven_actions"]}
         wins.update((index, move) for index, move in deferred.items() if move_key(move) in proven)

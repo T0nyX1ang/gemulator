@@ -26,7 +26,7 @@ def _immediate(seat, move, view, nodes):
     }
 
 
-def _probe(view, limits, check_cancelled, jobs, include_openings, preferred_action, ignore_defender_blind):
+def _probe(view, limits, check_cancelled, jobs, include_openings, preferred_action):
     depth, seconds = limits
     seat = view["current_player"]
     if view["viewer"] != seat:
@@ -44,7 +44,6 @@ def _probe(view, limits, check_cancelled, jobs, include_openings, preferred_acti
             check_cancelled=check_cancelled,
             jobs=jobs,
             preferred_action=preferred_action,
-            ignore_defender_blind=ignore_defender_blind,
         )
     )
 
@@ -64,40 +63,14 @@ def _winning_choices(view, proofs):
     return {i: move for i, move in enumerate(plans) if move_key(move) in keys}
 
 
-def tactics_steps(
-    view,
-    level,
-    *,
-    check_cancelled=None,
-    jobs=1,
-    include_openings=False,
-    preferred_action=None,
-    ignore_defender_blind=False,
-    time_limit=None,
-):
+def tactics_steps(view, level, *, check_cancelled=None, jobs=1, include_openings=False, preferred_action=None):
     """Find proven openings for the acting seat from its own view."""
     actor = view["current_player"]
-    wins, nodes = (
-        ({}, 0)
-        if include_openings
-        else _winning_moves(
-            view,
-            check_cancelled=check_cancelled,
-            ignore_defender_blind=ignore_defender_blind,
-        )
-    )
+    wins, nodes = ({}, 0) if include_openings else _winning_moves(view, check_cancelled=check_cancelled)
     if wins:
         attack = _immediate(actor, wins[min(wins)], view, nodes)
     else:
-        attack = yield from _probe(
-            view,
-            LIMITS[level] if time_limit is None else (LIMITS[level][0], time_limit),
-            check_cancelled,
-            jobs,
-            include_openings,
-            preferred_action,
-            ignore_defender_blind,
-        )
+        attack = yield from _probe(view, LIMITS[level], check_cancelled, jobs, include_openings, preferred_action)
         attack["nodes"] = attack.get("nodes", 0) + nodes
     proofs = attack.get("proven_actions", ())
     if proofs:

@@ -1446,6 +1446,18 @@ class EntityTests(unittest.TestCase):
                 full.write_text(result.read_text(encoding="utf-8"), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "settings must match"):
                     arena(args)
+                # Full runs created with different proof rules cannot share results.
+                previous = dict(json.loads(full.read_text(encoding="utf-8")), arena_mode="full")
+                full.write_text(json.dumps(previous), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "settings must match"):
+                    arena(args)
+                args.resume = False
+                arena(args)
+                self.assertEqual(json.loads(full.read_text(encoding="utf-8"))["checkmate_mode"], "strict")
+                args.resume = True
+                worker.reset_mock()
+                arena(args)
+                worker.assert_not_called()
 
     def test_collect_resume_keeps_completed_groups_and_random_seed(self):
         for stages in (("all",), ("early", "mid", "late")):

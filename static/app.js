@@ -1692,7 +1692,6 @@ async function playAIStep(automatic = false) {
         revision: state.revision,
         session_id: state.session_id,
         automatic,
-        ignore_defender_blind: true,
       }),
     });
     acceptState(updated);

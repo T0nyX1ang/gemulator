@@ -90,7 +90,7 @@ def main(argv=None):
         "--arena-mode",
         choices=("mcts", "full"),
         default="mcts",
-        help="MCTS only (default), or native live decisions including strict and conditional proofs",
+        help="MCTS only (default), or live play with strict win proofs and MCTS",
     )
     arena.add_argument("--leaf-batch-size", type=_positive, help="Set the native MCTS leaf batch size")
     arena.add_argument("--chance-alpha", type=float, help="Local draw widening exponent for native players (0 disables)")

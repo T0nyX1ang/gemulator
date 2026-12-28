@@ -132,7 +132,7 @@ def _play(case):
     board = new_game(seed=seed)
     winners, steps = (), 0
     clocks = [0.0, 0.0]
-    methods = [{"mcts": 0, "strict": 0, "conditional": 0, "adapter": 0} for _ in range(2)]
+    methods = [{"mcts": 0, "strict": 0, "adapter": 0} for _ in range(2)]
     simulations = [0, 0]
     mapping = {"positions": 0, "legal_moves": 0, "mapped_moves": 0}
     # Full mode uses the live fresh-tree decision and proof limits; the outer
@@ -154,14 +154,13 @@ def _play(case):
                     level,
                     model=native,
                     jobs=1,
-                    ignore_defender_blind=True,
                     cancelled=worker_cancelled,
                     search_settings=settings,
                 )
             )
             move = decision.action
             st = decision.stats
-            method = "strict" if st.get("forced_win") else "conditional" if st.get("conditional_checkmate") else "mcts"
+            method = "strict" if st.get("forced_win") else "mcts"
             methods[actor][method] += 1
             simulations[actor] += st["simulations"]
         elif tree is not None:
@@ -258,6 +257,9 @@ def arena(args, *, search_settings=None):
         "seeds": seeds,
         "student_sha256": file_hash(checkpoint),
     }
+    if arena_mode == "full":
+        # A resumed match must use the same proof rules for every game.
+        setup["checkmate_mode"] = "strict"
     if args.adapter is not None:
         setup.update(
             adapter_sha256=file_hash(args.adapter),

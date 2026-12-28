@@ -365,10 +365,7 @@ class CheckmateSolverTests(unittest.TestCase):
         game["decks"]["1"] = [hidden]
         future = _Position(game, {"1": (hidden, placeholder), "2": (), "3": ()}, (placeholder,))
         self.assertFalse(search._last_reply_cut(future))
-        relaxed = _Search(1, 0, None, ignore_defender_blind=True)
-        self.assertTrue(relaxed._last_reply_cut(future))
         self.assertTrue(any(move["action"] == "buy" for _, move in search.plans(future, 1) if move))
-        self.assertFalse(any(move["action"] == "buy" for _, move in relaxed.plans(future, 1) if move))
         assigned = future.swapped(0, placeholder, hidden)
         buy = {"action": "buy", "card_id": hidden, "player_id": 0}
         self.assertEqual(advance(assigned.board, buy)["players"][0]["nobles"], ["n08"])
@@ -453,8 +450,7 @@ class CheckmateSolverTests(unittest.TestCase):
         known = solve_checkmate(view, max_depth=2, jobs=1)
         action = known["proven_actions"][0]["action"]
         steps = checkmate_steps(view, min_depth=3, max_depth=3, classify=True, jobs=2, time_limit=10)
-        _, _, tasks, _, _, deadline, _, ignore_defender_blind = next(steps)
-        self.assertFalse(ignore_defender_blind)
+        _, _, tasks, _, _, deadline, _ = next(steps)
         index = next(i for i, _, move, _ in tasks if move_key(move) == move_key(action))
         with self.assertRaises(StopIteration) as stopped:
             steps.send((1, {index: (CHECKMATE, known["line"])}, 2, True))
@@ -788,54 +784,51 @@ class AttackOnlyTests(unittest.TestCase):
 
 
 class WinningMoveTests(unittest.TestCase):
-    def test_strict_win_always_precedes_a_shorter_conditional_win(self):
-        view = engine.snapshot(two_turn_game())
-        moves = legal_moves(two_turn_game())
-        strict, optimistic = moves[1], moves[0]
-        calls = []
+    def test_unique_proof_selects_the_same_move_in_play_and_replay(self):
+        game = two_turn_game()
+        view = engine.snapshot(game)
+        strict = legal_moves(game)[1]
 
-        def probe(*args, ignore_defender_blind=False, **kwargs):
+        def probe(*args, **kwargs):
             yield from ()
-            calls.append(ignore_defender_blind)
-            i, move, depth = (0, optimistic, 1) if ignore_defender_blind else (1, strict, 2)
-            return {i: move}, {
+            return {1: strict}, {
                 "status": CHECKMATE,
-                "depth": depth,
+                "depth": 2,
                 "complete": True,
                 "nodes": 5,
-                "proven_actions": [{"action": move, "depth": depth}],
+                "proven_actions": [{"action": strict, "depth": 2}],
             }
 
-        with patch("gemulator.ai.runtime.tactics_steps", probe), patch.dict(SIMULATIONS, fast=8):
-            decision = choose_action(view, "fast", model=_TakeFirstModel(), ignore_defender_blind=True)
+        with patch("gemulator.ai.runtime.tactics_steps", side_effect=probe) as calls, patch.dict(SIMULATIONS, fast=8):
+            decision = choose_action(view, "fast", model=_TakeFirstModel())
             report = analyze_position(view, "fast", model=_TakeFirstModel())
-        self.assertEqual(calls, [False, False])
+        self.assertEqual(calls.call_count, 2)
         self.assertEqual(decision.action, strict)
         self.assertEqual(decision.stats["simulations"], 0)
         self.assertEqual(report["recommendation"]["action"], strict)
         self.assertEqual(report["stats"]["selected_visits"], report["recommendation"]["visits"])
         self.assertNotEqual(report["stats"]["selected_visits"], report["stats"]["raw_mcts_selected_visits"])
 
-    def test_optimistic_probe_only_uses_remaining_time(self):
+    def test_no_proof_uses_one_probe_and_the_full_mcts_budget_per_decision(self):
         view = engine.snapshot(two_turn_game())
-        limits = []
+        for status in (NO_CHECKMATE, UNKNOWN):
+            with self.subTest(status=status):
 
-        def probe(*args, time_limit=None, **kwargs):
-            yield from ()
-            limits.append(time_limit)
-            return {}, {"status": NO_CHECKMATE, "nodes": 7, "complete": True}
+                def probe(*args, verdict=status, **kwargs):
+                    yield from ()
+                    return {}, {"status": verdict, "nodes": 7, "complete": verdict == NO_CHECKMATE}
 
-        with (
-            patch("gemulator.ai.runtime.tactics_steps", probe),
-            patch("gemulator.ai.runtime.perf_counter", side_effect=(0, 0, 8, 10, 0, 0, 11, 12)),
-            patch.dict(CHECKMATE_LIMITS, fast=(3, 10)),
-            patch.dict(SIMULATIONS, fast=8),
-        ):
-            first = choose_action(view, "fast", model=_TakeFirstModel(), ignore_defender_blind=True)
-            second = choose_action(view, "fast", model=_TakeFirstModel(), ignore_defender_blind=True)
-        self.assertEqual(limits, [None, 2, None])
-        self.assertEqual(first.stats["nodes"], 8 + 14)
-        self.assertEqual(second.stats["nodes"], 8 + 7)
+                with patch("gemulator.ai.runtime.tactics_steps", side_effect=probe) as calls, patch.dict(SIMULATIONS, fast=8):
+                    decision = choose_action(view, "fast", model=_TakeFirstModel())
+                    report = analyze_position(view, "fast", model=_TakeFirstModel())
+                self.assertEqual(calls.call_count, 2)
+                for stats in (decision.stats, report["stats"]):
+                    self.assertEqual(stats["method"], "mcts")
+                    self.assertEqual(stats["simulations"], 8)
+                    self.assertEqual(stats["nodes"], 8 + 7)
+                self.assertEqual(report["stats"]["tactical_nodes"], 0)
+                self.assertEqual(report["win_rate"]["method"], "mcts")
+                self.assertEqual(report["recommendation"]["action"], decision.action)
 
     def test_two_turn_win_with_no_possible_hidden_reply_is_strict(self):
         view = engine.snapshot(two_turn_game())
@@ -844,10 +837,10 @@ class WinningMoveTests(unittest.TestCase):
             patch.dict(CHECKMATE_LIMITS, fast=(2, 0)),
             patch("gemulator.ai.runtime.search_jobs", return_value=1),
         ):
-            decision = choose_action(view, "fast", model=_TakeFirstModel(), ignore_defender_blind=True)
+            decision = choose_action(view, "fast", model=_TakeFirstModel())
         self.assertEqual(decision.stats["checkmate_depth"], 2)
         self.assertTrue(decision.stats["forced_win"])
-        self.assertNotIn("conditional_checkmate", decision.stats)
+        self.assertEqual(decision.stats["value"], 100.0)
 
     def test_only_winning_reply_skips_model_inference(self):
         game = late_game()
@@ -883,7 +876,6 @@ class WinningMoveTests(unittest.TestCase):
         game["decks"]["1"].append(harmless)
         self.assertNotIn("c23", advance(game, buy)["market"]["1"])
         self.assertNotIn(buy, winning_moves(engine.snapshot(game)).values())
-        self.assertNotIn(buy, winning_moves(engine.snapshot(game), ignore_defender_blind=True).values())
 
         row = game["market"]["1"]
         row[row.index("c07")] = game["decks"]["1"].pop()
@@ -893,24 +885,20 @@ class WinningMoveTests(unittest.TestCase):
         game["decks"]["1"].remove(second["reserved"][0])
         view = engine.snapshot(game)
         self.assertNotIn(buy, winning_moves(view).values())
-        self.assertIn(buy, winning_moves(view, ignore_defender_blind=True).values())
         self.assertNotEqual(solve_checkmate(view, max_depth=1, jobs=1)["status"], CHECKMATE)
-        self.assertEqual(solve_checkmate(view, max_depth=1, jobs=1, ignore_defender_blind=True)["status"], CHECKMATE)
         with patch.dict(SIMULATIONS, standard=8), patch.dict(CHECKMATE_LIMITS, standard=(1, 0)):
-            decision = choose_action(view, "standard", model=_TakeFirstModel(), ignore_defender_blind=True)
+            decision = choose_action(view, "standard", model=_TakeFirstModel())
             replay = analyze_position(view, "standard", model=_TakeFirstModel())
-        self.assertEqual(decision.action, buy)
-        self.assertTrue(decision.stats["conditional_checkmate"])
+        self.assertEqual(decision.stats["method"], "mcts")
+        self.assertEqual(decision.stats["simulations"], 8)
+        self.assertFalse(decision.stats.get("forced_win"))
+        self.assertIsNotNone(decision.stats["value"])
         facts = public_effects(game, advance(game, decision.action), decision.action, decision.stats)
-        self.assertIn("乐观胜势", facts[0])
-        self.assertEqual(len(facts), 1)
         self.assertNotIn(second["reserved"][0], str(facts))
         self.assertNotIn("必胜", str(facts))
-        self.assertFalse(decision.stats["forced_win"])
-        self.assertIsNone(decision.stats["value"])
-        self.assertNotEqual(replay["checkmate"]["attack"]["status"], CHECKMATE)
-        self.assertEqual(replay["recommendation"]["action"], buy)
-        self.assertTrue(replay["recommendation"]["conditional_checkmate"])
+        self.assertEqual(replay["checkmate"]["attack"]["status"], NO_CHECKMATE)
+        self.assertEqual(replay["recommendation"]["action"], decision.action)
+        self.assertFalse(any(item.get("forced_win") for item in replay["actions"]))
         self.assertFalse(replay["recommendation"].get("forced_win"))
         self.assertEqual(replay["win_rate"]["method"], "mcts")
         self.assertEqual(replay["stats"]["tactical_simulations"], 0)

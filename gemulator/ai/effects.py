@@ -243,12 +243,9 @@ def public_effects(before, after, action, stats=None):
         if text:
             effects.append(f"{label} · {text}")
 
-    if stats and (stats.get("forced_win") or stats.get("conditional_checkmate")):
+    if stats and stats.get("forced_win"):
         depth = stats.get("checkmate_depth") or 1
-        if stats.get("conditional_checkmate"):
-            add("乐观胜势", f"忽略对手购买盲预留的应手时，含本手在内 {depth} 手内可胜，尚未完成严格证明")
-        else:
-            add("必胜", f"含本手在内，已证明本方可在 {depth} 手内获胜")
+        add("必胜", f"含本手在内，已证明本方可在 {depth} 手内获胜")
     if after["phase"] != "action" or after["final_round"]:
         return effects
     returned = action.get("tokens") if kind == "return_tokens" else action.get("return_tokens")
