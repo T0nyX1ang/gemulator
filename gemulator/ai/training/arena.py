@@ -11,11 +11,16 @@ from gemulator.ai.backend import load_model
 from gemulator.ai.checkmate.solver import run_search
 from gemulator.ai.mcts.search import SIMULATIONS, SearchSettings
 from gemulator.ai.runtime import choose_action_steps
-from gemulator.ai.training import TrainingSearchSettings, _upgrade_training_priors
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
 from gemulator.ai.training.files import file_hash, run_checkpoint, write_json
-from gemulator.ai.training.search import TrainingMCTSSearch, terminal_winners
-from gemulator.ai.training.seeds import SeedStream, run_seed
+from gemulator.ai.training.search import (
+    SeedStream,
+    TrainingMCTSSearch,
+    TrainingSearchSettings,
+    _upgrade_training_priors,
+    run_seed,
+    terminal_winners,
+)
 from gemulator.ai.training.workers import check_worker_cancelled, process_workers, work_results, worker_cancelled
 from gemulator.compat import asdict, make_rng
 from gemulator.engine import new_game, score, snapshot

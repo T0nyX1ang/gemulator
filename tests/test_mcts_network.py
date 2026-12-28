@@ -43,14 +43,19 @@ from gemulator.ai.mcts.search import (
     _root_priors,
 )
 from gemulator.ai.runtime import _ratings, _replay_alternatives
-from gemulator.ai.training import TrainingSearchSettings, _upgrade_training_priors
 from gemulator.ai.training.arena import ArenaMappingError, _adapter_policy, _init_arena, arena
 from gemulator.ai.training.arena import _play as play_arena
 from gemulator.ai.training.data import _collect_games, _Focus, collect, example_counts, iter_examples
 from gemulator.ai.training.evolve import _play, _promoted
 from gemulator.ai.training.files import run_checkpoint
-from gemulator.ai.training.search import TrainingMCTSSearch, _training_root_priors
-from gemulator.ai.training.seeds import SeedStream, run_seed
+from gemulator.ai.training.search import (
+    SeedStream,
+    TrainingMCTSSearch,
+    TrainingSearchSettings,
+    _training_root_priors,
+    _upgrade_training_priors,
+    run_seed,
+)
 from gemulator.catalog import CARDS, COLORS
 from gemulator.compat import asdict
 from gemulator.engine import new_game, snapshot

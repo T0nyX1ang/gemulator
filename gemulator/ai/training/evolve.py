@@ -14,7 +14,6 @@ from gemulator.ai.backend.numpy.inference import load_numpy
 from gemulator.ai.mcts.action_ids import noble_slots
 from gemulator.ai.mcts.board import encode_entity_board, noble_entities
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, state_bytes
-from gemulator.ai.training import TrainingSearchSettings, _upgrade_training_priors
 from gemulator.ai.training.arena import arena
 from gemulator.ai.training.files import (
     _replace_with_retry,
@@ -25,8 +24,14 @@ from gemulator.ai.training.files import (
     write_json,
 )
 from gemulator.ai.training.fit import fit
-from gemulator.ai.training.search import TrainingMCTSSearch, terminal_winners
-from gemulator.ai.training.seeds import SeedStream, run_seed
+from gemulator.ai.training.search import (
+    SeedStream,
+    TrainingMCTSSearch,
+    TrainingSearchSettings,
+    _upgrade_training_priors,
+    run_seed,
+    terminal_winners,
+)
 from gemulator.ai.training.workers import default_threads, process_workers, work_results, worker_cancelled
 from gemulator.compat import asdict, make_rng
 from gemulator.engine import new_game, snapshot

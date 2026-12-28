@@ -14,7 +14,7 @@ from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.board import STATE_WIDTH, encode_entity_board, noble_entities
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
 from gemulator.ai.training.files import _replace_with_retry, file_hash, run_lock, write_json
-from gemulator.ai.training.seeds import SeedStream, run_seed
+from gemulator.ai.training.search import SeedStream, run_seed
 from gemulator.ai.training.workers import check_worker_cancelled, process_workers, work_results
 from gemulator.compat import make_rng
 from gemulator.engine import new_game, score

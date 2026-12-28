@@ -8,7 +8,7 @@ from gemulator.ai.backend.numpy.inference import load_numpy
 from gemulator.ai.mcts.checkpoint import state_bytes
 from gemulator.ai.training.data import example_counts, example_manifest_path, iter_examples
 from gemulator.ai.training.files import atomic_write_bytes, checkpoint_format, file_hash, run_lock, write_json
-from gemulator.ai.training.seeds import SeedStream, run_seed
+from gemulator.ai.training.search import SeedStream, run_seed
 from gemulator.compat import make_rng
 
 
