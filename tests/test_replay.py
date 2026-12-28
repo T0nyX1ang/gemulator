@@ -4,7 +4,6 @@ import json
 import random
 import unittest
 from copy import deepcopy
-from typing import Any
 from unittest.mock import patch
 
 from gemulator.ai import Decision, choose_action
@@ -599,7 +598,7 @@ def _stock(game, market, draws, nobles=("n06", "n00", "n03")):
     return game
 
 
-def record(game, actions=(), controllers=("human", "human")) -> dict[str, Any]:
+def record(game, actions=(), controllers=("human", "human")):
     return {
         "schema": "gemulator-record-3",
         "initial": game,
@@ -617,7 +616,8 @@ def _take(*colors, returned=None):
 
 
 def _reserve(cid=None, level=None, returned=False):
-    command: dict[str, Any] = {"action": "reserve"}
+    command = {}
+    command["action"] = "reserve"
     if cid:
         command["card_id"] = cid
     if level:
@@ -776,8 +776,11 @@ class ReplayRegressionTests(unittest.TestCase):
         app.store._model = model
         with patch("gemulator.ai.runtime.search_jobs", return_value=1):
             replay = app.store.analysis(0, viewer=0, level="fast")
-            response: dict[str, Any] = app.request("/api/ai-step", "POST", body={"revision": state["revision"]})
-        played = response["last_ai"][0]
+            response = app.request("/api/ai-step", "POST", body={"revision": state["revision"]})
+        recent = response["last_ai"]
+        if not isinstance(recent, list):
+            self.fail("Expected AI decisions by seat")
+        played = recent[0]
         tree = _search(model, "fast")
         ordinary = tree.search(snapshot(game), greedy=True).decision
         # Live records include an explicit payment even when the search uses the default.
@@ -863,12 +866,15 @@ class ReplayRegressionTests(unittest.TestCase):
         app.restore_session(record(game, controllers=("ai", "human")))
         app.store._model = UniformModel()
         before = app.store.read()
-        after: dict[str, Any] = app.request("/api/ai-step", "POST", body={"revision": before["revision"]})
+        after = app.request("/api/ai-step", "POST", body={"revision": before["revision"]})
         self.assertEqual(after["turn"], before["turn"] + 1)
         self.assertEqual(after["revision"], before["revision"] + 1)
         self.assertEqual(after["history_length"], 1)
-        self.assertTrue(after["last_ai"][0]["effects"] is not None)
-        exported: dict[str, Any] = app.export_session()
+        recent = after["last_ai"]
+        if not isinstance(recent, list):
+            self.fail("Expected AI decisions by seat")
+        self.assertIsNotNone(recent[0]["effects"])
+        exported = app.export_session()
         self.assertEqual(exported["initial"]["players"][1]["public_reserved"], [])
         other = Application()
         other.restore_session(exported)
@@ -887,7 +893,7 @@ class ReplayRegressionTests(unittest.TestCase):
             app.request("/api/ai-step", "POST", body={"revision": before["revision"]})
         self.assertEqual(app.store.read(), before)
         self.assertEqual(app.store.analysis(0, viewer=0, level="fast"), dict(cached, cached=True))
-        after: dict[str, Any] = app.request("/api/ai-step", "POST", body={"revision": before["revision"]})
+        after = app.request("/api/ai-step", "POST", body={"revision": before["revision"]})
         self.assertEqual(after["history_length"], 1)
 
     def test_irrelevant_card_field_normalized_for_api_and_import(self):
