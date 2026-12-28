@@ -393,6 +393,27 @@ class RootLayoutTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(TypeError):
                 make_rng(invalid)
 
+    def test_micropython_gammavariate_matches_cpython(self):
+        from gemulator.compat import make_rng
+        from gemulator.compat.micro_stdlib import Random as MicroRandom
+        from gemulator.compat.micro_stdlib import SystemRandom as MicroSystemRandom
+
+        for alpha in (0.1, 0.3, 1.0, 2.0, 5.0):
+            for beta in (0.5, 1.0, 3.0):
+                with self.subTest(alpha=alpha, beta=beta):
+                    native, browser = make_rng(42), MicroRandom(42)
+                    for _ in range(25):
+                        self.assertAlmostEqual(browser.gammavariate(alpha, beta), native.gammavariate(alpha, beta))
+                    self.assertEqual(browser.getrandbits(128), native.getrandbits(128))
+
+        with patch.object(MicroSystemRandom, "getrandbits", return_value=1 << 52) as bits:
+            self.assertAlmostEqual(MicroSystemRandom().gammavariate(1, 2), 1.3862943611198906)
+            bits.assert_called_once_with(53)
+        for rng in (make_rng(), make_rng(42), MicroSystemRandom(), MicroRandom(42)):
+            for alpha, beta in ((0, 1), (-1, 1), (1, 0), (1, -1)):
+                with self.assertRaises(ValueError):
+                    rng.gammavariate(alpha, beta)
+
     def test_micropython_zip_detects_unequal_lengths_lazily(self):
         from gemulator.compat.micro_stdlib import zip as micro_zip
 

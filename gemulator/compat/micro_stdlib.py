@@ -168,6 +168,42 @@ class Random:
     def random(self):
         return ((self._word() >> 5) * 67108864.0 + (self._word() >> 6)) / 9007199254740992.0
 
+    def gammavariate(self, alpha, beta):
+        """Sample Gamma(shape=alpha, scale=beta) in CPython's draw order."""
+        if not (alpha > 0 and beta > 0):
+            raise ValueError("gammavariate: alpha and beta must be > 0.0")
+        draw = self.random
+        if alpha > 1.0:
+            ainv = math.sqrt(2.0 * alpha - 1.0)
+            bbb = alpha - math.log(4.0)
+            ccc = alpha + ainv
+            magic = 1.0 + math.log(4.5)
+            while True:
+                u1 = draw()
+                if not 1e-7 < u1 < 0.9999999:
+                    continue
+                u2 = 1.0 - draw()
+                v = math.log(u1 / (1.0 - u1)) / ainv
+                x = alpha * math.exp(v)
+                z = u1 * u1 * u2
+                r = bbb + ccc * v - x
+                if r + magic - 4.5 * z >= 0.0 or r >= math.log(z):
+                    return x * beta
+        if alpha == 1.0:
+            return -math.log(1.0 - draw()) * beta
+        e = math.exp(1.0)
+        b = (e + alpha) / e
+        while True:
+            p = b * draw()
+            if p <= 1.0:
+                x = p ** (1.0 / alpha)
+                if draw() <= math.exp(-x):
+                    return x * beta
+            elif p < b:
+                x = -math.log((b - p) / alpha)
+                if draw() <= x ** (alpha - 1.0):
+                    return x * beta
+
     def randrange(self, start, stop=None, step=1):
         if stop is None:
             start, stop = 0, start

@@ -39,7 +39,6 @@ from gemulator.ai.mcts.search import (
     SearchSettings,
     SearchStopped,
     _distribution,
-    _root_gamma,
     _root_noise_rng,
     _root_priors,
 )
@@ -108,14 +107,6 @@ class MCTSTests(unittest.TestCase):
             for epsilon in (0.1, 0.25):
                 expected = tuple((1 - epsilon) * p + epsilon * n for p, n in zip(base, noise, strict=True))
                 self.assertEqual(transform(tau, epsilon), expected)
-        for alpha in (0.1, 0.3, 1.0, 2.0, 5.0):
-            with patch("gemulator.ai.mcts.search.IS_MICROPYTHON", True):
-                reference = Random(42)
-                port = Random(42)
-                for _ in range(25):
-                    expected = reference.gammavariate(alpha, 1)
-                    self.assertAlmostEqual(_root_gamma(port, alpha), expected)
-                self.assertEqual(port.getstate(), reference.getstate())
         for tau, epsilon in ((0, 0), (-1, 0), (float("inf"), 0), (1, -0.1), (1, 1.1), (1, float("nan"))):
             with self.assertRaises(ValueError):
                 SearchSettings(prior_temperature=tau, dirichlet_epsilon=epsilon)

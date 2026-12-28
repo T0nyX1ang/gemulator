@@ -13,7 +13,7 @@ from gemulator.ai.mcts.action_ids import (
     repeated_takes,
 )
 from gemulator.ai.mcts.board import draw_level, position_key, prepare_draw
-from gemulator.compat import IS_MICROPYTHON, OrderedDict, Record, dataclass, make_rng, perf_counter, zip
+from gemulator.compat import OrderedDict, Record, dataclass, make_rng, perf_counter, zip
 from gemulator.engine import RuleError, _advance_generated_take, score
 from gemulator.rules import _take_move, advance, describe, public_view, reservations, sample_position
 
@@ -122,42 +122,6 @@ def _distribution(weights, temperature=1.0):
     return tuple(weight / total for weight in scaled)
 
 
-def _root_gamma(rng, alpha):
-    # Match CPython's Gamma sampling, including the browser's MT19937 stream.
-    if not IS_MICROPYTHON:
-        return rng.gammavariate(alpha, 1.0)
-    if alpha > 1.0:
-        ainv = math.sqrt(2.0 * alpha - 1.0)
-        bbb = alpha - math.log(4.0)
-        ccc = alpha + ainv
-        magic = 1.0 + math.log(4.5)
-        while True:
-            u1 = rng.random()
-            if not 1e-7 < u1 < 0.9999999:
-                continue
-            u2 = 1.0 - rng.random()
-            v = math.log(u1 / (1.0 - u1)) / ainv
-            x = alpha * math.exp(v)
-            z = u1 * u1 * u2
-            r = bbb + ccc * v - x
-            if r + magic - 4.5 * z >= 0.0 or r >= math.log(z):
-                return x
-    if alpha == 1.0:
-        return -math.log(1.0 - rng.random())
-    e = math.exp(1.0)
-    b = (e + alpha) / e
-    while True:
-        p = b * rng.random()
-        if p <= 1.0:
-            x = p ** (1.0 / alpha)
-            if rng.random() <= math.exp(-x):
-                return x
-        elif p < b:
-            x = -math.log((b - p) / alpha)
-            if rng.random() <= x ** (alpha - 1.0):
-                return x
-
-
 def _root_noise_rng(actions, view, visible_key, opening_seed):
     from hashlib import sha256
 
@@ -193,7 +157,7 @@ def _root_priors(priors, settings, rng=None, *, training=False):
             raise ValueError("A noise RNG is required when Dirichlet mixing is enabled.")
 
         # Draw before normalization as in training, including singleton roots.
-        noise = tuple(_root_gamma(rng, alpha) for _ in priors)
+        noise = tuple(rng.gammavariate(alpha, 1.0) for _ in priors)
 
     # Preserve exact legacy training normalization when tau=1 and noise is on.
     if settings.prior_temperature != 1 or (training and noisy):
