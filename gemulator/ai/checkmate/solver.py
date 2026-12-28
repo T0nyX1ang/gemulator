@@ -83,7 +83,10 @@ def _pack_player(tokens, cards, noble_count, visible):
 
 @lru_cache(maxsize=2048)
 def _card_mask(cards):
-    return sum(_CARD_BIT[cid] for cid in cards)
+    mask = 0
+    for cid in cards:
+        mask |= _CARD_BIT[cid]
+    return mask
 
 
 def _mask_cards(mask):

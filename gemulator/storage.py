@@ -20,7 +20,7 @@ from gemulator.engine import (
     score,
     snapshot,
 )
-from gemulator.rules import describe, public_view, reservation_parts, reserve_needs_return, turn_steps
+from gemulator.rules import describe, operation_fields, public_view, reservation_parts, reserve_needs_return, turn_steps
 
 
 class StaleStateError(ValueError):
@@ -65,14 +65,8 @@ class GameStore:
         self._entries = [{"step": 0, "turn": 1, "player_id": None, "action": None, "message": self._game["log"][0]["message"]}]
         self._turn_ends = [0]
 
-    def _record(self, before, after, command):
-        action = deepcopy(
-            {
-                key: value
-                for key, value in command.items()
-                if key in ("action", "player_id", "tokens", "card_id", "level", "noble_id", "payment", "return_tokens")
-            }
-        )
+    def _record(self, before, after, command, *, invalidate=True):
+        action = deepcopy(operation_fields(command))
         action["player_id"] = before["current_player"]
         # The rules have already validated this command. A zero repayment is
         # a no-op, not a replay stage (including legacy imported records).
@@ -105,6 +99,11 @@ class GameStore:
         # The last position may already be cached without a subsequent action.
         # A recorded return/noble also completes earlier operations in this turn.
         affected = (len(self._turn_ends) - 2, len(self._turn_ends) - 1)
+        if invalidate:
+            self._invalidate_analysis(affected)
+        return affected
+
+    def _invalidate_analysis(self, affected):
         for key in list(self._analysis_cache):
             if key[0] in affected:
                 del self._analysis_cache[key]
@@ -280,7 +279,7 @@ class GameStore:
             view = snapshot(dict(before, log=[]), actor)
         return {"actor": actor, "view": view, "operation": actual}
 
-    def _recent_decision(self, step, level, stats, previous):
+    def _recent_decision(self, step, level, stats, previous, after):
         entry = self._display_entry(step)
         action = entry["action"]
         if previous is not None:
@@ -297,7 +296,7 @@ class GameStore:
         result = {
             "action": action,
             "explanation": explain_action(action, before, stats.get("defense")),
-            "effects": public_effects(before, self._game, action, stats),
+            "effects": public_effects(before, after, action, stats),
             "turn": self._entries[first]["turn"],
             "level": level,
             "stats": stats,
@@ -520,10 +519,24 @@ class GameStore:
                         summary[key] = stats[key]
             continuing = self._game["phase"] in ("return_tokens", "choose_noble")
             previous = self._last_ai.get(actor) if continuing else None
-            for before, after, command in transitions:
-                self._record(before, after, command)
-            self._game = transitions[-1][1]
-            self._last_ai[actor] = self._recent_decision(len(self._turn_ends) - 1, level, summary, previous)
+            # Prepare the replay rows and explanations atomically under the
+            # lock. Do not evict/cancel replay analysis until preparation works.
+            history_len, entries_len = len(self._history), len(self._entries)
+            turn_ends = self._turn_ends.copy()
+            affected = set()
+            try:
+                for before, after, command in transitions:
+                    affected.update(self._record(before, after, command, invalidate=False))
+                after = transitions[-1][1]
+                recent = self._recent_decision(len(self._turn_ends) - 1, level, summary, previous, after)
+            except Exception:
+                del self._history[history_len:]
+                del self._entries[entries_len:]
+                self._turn_ends = turn_ends
+                raise
+            self._game = after
+            self._last_ai[actor] = recent
+            self._invalidate_analysis(affected)
             self._ai_job = None
             return self._view()
 

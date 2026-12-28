@@ -62,6 +62,17 @@ class APITests(HTTPTestCase):
                 self.assertIn("detail", response.json())
         self.assertEqual(self.client.get("/api/state").json(), before)
 
+    def test_empty_reservation_card_id_is_rejected_without_consuming_a_draw(self):
+        before = self.client.get("/api/state").json()
+        move = {"action": "reserve", "player_id": 0, "level": 1, "revision": before["revision"]}
+        response = self.client.post("/api/actions", json=dict(move, card_id=""))
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("detail", response.json())
+        self.assertEqual(self.client.get("/api/state").json(), before)
+        response = self.client.post("/api/actions", json=dict(move, card_id=None))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.client.get("/api/record/export").json()["actions"], [{"action": "reserve", "level": 1}])
+
     def test_http_and_worker_requests_share_routes_validation_and_errors(self):
         cases = [
             ("GET", path, 200)

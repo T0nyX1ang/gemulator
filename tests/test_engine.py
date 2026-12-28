@@ -217,6 +217,15 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(snapshot(visit)["idle_takes"], 0)
         self.assertFalse(visit["take_history"])
 
+    def test_empty_card_id_cannot_select_a_blind_reservation(self):
+        game = new_game(seed=42)
+        before = deepcopy(game)
+        move = {"action": "reserve", "player_id": 0, "level": 1, "card_id": ""}
+        for simulate in (False, True):
+            with self.subTest(simulate=simulate), self.assertRaises(RuleError):
+                apply_action(game, move, simulate=simulate, record_log=not simulate)
+            self.assertEqual(game, before)
+
     def test_combined_reservations_match_separate_steps_with_public_and_blind_cards(self):
         for blind in (False, True):
             for color in ("white", "gold"):

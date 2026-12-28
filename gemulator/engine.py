@@ -386,11 +386,11 @@ def _simulation_copy(original, action=None):
         if not reserved:
             level = (
                 next((tier for tier, row in original["market"].items() if cid in row), None)
-                if cid
+                if cid is not None
                 else str(action.get("level"))
             )
             if level in original["decks"]:
-                if cid:
+                if cid is not None:
                     game["market"] = dict(original["market"])
                     game["market"][level] = original["market"][level].copy()
                 if original["decks"][level]:
@@ -498,9 +498,9 @@ def apply_action(original, action, *, simulate=False, record_log=True):
         if len(player["reserved"]) >= 3:
             raise RuleError("最多只能预留三张卡牌。")
         card_id, level = action.get("card_id"), action.get("level")
-        if card_id and level is not None:
+        if card_id is not None and level is not None:
             raise RuleError("请选择公开卡牌或盲抽牌堆中的一种。")
-        if card_id:
+        if card_id is not None:
             _remove_card(game, card_id)
         elif type(level) is int and str(level) in game["decks"] and game["decks"][str(level)]:
             card_id = game["decks"][str(level)].pop()

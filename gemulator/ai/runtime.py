@@ -7,7 +7,15 @@ from gemulator.ai.mcts.search import SIMULATIONS, Decision, MCTSSearch, SearchSe
 from gemulator.catalog import COLORS
 from gemulator.compat import lru_cache, perf_counter, zip
 from gemulator.engine import default_payment
-from gemulator.rules import describe, legal_moves, public_view, reservation_parts, reservations, reserve_needs_return
+from gemulator.rules import (
+    describe,
+    legal_moves,
+    operation_fields,
+    public_view,
+    reservation_parts,
+    reservations,
+    reserve_needs_return,
+)
 
 ANALYSIS_LEVEL = "extreme"
 _DEFENSE_REASONS = {
@@ -145,14 +153,14 @@ def _ratings(tree, known=None, *, only=None):
     """Keep public legal moves, attaching root Q only when a simulation visited them."""
     items = {}
     values = tree.root_action_values()
-    root = tree.root
-    for index, move in zip(root.actions, root.moves, strict=True):
-        if only is not None and index not in only:
-            continue
-        if known is not None and move.get("card_id") is not None and move["card_id"] not in known:
-            continue
-        visits, value = values.get(index, (0, None))
-        items[index] = {"action": move, "visits": visits, "q": value}
+    for root in tree.root_observations():
+        for index, move in zip(root.actions, root.moves, strict=True):
+            if index in items or (only is not None and index not in only):
+                continue
+            if known is not None and move.get("card_id") is not None and move["card_id"] not in known:
+                continue
+            visits, value = values.get(index, (0, None))
+            items[index] = {"action": move, "visits": visits, "q": value}
     return items
 
 
@@ -200,8 +208,8 @@ def _win_rate(view, value=None, *, attack=None, forced_loss=False):
 
 
 def _recorded_action(actual):
-    action = actual["action"].copy()
-    followups = list(actual["followups"])
+    action = operation_fields(actual["action"])
+    followups = [operation_fields(move) for move in actual["followups"]]
     if action["action"] in ("take", "reserve") and followups and followups[0]["action"] == "return_tokens":
         action["return_tokens"] = followups.pop(0)["tokens"]
     return action, followups
@@ -360,7 +368,7 @@ def _actual(actual, known, board, ratings, checkmate_depths, played_options=None
         "score": None,
         "q": None,
         "win_probability": None,
-        "status": "pending",
+        "status": "unvisited" if actual["complete"] else "pending",
         "expected": action["action"] == "reserve" and "level" in action,
     }
     if action.get("card_id") is not None and action["card_id"] not in known:
@@ -480,7 +488,7 @@ def analyze_position_steps(
     plan = None
     preferred = None
     if actual_operation is not None:
-        move = actual_operation["action"]
+        move = operation_fields(actual_operation["action"])
         if move.get("card_id") is None or move["card_id"] in known:
             plan = _recorded_plan(actual_operation, deferred and move["action"] == "reserve")
             if actor == viewer:
@@ -523,6 +531,9 @@ def analyze_position_steps(
             if choices[0].get("forced_win"):
                 root_depths[parent] = choices[0]["checkmate_depth"]
     root_value = tree.root_value()
+    # Other determinizations can contribute valid public ratings (e.g. pass),
+    # but are not a basis for a definite recommendation in the first world.
+    recommendable = set(root.actions) if actor != viewer else None
     del tree, root
     ranked = sorted(ratings, key=lambda index: _action_rank(ratings[index], index, root_depths.get(index), selected))
     # The actual flip only supplies the separate return decision.
@@ -571,11 +582,17 @@ def analyze_position_steps(
         if index in returns:
             item["return_options"] = returns[index]
 
-    if ranked:
-        best = _replay_move(result["actions"][0], board)
-        best["adaptive_return"] = deferred and best["action"]["action"] == "reserve" and ranked[0] in checkmate_depths
+    recommendation_options = [
+        (index, item)
+        for index, item in zip(ranked, result["actions"], strict=True)
+        if recommendable is None or index in recommendable
+    ]
+    if recommendation_options:
+        index, candidate = recommendation_options[0]
+        best = _replay_move(candidate, board)
+        best["adaptive_return"] = deferred and best["action"]["action"] == "reserve" and index in checkmate_depths
         result["recommendation"] = best
-        result["alternatives"] = _replay_alternatives(result["actions"], board)
+        result["alternatives"] = _replay_alternatives([item for _, item in recommendation_options], board)
     else:
         result["status"] = "limited"
     stats["value"] = result["recommendation"]["score"] if result["recommendation"] else None

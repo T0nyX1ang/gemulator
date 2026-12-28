@@ -19,6 +19,21 @@ from gemulator.engine import (
     token_vector_code,
 )
 
+_OPERATION_FIELDS = {
+    "take": ("tokens", "return_tokens"),
+    "buy": ("card_id", "payment"),
+    "reserve": ("card_id", "level", "return_tokens"),
+    "return_tokens": ("tokens",),
+    "choose_noble": ("noble_id",),
+    "pass": (),
+}
+
+
+def operation_fields(move):
+    """Keep only fields which describe this executed operation, not unrelated metadata."""
+    fields = ("action", "player_id") + _OPERATION_FIELDS[move["action"]]
+    return {key: move[key] for key in fields if key in move and move[key] is not None}
+
 
 def reservations(player):
     return tuple((card["level"], card.get("id")) for card in player["reserved"])

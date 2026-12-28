@@ -508,16 +508,25 @@ class MCTSSearch:
         return first
 
     def _sample_outcome(self, branch, node, board, action, seed, observer):
+        # A batch collision retries the logical simulation after backup. Preserve
+        # its draw if the same concrete branch is selected again; an abandoned
+        # path must not publish its tentative expansion.
+        sampled = self._chance_choices.get(branch)
+        if sampled is not None:
+            return sampled[0]
         outcomes = branch.outcomes
         if branch.remaining and len(outcomes) < int((branch.visits + 1) ** self.settings.chance_alpha):
             # Uniform without replacement on expansion, uniform reuse otherwise.
-            card = branch.remaining.pop(self._chance_rng.randrange(len(branch.remaining)))
+            index = self._chance_rng.randrange(len(branch.remaining))
+            card = branch.remaining[index]
             prepared = prepare_draw(board, branch.level, seed, card)
             after, revealed = self._transition(prepared, branch.move, branch.level, observer)
             entry = self._child(node, action, after, revealed)
-            outcomes.append(entry)
-            return entry
-        return outcomes[0] if len(outcomes) == 1 else self._chance_rng.choice(outcomes)
+        else:
+            index = None
+            entry = outcomes[0] if len(outcomes) == 1 else self._chance_rng.choice(outcomes)
+        self._chance_choices[branch] = entry, index
+        return entry
 
     def _simulate(self, world, seed, observer, forced, cancelled, choices, opening, pending):
         path, chances = [], []
@@ -572,6 +581,10 @@ class MCTSSearch:
             raise RuleError("没有合法行动。")
         # Count scheduled leaves as visits, but not retries after a batch collision.
         for branch in chances:
+            entry, index = self._chance_choices[branch]
+            if index is not None:
+                branch.remaining.pop(index)
+                branch.outcomes.append(entry)
             branch.visits += 1
         return True
 
@@ -606,6 +619,13 @@ class MCTSSearch:
     def root_value(self):
         """Mean value from the acting seat."""
         return self._root.q[0]
+
+    def root_observations(self):
+        """Yield each evaluated root observation, first sampled world first."""
+        yield self.root
+        for (node, _), position in self._positions.items():
+            if node is self._root and position is not self.root:
+                yield position
 
     def root_action_values(self):
         """Return action ID to (visits, Q) for root moves with completed visits."""
@@ -743,13 +763,16 @@ class MCTSSearch:
                 opening = None
                 if step >= floor_start and target is not None and self._root.scheduled_visits(target) < minimum:
                     opening = target
+                self._chance_choices = {}
                 while not self._simulate(world, seed, observer, forced, cancelled, choices, opening, pending):
                     self._flush(pending, predict_batch, cancelled)
+                self._chance_choices.clear()
                 if pending and len(pending) == batch_size:
                     self._flush(pending, predict_batch, cancelled)
             if pending:
                 self._flush(pending, predict_batch, cancelled)
         finally:
+            self._chance_choices = {}
             self._legal_cache.clear()
             if pending:
                 self._release_pending(pending)

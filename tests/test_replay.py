@@ -4,15 +4,22 @@ import json
 import random
 import unittest
 from copy import deepcopy
+from typing import Any
 from unittest.mock import patch
 
 from gemulator.ai import Decision, choose_action
-from gemulator.api import Application
+from gemulator.ai.checkmate import winning_moves
+from gemulator.ai.checkmate.solver import _card_mask
+from gemulator.ai.mcts.action_ids import action_indices
+from gemulator.ai.mcts.search import MCTSSearch, SearchSettings
+from gemulator.ai.runtime import _ratings, _search, load_model
+from gemulator.api import Application, RequestError
 from gemulator.catalog import CARDS, COLOR_NAMES, COLORS
-from gemulator.engine import new_game
+from gemulator.engine import new_game, snapshot
+from gemulator.rules import advance, legal_moves, public_view
 from gemulator.storage import StaleStateError
 from tests.http_client import HTTPTestCase
-from tests.scenarios import give_tokens
+from tests.scenarios import assert_components, give_tokens, grant
 
 
 def _analysis_job(store):
@@ -575,6 +582,281 @@ class GameRecordTests(HTTPTestCase):
                 self.assertEqual(state["history_length"], 3)
                 self.assertEqual(state["last_ai"], [None, None])
                 self.assertEqual(self.client.get("/api/record/export").json(), expected)
+
+
+def _stock(game, market, draws, nobles=("n06", "n00", "n03")):
+    game["market"] = market
+    game["nobles"] = list(nobles)
+    used = set(sum(market.values(), []))
+    for player in game["players"]:
+        used.update(player["cards"] + player["reserved"])
+    for level in market:
+        draw = draws.get(level, [])
+        game["decks"][level] = [
+            c for c in CARDS if str(CARDS[c]["level"]) == level and c not in used and c not in draw
+        ] + list(reversed(draw))
+    assert_components(game)
+    return game
+
+
+def record(game, actions=(), controllers=("human", "human")) -> dict[str, Any]:
+    return {
+        "schema": "gemulator-record-3",
+        "initial": game,
+        "actions": list(actions),
+        "controllers": list(controllers),
+        "ai_levels": ["fast", "fast"],
+    }
+
+
+def _take(*colors, returned=None):
+    command = {"action": "take", "tokens": dict.fromkeys(colors, 1)}
+    if returned:
+        command["return_tokens"] = returned
+    return command
+
+
+def _reserve(cid=None, level=None, returned=False):
+    command: dict[str, Any] = {"action": "reserve"}
+    if cid:
+        command["card_id"] = cid
+    if level:
+        command["level"] = level
+    if returned:
+        command["return_tokens"] = {"gold": 1}
+    return command
+
+
+def public_pass_record():
+    game = _stock(
+        new_game(seed=42),
+        {
+            "1": ["c00", "c04", "c36", "c08"],
+            "2": ["c45", "c46", "c47", "c43"],
+            "3": ["c70", "c71", "c75", "c76"],
+        },
+        {"1": ["c23"], "2": ["c44", "c41", "c42"], "3": ["c73", "c74"]},
+    )
+    return record(
+        game,
+        [
+            _take("white", "blue", "red"),
+            _take("white", "blue", "green"),
+            _take("green", "red", "black"),
+            _take("white", "blue", "black"),
+            _take("blue", "green", "red"),
+            _take("white", "green", "black"),
+            _reserve("c70"),
+            _reserve("c45"),
+            _reserve("c71", returned=True),
+            _reserve("c46", returned=True),
+            _reserve(level=1, returned=True),
+            _reserve("c47", returned=True),
+            _take("red", "black", returned={"red": 1, "gold": 1}),
+            _take("red", returned={"gold": 1}),
+            {"action": "pass"},
+        ],
+    )
+
+
+def duplicate_record():
+    game = new_game(seed=42)
+    for seat, cards in enumerate((("c80", "c85", "c89"), ("c79", "c81", "c73"))):
+        for card in cards:
+            grant(game, seat, card)
+    for seat, card in enumerate(("c07", "c23")):
+        grant(game, seat, card)
+        player = game["players"][seat]
+        player["reserved"].append(player["cards"].pop())
+        player["public_reserved"].append(card)
+    give_tokens(game, 0, {"red": 4})
+    give_tokens(game, 1, {"blue": 3})
+    _stock(
+        game,
+        {
+            "1": ["c14", "c01", "c17", "c15"],
+            "2": ["c51", "c67", "c69", "c59"],
+            "3": ["c76", "c75", "c74", "c87"],
+        },
+        {},
+    )
+    game["turn"] = 55
+    for player in game["players"]:
+        player["turns"] = 27
+    return record(game)
+
+
+class UniformModel:
+    def predict_position(self, board, actions, slots):
+        del board, slots
+        return (1 / len(actions),) * len(actions), (0.0, 0.0)
+
+    def predict_batch(self, positions):
+        return [self.predict_position(*position) for position in positions]
+
+
+class ReserveModel(UniformModel):
+    def __init__(self, move):
+        self.move = move
+
+    def predict_position(self, board, actions, slots):
+        if board["turn"] == 1:
+            (target,) = action_indices(board, (self.move,), slots)
+            return tuple(float(action == target) for action in actions), (0.0, 0.0)
+        return super().predict_position(board, actions, slots)
+
+
+class ChanceTrace(MCTSSearch):
+    def __init__(self, model, *, settings):
+        super().__init__(model, settings=settings)
+        self.events = []
+        self.samples = []
+
+    def _sample_outcome(self, branch, node, board, action, seed, observer):
+        before = len(branch.outcomes)
+        entry = super()._sample_outcome(branch, node, board, action, seed, observer)
+        self.samples.append((branch, entry, before, branch.visits, seed, board))
+        return entry
+
+    def _simulate(self, world, seed, observer, forced, cancelled, choices, opening, pending):
+        self.samples = []
+        accepted = super()._simulate(world, seed, observer, forced, cancelled, choices, opening, pending)
+        for branch, entry, before, visits, chance_seed, board in self.samples:
+            if not accepted:
+                # Aborted simulation never commits an expansion or visit.
+                assert len(branch.outcomes) == before
+                assert branch.visits == visits
+            else:
+                assert branch.visits == visits + 1
+                assert any(entry is item for item in branch.outcomes)
+            if board["turn"] == 1 and visits == 7:
+                card = (
+                    entry[1]["players"][0]["reserved"][-1]
+                    if "level" in branch.move
+                    else next(c for c in entry[1]["market"]["3"] if c not in board["market"]["3"])
+                )
+                self.events.append((chance_seed, card, accepted, before, len(branch.outcomes)))
+        return accepted
+
+
+class ReplayRegressionTests(unittest.TestCase):
+    def test_public_pass_from_other_world_is_scored_without_revealing_private_cards(self):
+        app = Application()
+        app.restore_session(public_pass_record())
+        result = app.store.analysis(14, viewer=1, level="fast")
+        actual = result["actual_operation"]
+        self.assertEqual(actual["status"], "scored")
+        self.assertEqual(actual["action"], {"action": "pass", "player_id": 0})
+        self.assertGreater(actual["visits"], 0)
+        self.assertEqual(result["status"], "limited")
+        self.assertIsNone(result["recommendation"])
+        # It must be the shared root statistic, not a fabricated score.
+        view = public_view(app.store.replay(14, viewer=1)["state"])
+        tree = _search(load_model(), "fast")
+        tree.search(view, greedy=True, root_visit_floor=(actual["action"], 50))
+        self.assertFalse(any(move["action"] == "pass" for move in tree.root.moves))
+        (index,) = action_indices(tree.root.board, (actual["action"],), tree.root.slots)
+        self.assertEqual((actual["visits"], actual["q"]), tree.root_action_values()[index])
+        self.assertEqual(_ratings(tree, set())[index]["action"], actual["action"])
+        self.assertTrue(all(c not in json.dumps(result["actions"]) for c in ("c35", "c11", "c06", "c23")))
+
+    def test_chance_expansion_is_committed_once_after_retry(self):
+        game = new_game(seed=0)
+        for move in (
+            {"action": "reserve", "player_id": 0, "card_id": "c86"},
+            {"action": "reserve", "player_id": 0, "level": 3},
+        ):
+            with self.subTest(move=move):
+                tree = ChanceTrace(
+                    ReserveModel(move),
+                    settings=SearchSettings(
+                        simulations=400,
+                        worlds=3,
+                        chance_alpha=0.35,
+                        leaf_batch_size=8,
+                        forced_playouts=False,
+                        max_turns=0,
+                    ),
+                )
+                tree.search(snapshot(game), greedy=True)
+                if "card_id" in move:
+                    self.assertIn((31416, "c74", False, 1, 1), tree.events)
+                    self.assertIn((31416, "c74", True, 1, 2), tree.events)
+                self.assertTrue(all(n.in_flight == 0 for n in tree._tree_nodes))
+                self.assertEqual(sum(n for n, _ in tree.root_action_values().values()), 399)
+                assert_components(game)
+
+    def test_duplicate_public_reserve_rejected_and_strict_tie_not_proven(self):
+        app = Application()
+        good = duplicate_record()
+        board = good["initial"]
+        app.restore_session(good)
+        self.assertEqual(_card_mask(("c23", "c23")), _card_mask(("c23",)))
+        self.assertNotIn("c07", [m.get("card_id") for m in winning_moves(snapshot(board)).values()])
+        first = next(m for m in legal_moves(board) if m.get("card_id") == "c07")
+        after = advance(board, first)
+        reply = next(m for m in legal_moves(after) if m.get("card_id") == "c23")
+        self.assertEqual(advance(after, reply)["winners"], [0, 1])
+        bad = duplicate_record()
+        bad["initial"]["players"][1]["public_reserved"].append("c23")
+        state = app.store.read()
+        with self.assertRaises(RequestError):
+            app.restore_session(bad, revision=state["revision"])
+        self.assertEqual(app.store.read(), state)
+
+    def test_legacy_missing_public_reserve_is_normalized_and_ai_completes(self):
+        game = new_game(seed=42)
+        game["players"][1].pop("public_reserved")
+        app = Application()
+        app.restore_session(record(game, controllers=("ai", "human")))
+        app.store._model = UniformModel()
+        before = app.store.read()
+        after: dict[str, Any] = app.request("/api/ai-step", "POST", body={"revision": before["revision"]})
+        self.assertEqual(after["turn"], before["turn"] + 1)
+        self.assertEqual(after["revision"], before["revision"] + 1)
+        self.assertEqual(after["history_length"], 1)
+        self.assertTrue(after["last_ai"][0]["effects"] is not None)
+        exported: dict[str, Any] = app.export_session()
+        self.assertEqual(exported["initial"]["players"][1]["public_reserved"], [])
+        other = Application()
+        other.restore_session(exported)
+        self.assertEqual(other.store.read()["bank"], after["bank"])
+
+    def test_explanation_failure_does_not_commit_move_or_invalidate_cached_replay(self):
+        app = Application()
+        app.restore_session(record(new_game(seed=42), controllers=("ai", "human")))
+        app.store._model = UniformModel()
+        before = app.store.read()
+        cached = app.store.analysis(0, viewer=0, level="fast")
+        with (
+            patch("gemulator.storage.public_effects", side_effect=RuntimeError("injected")),
+            self.assertRaisesRegex(RuntimeError, "injected"),
+        ):
+            app.request("/api/ai-step", "POST", body={"revision": before["revision"]})
+        self.assertEqual(app.store.read(), before)
+        self.assertEqual(app.store.analysis(0, viewer=0, level="fast"), dict(cached, cached=True))
+        after: dict[str, Any] = app.request("/api/ai-step", "POST", body={"revision": before["revision"]})
+        self.assertEqual(after["history_length"], 1)
+
+    def test_irrelevant_card_field_normalized_for_api_and_import(self):
+        game = new_game(seed=42)
+        card = next(c for c in CARDS if c not in sum(game["market"].values(), []))
+        move = {"action": "take", "tokens": {"white": 2}, "card_id": card, "level": 1, "payment": {"gold": 1}}
+        for imported in (False, True):
+            with self.subTest(imported=imported):
+                app = Application()
+                app.store._model = UniformModel()
+                if imported:
+                    app.restore_session(record(game, [move]))
+                    app.store._model = UniformModel()
+                else:
+                    app.restore_session(record(game))
+                    state = app.store.read()
+                    app.request("/api/actions", "POST", body=dict(move, player_id=0, revision=state["revision"]))
+                actual = app.store.analysis(0, viewer=1, level="fast")["actual_operation"]
+                self.assertEqual(actual["status"], "scored")
+                self.assertEqual(actual["action"], {"action": "take", "player_id": 0, "tokens": {"white": 2}})
+                self.assertEqual(app.export_session()["actions"], [{"action": "take", "tokens": {"white": 2}}])
 
 
 if __name__ == "__main__":

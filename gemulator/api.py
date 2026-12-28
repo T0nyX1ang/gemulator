@@ -4,6 +4,7 @@ from gemulator.ai import ANALYSIS_LEVEL, SIMULATIONS, Decision
 from gemulator.catalog import CARDS, NOBLES, TOKEN_COLORS
 from gemulator.compat import deepcopy, uuid4
 from gemulator.engine import TARGET_SCORE, RuleError, apply_action, eligible_nobles, score
+from gemulator.rules import operation_fields
 from gemulator.storage import DEFAULT_CONTROLLERS, GameStore, StaleStateError
 
 ACTIONS = {"take", "buy", "reserve", "return_tokens", "choose_noble", "pass"}
@@ -92,7 +93,14 @@ def validate_action(body):
             not isinstance(amounts, dict) or any(type(count) is not int for count in amounts.values())
         ):
             raise RequestError(f"{key} 必须是颜色到整数数量的映射。")
-    return {key: value for key, value in body.items() if value is not None}
+    command = operation_fields(body)
+    command["revision"] = body["revision"]
+    if body.get("session_id") is not None:
+        command["session_id"] = body["session_id"]
+    # Preserve the engine's validation of an expressly forbidden repayment.
+    if body.get("return_tokens") is not None:
+        command["return_tokens"] = body["return_tokens"]
+    return command
 
 
 def _ai_levels(levels):
@@ -263,7 +271,9 @@ def _saved_board(board):
         require(type(player["turns"]) is int and player["turns"] >= 0)
         for name in ("cards", "reserved", "nobles", "public_reserved"):
             require(isinstance(player.get(name, []), list))
-        require(len(player["reserved"]) <= 3 and set(player.get("public_reserved", [])) <= set(player["reserved"]))
+        # Older recordings omitted this field when no reservations were public.
+        public = player.setdefault("public_reserved", [])
+        require(len(player["reserved"]) <= 3 and len(public) == len(set(public)) and set(public) <= set(player["reserved"]))
         cards.extend(player["cards"])
         cards.extend(player["reserved"])
         nobles.extend(player["nobles"])
