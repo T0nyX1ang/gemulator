@@ -1650,6 +1650,12 @@ select:focus-visible {
   line-height: 1.8;
 }
 
+.connection-banner a {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
 .loading-panel {
   padding: 50px 10px;
   color: var(--text-muted, #9ba58e);

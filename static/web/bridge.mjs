@@ -84,10 +84,38 @@ async function compute(kind, message, signal) {
 }
 
 let table;
-async function persist() {
+let savePaused = false;
+
+function pauseSaving(raw) {
+  savePaused = true;
+  const banner = document.querySelector("#connection-banner");
+  banner.hidden = false;
+  banner.textContent = "上次对局未能自动恢复，";
+  if (raw == null) {
+    banner.append("无法读取浏览器存档，请在刷新或关闭页面前导出当前对局。");
+    return;
+  }
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([raw], { type: "application/json" }));
+  link.download = "gemulator-original.json";
+  link.textContent = "此处";
+  banner.append("点击", link, "以下载原存档。");
+}
+
+async function persist(replace = false) {
+  // Startup can also POST saved AI preferences before the first move.
+  if (savePaused && !replace) return false;
   try {
     const session = await rpc(table, { op: "export" });
     sessionStorage.setItem(storageKey, JSON.stringify(session));
+    if (savePaused) {
+      savePaused = false;
+      const banner = document.querySelector("#connection-banner");
+      const link = banner.querySelector("a");
+      if (link) URL.revokeObjectURL(link.href);
+      banner.hidden = true;
+      banner.replaceChildren();
+    }
     return true;
   } catch (error) {
     console.warn("Could not save this browser session", error);
@@ -95,33 +123,35 @@ async function persist() {
   }
 }
 
-function readSavedSession() {
-  const read = (key) => {
-    try {
-      const session = JSON.parse(sessionStorage.getItem(key) || "null");
-      // Remove support for the integer schema 3 when the record format reaches version 4.
-      const supported = session?.schema === "gemulator-record-3" || session?.schema === 3;
-      const incremental = supported && session.initial &&
-        !Array.isArray(session.initial) && typeof session.initial === "object" && Array.isArray(session.actions);
-      if (incremental) return session;
-    } catch (_) {
-      /* Ignore unrelated or invalid session data. */
-    }
-    return null;
-  };
-  const current = read(storageKey);
-  if (current) return { key: storageKey, session: current };
+function parseSession(raw) {
   try {
+    const session = JSON.parse(raw);
+    // Remove support for the integer schema 3 when the record format reaches version 4.
+    const supported = session?.schema === "gemulator-record-3" || session?.schema === 3;
+    if (supported && session.initial && !Array.isArray(session.initial) &&
+        typeof session.initial === "object" && Array.isArray(session.actions)) return session;
+  } catch (_) {
+    /* A truncated save must not be overwritten. */
+  }
+  return null;
+}
+
+function readSavedSession() {
+  try {
+    const current = sessionStorage.getItem(storageKey);
+    if (current !== null) return { key: storageKey, raw: current, session: parseSession(current) };
     // Recognize older same-path saves by their envelope, independent of branding.
     for (let index = 0; index < sessionStorage.length; index++) {
       const key = sessionStorage.key(index);
       if (key !== storageKey && key?.endsWith(storageSuffix)) {
-        const session = read(key);
-        if (session) return { key, session };
+        const raw = sessionStorage.getItem(key);
+        const session = parseSession(raw);
+        if (session) return { key, raw, session };
       }
     }
   } catch (_) {
-    /* Storage can be disabled by the hosting browser. */
+    // A failed read does not establish that the save slot is empty.
+    return { key: storageKey, session: null };
   }
   return { key: null, session: null };
 }
@@ -215,15 +245,13 @@ async function request(url, options = {}) {
   const result = await rpc(table, { op: "request", path, method, query, body });
   if (path === "/api/replay-analysis-cancel" && result.cancelled)
     cancel("analysis", currentAnalysis);
-  if (
-    path === "/api/new-game" || path === "/api/record/import" ||
-    (path === "/api/ai-control" && !result.ai_thinking)
-  ) {
+  const replace = path === "/api/new-game" || path === "/api/record/import";
+  if (replace || (path === "/api/ai-control" && !result.ai_thinking)) {
     cancel("turn");
-    if (path === "/api/new-game" || path === "/api/record/import") cancel("analysis");
+    if (replace) cancel("analysis");
   }
   if (method === "POST" && path !== "/api/replay-analysis-cancel")
-    await persist();
+    await persist(replace);
   return result;
 }
 
@@ -234,6 +262,7 @@ try {
     op: "initialize",
     session: saved.session,
   });
+  if (saved.key && !initialized.restored) pauseSaving(saved.raw);
   globalThis.Gemulator.resolveReady({ request });
   globalThis.Gemulator.exportSession = () => rpc(table, { op: "export" });
   globalThis.Gemulator.engine = "micropython";

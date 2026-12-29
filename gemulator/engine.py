@@ -5,6 +5,13 @@ from gemulator.compat import IS_MICROPYTHON, combinations, deepcopy, lru_cache, 
 
 TARGET_SCORE = 15
 NOBLE_POINTS = 3
+DEFAULT_NAMES = ("玩家一", "玩家二")
+
+# MicroPython's default strip() only handles ASCII whitespace.
+_NAME_WHITESPACE = (
+    " \t\n\r\v\f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+    "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 
 _CARD_COSTS = {card_id: tuple(card["cost"][color] for color in COLORS) for card_id, card in CARDS.items()}
 _CARD_BONUSES = {card_id: COLORS.index(card["bonus"]) for card_id, card in CARDS.items()}
@@ -25,13 +32,37 @@ class RuleError(ValueError):
     pass
 
 
+def normalize_player_names(names):
+    if not isinstance(names, (list, tuple)) or len(names) != 2:
+        raise RuleError("请提供两位玩家的名称。")
+    result = []
+    for name in names:
+        if not isinstance(name, str):
+            raise RuleError("请提供两位玩家的名称。")
+        start, end = 0, len(name)
+        while start < end and name[start] in _NAME_WHITESPACE:
+            start += 1
+        while end > start and name[end - 1] in _NAME_WHITESPACE:
+            end -= 1
+        name = name[start:end]
+        if not 1 <= len(name) <= 20:
+            raise RuleError("玩家名称须为 1 至 20 个字符。")
+        for char in name:
+            code = ord(char)
+            if code < 32 or 127 <= code <= 159 or 0xD800 <= code <= 0xDFFF or code in (0x2028, 0x2029):
+                raise RuleError("玩家名称中包含无效字符。")
+        result.append(name)
+    return result
+
+
 def token_vector_code(counts):
     # Three bits per color distinguish both legal holdings (0..5) and
     # take/return deltas (-3..2). Subtracting two hand codes gives the delta.
     return sum(n << (3 * i) for i, n in enumerate(counts))
 
 
-def new_game(names=("玩家一", "玩家二"), seed=None, revision=1):
+def new_game(names=DEFAULT_NAMES, seed=None, revision=1):
+    names = normalize_player_names(names)
     rng = make_rng(seed)
     decks, market = {}, {}
     for level in (1, 2, 3):

@@ -14,6 +14,15 @@ def _show(game, card_id):
 
 
 class KifuConversionTests(unittest.TestCase):
+    def test_player_names_follow_the_same_rules_even_for_custom_positions(self):
+        game = new_game(seed=42)
+        record = {"schema": RECORD_SCHEMA, "initial": game, "actions": []}
+        game["players"][0]["name"] = "　甲 乙 "
+        self.assertIn("Player0: 甲 乙\n", render_kifu(record))
+        game["players"][0]["name"] = "  "
+        with self.assertRaises(ValueError):
+            render_kifu(record, strict=False)
+
     def test_exports_bga_ids_reveals_separate_reservation_return_and_exact_payment(self):
         game = new_game(seed=42)
         game["nobles"] = ["n00", "n02", "n10"]
@@ -36,8 +45,10 @@ class KifuConversionTests(unittest.TestCase):
         ]
 
         record = {"schema": RECORD_SCHEMA, "initial": game, "actions": actions}
-        text = render_kifu(record)
-        legacy = render_kifu(dict(record, schema=3))
+        with self.assertRaises(ValueError):
+            render_kifu(record)
+        text = render_kifu(record, strict=False)
+        legacy = render_kifu(dict(record, schema=3), strict=False)
         self.assertEqual(
             legacy, text.replace("SourceBuild: Gemulator schema gemulator-record-3", "SourceBuild: Gemulator schema 3")
         )
@@ -58,7 +69,7 @@ class KifuConversionTests(unittest.TestCase):
         separate = [take, {"action": "return_tokens", "tokens": returned}, noble]
         combined = [dict(take, return_tokens=returned), noble]
         record = {"schema": RECORD_SCHEMA, "initial": game}
-        text = render_kifu(dict(record, actions=separate))
-        self.assertEqual(text, render_kifu(dict(record, actions=combined)))
+        text = render_kifu(dict(record, actions=separate), strict=False)
+        self.assertEqual(text, render_kifu(dict(record, actions=combined), strict=False))
         self.assertIn("1. P0 take:WUG/return:RRK\n2. P0 noble:N2\n", text)
         self.assertIn("FinalScores: P0=3 P1=0", text)

@@ -2229,11 +2229,8 @@ $("#replay-range").addEventListener("change", (event) =>
 $("#new-game-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (replay || busy || !state) return;
-  const names = [$("#name-0").value.trim(), $("#name-1").value.trim()];
-  if (names.some((name) => !name || name.length > 20)) {
-    toast("请输入 1 至 20 个字符的玩家名称。", true);
-    return;
-  }
+  // The shared API trims and counts Unicode code points on both backends.
+  const names = [$("#name-0").value, $("#name-1").value];
   busy = true;
   try {
     const mode = $("#game-mode").value;

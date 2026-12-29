@@ -158,7 +158,7 @@ class ReplayTests(HTTPTestCase):
         record = self.server.application.export_session()
         self.assertEqual([action["action"] for action in record["actions"]], ["reserve", "return_tokens"])
         imported = Application()
-        self.assertEqual(imported.restore_session(record)["log"], finished["log"])
+        self.assertEqual(imported.restore_session(record, strict=False)["log"], finished["log"])
         self.assertEqual(imported.store.replay(1)["state"]["current_player"], 1)
         middle = self.client.get("/api/replay?step=1&stage=return").json()
         self.assertEqual((middle["step"], middle["total_steps"], middle["stage"]), (1, 1, "return"))
@@ -168,7 +168,7 @@ class ReplayTests(HTTPTestCase):
         self.assertNotIn("return_tokens", middle["state"]["log"][1]["action"])
         self.assertEqual(imported.store.replay(1, stage="return")["state"]["market"], pending["market"])
         inline = dict(record, actions=[dict(record["actions"][0], return_tokens={"gold": 1})])
-        imported.restore_session(inline)
+        imported.restore_session(inline, strict=False)
         rebuilt = imported.store.replay(1, stage="return")["state"]
         self.assertEqual(rebuilt["market"], pending["market"])
         self.assertEqual(rebuilt["players"], pending["players"])
@@ -315,6 +315,78 @@ class GameRecordTests(HTTPTestCase):
         saved = self.client.get("/api/record/export").json()
         self.assertEqual(saved, dict(self.record, schema="gemulator-record-3"))
 
+    def test_only_explicit_python_fixtures_can_start_midgame(self):
+        app = Application()
+        before = self.server.application.export_session()
+        for change in (
+            lambda b: b.update(turn=3),
+            lambda b: b.update(current_player=1),
+            lambda b: b["players"][1].update(turns=1),
+            lambda b: b.update(idle_takes=1),
+            lambda b: b.update(_pending_take={"red": 2}),
+            lambda b: b.update(take_history=[[0, 0, 0]]),
+            lambda b: b["decks"]["1"].append(b["market"]["1"].pop()),
+            lambda b: give_tokens(b, 1, {"gold": 1}),
+            lambda b: b["players"][0]["cards"].append(b["decks"]["1"].pop()),
+            lambda b: b["players"][1]["reserved"].append(b["decks"]["2"].pop()),
+            lambda b: b["players"][0]["nobles"].append(b["nobles"].pop()),
+        ):
+            saved = dict(deepcopy(self.record), actions=[], strict=False)
+            change(saved["initial"])
+            with self.subTest(initial=saved["initial"]):
+                with self.assertRaises(RequestError):
+                    app.restore_session(saved)
+                response = self.upload(saved)
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(response.json()["detail"], "游玩记录无效：文件格式不受支持、内容不完整，或历史操作与局面不一致。")
+                self.assertEqual(self.server.application.export_session(), before)
+
+        game = new_game(seed=42)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        saved = record(game, [{"action": "reserve", "level": 2}])
+        for invalid in (False, None, 0, "false"):
+            self.assertEqual(self.upload(saved, strict=invalid).status_code, 422)
+        state = app.restore_session(saved, strict=False)
+        self.assertEqual(state["phase"], "return_tokens")
+        with self.assertRaises(RequestError):
+            app.restore_session(dict(saved, actions=[{"action": "buy", "card_id": "invalid"}]), strict=False)
+        self.assertEqual(app.store.read(), state)
+
+    def test_strict_import_validates_the_opening_not_the_last_position(self):
+        saved = public_pass_record()
+        saved["actions"] = saved["actions"][:8] + [{"action": "reserve", "level": 1}]
+        response = self.upload(saved)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["phase"], "return_tokens")
+        self.assertEqual(self.server.application.export_session(resume=False)["actions"], saved["actions"])
+
+    def test_player_names_match_from_creation_to_replay_and_export(self):
+        names = ["\u3000" + "💎" * 20 + " ", "\t甲  乙\xa0"]
+        expected = ["💎" * 20, "甲  乙"]
+        created = self.client.post("/api/new-game", json={"revision": 1, "names": names}).json()
+        for player, name in zip(self.record["initial"]["players"], names, strict=True):
+            player["name"] = name
+        restored = self.upload(self.record).json()
+        replay = self.client.get("/api/replay?step=0").json()["state"]
+        exported = self.client.get("/api/record/export").json()["initial"]
+        for board in (new_game(names), created, restored, replay, exported):
+            self.assertEqual([p["name"] for p in board["players"]], expected)
+        self.assertEqual(replay["log"][0]["message"], f"对局开始，{expected[0]}先手。")
+
+    def test_invalid_player_names_leave_the_table_unchanged(self):
+        before = self.client.get("/api/state").json()
+        for name in (None, 7, "", " \u3000", "💎" * 21, "甲\n乙", "甲\x00乙", chr(0xD800)):
+            self.record["initial"]["players"][1]["name"] = name
+            for path, data in (("new-game", {"names": ["甲", name]}), ("record/import", {"record": self.record})):
+                with self.subTest(path=path, name=name):
+                    response = self.client.post(
+                        "/api/" + path,
+                        body=json.dumps(dict(data, revision=before["revision"])).encode(),
+                        headers={"Content-Type": "application/json"},
+                    )
+                    self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.client.get("/api/state").json(), before)
+
     def test_bad_record_does_not_partially_overwrite_or_cancel_work(self):
         store = self.server.store
         store.reset(["甲", "乙"], 1, controllers=["ai", "ai"], ai_level="standard")
@@ -331,6 +403,8 @@ class GameRecordTests(HTTPTestCase):
             lambda r: r["initial"]["bank"].update(white=99),
             lambda r: r["actions"][0].update(tokens={"gold": 1}),
             lambda r: r["initial"].update(revision=True),
+            lambda r: r["initial"].update(revision=1 << 53),
+            lambda r: r.update(resume={"revision": 1 << 53}),
             lambda r: r["initial"].update(turn=1 << 32),
             lambda r: r["initial"]["players"][1].update(turns=(1 << 32) - 1),
             lambda r: r["initial"].update(idle_takes="0"),
@@ -810,7 +884,7 @@ class ReplayRegressionTests(unittest.TestCase):
         self.assertEqual(act(after, "buy", card_id="c85")["winners"], [1])
 
         app = Application()
-        state = app.restore_session(record(game, controllers=("ai", "ai")))
+        state = app.restore_session(record(game, controllers=("ai", "ai")), strict=False)
         model = UniformModel()
         app.store._model = model
         with patch("gemulator.ai.runtime.search_jobs", return_value=1):
@@ -883,7 +957,7 @@ class ReplayRegressionTests(unittest.TestCase):
         app = Application()
         good = duplicate_record()
         board = good["initial"]
-        app.restore_session(good)
+        app.restore_session(good, strict=False)
         self.assertEqual(_card_mask(("c23", "c23")), _card_mask(("c23",)))
         self.assertNotIn("c07", [m.get("card_id") for m in winning_moves(snapshot(board)).values()])
         first = next(m for m in legal_moves(board) if m.get("card_id") == "c07")
@@ -894,7 +968,7 @@ class ReplayRegressionTests(unittest.TestCase):
         bad["initial"]["players"][1]["public_reserved"].append("c23")
         state = app.store.read()
         with self.assertRaises(RequestError):
-            app.restore_session(bad, revision=state["revision"])
+            app.restore_session(bad, revision=state["revision"], strict=False)
         self.assertEqual(app.store.read(), state)
 
     def test_legacy_missing_public_reserve_is_normalized_and_ai_completes(self):

@@ -3,15 +3,23 @@
 from gemulator.ai import ANALYSIS_LEVEL, SIMULATIONS, Decision
 from gemulator.catalog import CARDS, NOBLES, TOKEN_COLORS
 from gemulator.compat import deepcopy, uuid4
-from gemulator.engine import TARGET_SCORE, RuleError, apply_action, eligible_nobles, score
+from gemulator.engine import (
+    DEFAULT_NAMES,
+    TARGET_SCORE,
+    RuleError,
+    apply_action,
+    eligible_nobles,
+    normalize_player_names,
+    score,
+)
 from gemulator.rules import operation_fields
 from gemulator.storage import DEFAULT_CONTROLLERS, GameStore, StaleStateError
 
 ACTIONS = {"take", "buy", "reserve", "return_tokens", "choose_noble", "pass"}
 RECORD_SCHEMA = "gemulator-record-3"
 _AI_LEVEL_OPTIONS = "、".join(SIMULATIONS)
-# MCTS stores turns in four bytes. Leave the high bit free for replay and search increments.
-_MAX_SAVED_TURN = (1 << 31) - 1
+# Leave room for replay and search increments in four-byte turns and browser revisions.
+_MAX_SAVED_COUNTER = (1 << 31) - 1
 _METHODS = {
     "/api/state": "GET",
     "/api/replay": "GET",
@@ -115,21 +123,23 @@ def _ai_levels(levels):
     return levels
 
 
+def _controllers(controllers):
+    if not isinstance(controllers, list) or len(controllers) != 2 or any(c not in ("human", "ai") for c in controllers):
+        raise RequestError("controllers 必须是两个 human 或 ai 组成的列表。")
+    return controllers
+
+
 def validate_new_game(body):
     _fields(body, {"revision", "names", "seed", "session_id", "controllers", "ai_level", "ai_levels"}, {"revision"})
     _integer(body["revision"], "revision", 1)
     _session(body)
-    names = body.get("names", ["玩家一", "玩家二"])
-    if not isinstance(names, list) or len(names) != 2 or any(not isinstance(name, str) for name in names):
-        raise RequestError("请提供两位玩家的名称。")
-    names = [name.strip() for name in names]
-    if any(not name or len(name) > 20 for name in names):
-        raise RequestError("玩家名称须为 1 至 20 个字符。")
+    try:
+        names = normalize_player_names(body.get("names", DEFAULT_NAMES))
+    except RuleError as error:
+        raise RequestError(str(error)) from None
     if body.get("seed") is not None:
         _integer(body["seed"], "seed")
-    controllers = body.get("controllers", list(DEFAULT_CONTROLLERS))
-    if not isinstance(controllers, list) or len(controllers) != 2 or any(c not in ("human", "ai") for c in controllers):
-        raise RequestError("controllers 必须是两个 human 或 ai 组成的列表。")
+    controllers = _controllers(body.get("controllers", list(DEFAULT_CONTROLLERS)))
     level = body.get("ai_level", "strong")
     if not isinstance(level, str) or level not in SIMULATIONS:
         raise RequestError(f"ai_level 的可选值为 {_AI_LEVEL_OPTIONS}。")
@@ -240,17 +250,17 @@ def record_components(value):
     return initial, actions
 
 
-def _saved_board(board):
-    """Validate private board fields and the two-player component inventory."""
+def _saved_board(board, *, strict=True):
+    """Validate the inventory and require a standard opening unless loading a test position."""
 
     def require(condition):
         if not condition:
             raise ValueError("Invalid saved board")
 
-    require(isinstance(board, dict))
+    require(type(strict) is bool and isinstance(board, dict))
     require(isinstance(board["id"], str) and 0 < len(board["id"]) <= 100)
-    require(type(board["revision"]) is int and board["revision"] >= 1)
-    require(type(board["turn"]) is int and 1 <= board["turn"] <= _MAX_SAVED_TURN)
+    require(type(board["revision"]) is int and 1 <= board["revision"] <= _MAX_SAVED_COUNTER)
+    require(type(board["turn"]) is int and 1 <= board["turn"] <= _MAX_SAVED_COUNTER)
     idle = board.get("idle_takes", 0)
     require(type(idle) is int and 0 <= idle <= board["turn"])
     require(type(board["current_player"]) is int and board["current_player"] in (0, 1))
@@ -267,11 +277,12 @@ def _saved_board(board):
             require(name != "market" or len(row) <= 4)
             cards.extend(row)
     require(isinstance(board["players"], list) and len(board["players"]) == 2)
+    names = normalize_player_names([p["name"] for p in board["players"]])
     holdings = [board["bank"]]
     for index, player in enumerate(board["players"]):
         require(type(player["id"]) is int and player["id"] == index)
-        require(isinstance(player["name"], str) and 1 <= len(player["name"]) <= 20)
-        require(type(player["turns"]) is int and 0 <= player["turns"] <= _MAX_SAVED_TURN)
+        player["name"] = names[index]
+        require(type(player["turns"]) is int and 0 <= player["turns"] <= _MAX_SAVED_COUNTER)
         for name in ("cards", "reserved", "nobles", "public_reserved"):
             require(isinstance(player.get(name, []), list))
         # Older recordings omitted this field when no reservations were public.
@@ -287,10 +298,20 @@ def _saved_board(board):
         require(isinstance(tokens, dict) and set(tokens) == set(TOKEN_COLORS))
         require(all(type(n) is int and n >= 0 for n in tokens.values()))
     require(all(sum(tokens[c] for tokens in holdings) == (5 if c == "gold" else 4) for c in TOKEN_COLORS))
-    # An imported initial state may be a legitimate midgame snapshot. Check
-    # phase invariants rather than requiring an empty, turn-one board.
     actor, phase = board["current_player"], board["phase"]
     counts = [sum(p["tokens"].values()) for p in board["players"]]
+    if strict:
+        require(board["turn"] == 1 and actor == 0 and phase == "action")
+        require(not board["final_round"] and not board["winners"] and not idle)
+        require("_pending_take" not in board and board.get("take_history", []) == [])
+        require(all(len(row) == 4 for row in board["market"].values()))
+        require(not any(counts))
+        for player in board["players"]:
+            require(not player["turns"] and not player["cards"] and not player["reserved"] and not player["nobles"])
+        # Conservation above now fixes the bank, deck sizes and three unclaimed nobles.
+        return
+
+    # Constructed midgame snapshots still have to satisfy the phase invariants.
     require(counts[1 - actor] <= 10)
     if phase == "return_tokens":
         require(10 < counts[actor] <= 13)
@@ -341,7 +362,9 @@ class Application:
             body = _fields(body, {"record", "revision", "session_id"}, {"record", "revision"})
             _integer(body["revision"], "revision", 1)
             _session(body)
-            return self.restore_session(body["record"], revision=body["revision"], session_id=body.get("session_id"))
+            return self.restore_session(
+                body["record"], revision=body["revision"], session_id=body.get("session_id"), strict=True
+            )
         if path == "/api/actions":
             return store.action(validate_action(body))
         if path == "/api/new-game":
@@ -423,25 +446,17 @@ class Application:
             return result
 
     @staticmethod
-    def _restore_incremental(value):
+    def _restore_incremental(value, *, strict=True):
         initial, actions = record_components(value)
         initial.setdefault("id", uuid4().hex)
         initial.setdefault("revision", 1)
+        _saved_board(initial, strict=strict)
         initial["take_history"] = []  # Rebuild repetition counts from played turns only.
-        _saved_board(initial)
-        settings = validate_new_game(
-            {
-                "revision": 1,
-                "names": [p["name"] for p in initial["players"]],
-                "controllers": value["controllers"],
-                "ai_levels": value["ai_levels"],
-            }
-        )
         prepared = GameStore()
         initial["log"] = [{"turn": 1, "player_id": None, "message": f"对局开始，{initial['players'][0]['name']}先手。"}]
         prepared._game = initial
-        prepared._controllers = settings["controllers"]
-        prepared._ai_levels = settings["ai_levels"]
+        prepared._controllers = _controllers(value["controllers"])
+        prepared._ai_levels = _ai_levels(value["ai_levels"])
         prepared._start_history()
         for command in actions:
             if not isinstance(command, dict):
@@ -458,7 +473,7 @@ class Application:
         if not isinstance(resume, dict):
             raise ValueError("Invalid session continuation")
         current_revision = resume.get("revision", prepared._game["revision"])
-        _integer(current_revision, "revision", prepared._game["revision"])
+        _integer(current_revision, "revision", prepared._game["revision"], _MAX_SAVED_COUNTER)
         prepared._game["revision"] = current_revision
         prepared._session_id = resume.get("session_id", prepared._session_id)
         if not isinstance(prepared._session_id, str) or not prepared._session_id:
@@ -468,7 +483,8 @@ class Application:
             raise ValueError("Invalid saved AI control")
         return prepared
 
-    def restore_session(self, value, *, revision=None, session_id=None):
+    def restore_session(self, value, *, revision=None, session_id=None, strict=True):
+        """Only trusted Python callers may opt into a constructed midgame initial state."""
         # Prepare and validate off the current table; commit only after success.
         names = (
             "_game",
@@ -482,7 +498,7 @@ class Application:
             "_turn_ends",
         )
         try:
-            prepared = self._restore_incremental(value)
+            prepared = self._restore_incremental(value, strict=strict)
             prepared.read()
         except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
             raise RequestError("游玩记录无效：文件格式不受支持、内容不完整，或历史操作与局面不一致。") from None

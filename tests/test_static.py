@@ -562,7 +562,7 @@ def _check_purchase(page):
         page.evaluate(
             """async initial => {
             const record = {schema:'gemulator-record-3', initial, actions:[], controllers:['human','ai'], ai_levels:['fast','fast']};
-            const updated = await api('/api/record/import', {method:'POST', body:JSON.stringify({revision:state.revision, record})});
+            const updated = await api('/test/position', {method:'POST', body:JSON.stringify({revision:state.revision, record})});
             acceptState(updated, {handoff:false});
         }""",
             game,
@@ -733,6 +733,17 @@ def _check_game(page, address):
         assert [s.strip() for s in page.locator(f"{select} option").all_text_contents()] == names
     assert page.locator("#ai-toggle-button").inner_text() == "开始自动对局"
 
+    page.locator("#new-game-button").click()
+    submit = page.locator("#new-game-form button[type=submit]")
+    page.locator("#name-0").fill("💎" * 21)
+    submit.click()
+    page.locator("#new-game-dialog .dialog-feedback").wait_for()
+    page.locator("#name-0").fill("　" + "💎" * 20 + " ")
+    page.locator("#name-1").fill(" 甲 乙　")
+    submit.click()
+    page.locator("#new-game-dialog").wait_for(state="hidden", timeout=5000)
+    assert page.evaluate("state.players.map(p => p.name)") == ["💎" * 20, "甲 乙"]
+
     page.evaluate("""async () => {
         globalThis.postGame = (path, body) => Gemulator.request(path, {
             method: 'POST', body: JSON.stringify(body),
@@ -894,6 +905,14 @@ def _check_game(page, address):
         page.locator("#record-export-button").click()
     record = json.loads(downloaded.value.path().read_text(encoding="utf-8"))
     assert record["schema"] == "gemulator-record-3"
+    invalid = dict(record, initial=dict(record["initial"], turn=3), strict=False)
+    before = page.evaluate("liveState.id")
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator("#record-file").set_input_files(
+        {"name": "invalid.json", "mimeType": "application/json", "buffer": json.dumps(invalid).encode()}
+    )
+    page.wait_for_function("!recordInFlight && document.querySelector('#toast').textContent.startsWith('游玩记录无效')")
+    assert page.evaluate("!replay && liveState.id") == before
     page.once("dialog", lambda dialog: dialog.accept())
     page.locator("#record-file").set_input_files(downloaded.value.path())
     page.wait_for_function("replay?.step === 0 && liveState.history_length === 2")
@@ -925,7 +944,7 @@ def _check_game(page, address):
         const s = await Gemulator.getState();
         const actions = [{action:'take',tokens:{white:1,blue:1,green:1}}, {action:'take',tokens:{black:2}}];
         const record = {schema:'gemulator-record-3', initial, actions, controllers:['human','ai'], ai_levels:['strong','strong']};
-        const prepared = await Gemulator.request('/api/record/import', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
+        const prepared = await Gemulator.request('/test/position', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
         acceptState(prepared, {handoff:false});
     }""",
         checkmate_board,
@@ -1017,7 +1036,7 @@ def _check_game(page, address):
     import_full = """async ({initial, actions = []}) => {
         const s = await Gemulator.getState();
         const record = {schema:'gemulator-record-3', initial, actions, controllers:['human','ai'], ai_levels:['standard','standard']};
-        const next = await Gemulator.request('/api/record/import', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
+        const next = await Gemulator.request('/test/position', {method:'POST', body:JSON.stringify({revision:s.revision, record})});
         acceptState(next, {handoff:false});
     }"""
     page.evaluate(import_full, {"initial": full})
@@ -1228,7 +1247,7 @@ def _check_game(page, address):
         const post = (path, body) => Gemulator.request(path, {method:'POST', body:JSON.stringify(body)});
         let s = await Gemulator.getState();
         const record = {schema:'gemulator-record-3', initial, actions:[], controllers:['ai','ai'], ai_levels:['extreme','standard']};
-        s = await post('/api/record/import', {revision:s.revision, record});
+        s = await post('/test/position', {revision:s.revision, record});
         s = await post('/api/ai-step', {revision:s.revision});
         const hardest = s.last_ai[0].stats;
         let selfPlay = await post('/api/new-game', {revision:s.revision, seed:42,
@@ -1291,6 +1310,109 @@ def _check_game(page, address):
     _check_purchase(page)
 
 
+def _check_session_recovery(page):
+    key, record = page.evaluate("""async () => {
+        const current = await Gemulator.getState();
+        const start = await Gemulator.request('/api/new-game', {
+            method:'POST', body:JSON.stringify({revision:current.revision, seed:42})
+        });
+        await Gemulator.request('/api/actions', {
+            method:'POST', body:JSON.stringify({revision:start.revision, player_id:0, action:'reserve', level:2})
+        });
+        const key = Object.keys(sessionStorage).find(k => k.startsWith('gemulator:'));
+        return [key, JSON.parse(sessionStorage.getItem(key))];
+    }""")
+    invalid = dict(record, initial=dict(record["initial"], turn=3))
+    banner = page.locator("#connection-banner")
+
+    def reload_with(raw):
+        page.evaluate("([key, raw]) => sessionStorage.setItem(key, raw)", [key, raw])
+        page.reload()
+        page.wait_for_function("typeof state !== 'undefined' && state && !fetching")
+
+    limit = 2**31 - 1
+    for start, current in (
+        (record["initial"]["revision"], limit),
+        (limit, limit + 1),
+        (limit + 1, limit + 2),
+        (limit + 1, record["resume"]["revision"]),
+    ):
+        saved = dict(record, initial=dict(record["initial"], revision=start), resume=dict(record["resume"], revision=current))
+        reload_with(json.dumps(saved))
+        assert banner.is_hidden()
+        if max(start, current) > limit:
+            saved["initial"]["revision"] = 2
+            saved["resume"]["revision"] = 2 + len(saved["actions"])
+        assert page.evaluate("Gemulator.exportSession()") == saved
+        assert page.evaluate("key => JSON.parse(sessionStorage.getItem(key))", key) == saved
+
+    page.evaluate("""async () => {
+        const s = await Gemulator.getState();
+        await Gemulator.request('/api/ai-control', {method:'POST',
+            body:JSON.stringify({revision:s.revision, ai_levels:['fast','standard']})});
+    }""")
+    page.reload()
+    page.wait_for_function("typeof state !== 'undefined' && state && !fetching")
+    assert page.evaluate("[state.revision, state.history_length, state.ai_levels]") == [4, 1, ["fast", "standard"]]
+
+    for broken in (
+        dict(record, resume=dict(record["resume"], revision=0)),
+        dict(record, resume=dict(record["resume"], revision=limit + 1, ai_running=1)),
+        dict(record, initial=dict(record["initial"], id=""), resume=None),
+        dict(record, actions=[], ai_levels=["fast", "extreme"], resume={"session_id": "", "ai_running": True}),
+    ):
+        reload_with(json.dumps(broken))
+        assert banner.is_hidden()
+        assert page.evaluate("!replay && !state.ai_running")
+        expected = {k: v for k, v in broken.items() if k != "resume"}
+        expected["initial"] = {k: v for k, v in record["initial"].items() if k not in ("id", "revision")}
+        assert page.evaluate("Gemulator.request('/api/record/export')") == expected
+        repaired = page.evaluate("Gemulator.exportSession()")
+        assert page.evaluate("state.history_length") == len(repaired["actions"])
+        assert page.evaluate("key => JSON.parse(sessionStorage.getItem(key))", key) == repaired
+        page.reload()
+        page.wait_for_function("typeof state !== 'undefined' && state && !fetching")
+        assert page.evaluate("Gemulator.exportSession()") == repaired
+
+    for raw, path in (
+        (json.dumps(dict(invalid, resume=dict(record["resume"], revision=limit + 1))), "new-game"),
+        (json.dumps(dict(record, actions=[{"action": "buy", "card_id": "invalid"}], resume={"revision": limit + 1})), "new-game"),
+        ('{"schema":', "record/import"),
+        (json.dumps(dict(record, schema="future")), "new-game"),
+    ):
+        reload_with(raw)
+        assert page.evaluate("key => sessionStorage.getItem(key)", key) == raw
+        assert banner.inner_text() == "上次对局未能自动恢复，点击此处以下载原存档。"
+        assert banner.get_by_role("link").all_text_contents() == ["此处"]
+        with page.expect_download() as download:
+            banner.get_by_role("link", name="此处").click()
+        assert download.value.suggested_filename == "gemulator-original.json"
+        assert download.value.path().read_bytes() == raw.encode("utf-8")
+        page.evaluate("""async invalid => {
+            const post = async (path, body) => Gemulator.request('/api/' + path, {
+                method:'POST', body:JSON.stringify({...body, revision:(await Gemulator.getState()).revision})
+            });
+            await post('ai-control', {ai_levels:['fast','fast']});
+            await post('actions', {player_id:0, action:'take', tokens:{white:2}});
+            try {
+                await post('record/import', {record:invalid});
+                throw Error('Invalid record accepted');
+            } catch (e) {
+                if (e.status !== 422) throw e;
+            }
+        }""", invalid)
+        assert page.evaluate("key => sessionStorage.getItem(key)", key) == raw
+        game_id = page.evaluate("""async ([path, record]) => {
+            const revision = (await Gemulator.getState()).revision;
+            const body = path === 'new-game' ? {revision} : {revision, record};
+            return (await Gemulator.request('/api/' + path, {method:'POST', body:JSON.stringify(body)})).id;
+        }""", [path, record])
+        assert banner.is_hidden()
+        page.reload()
+        page.wait_for_function("typeof state !== 'undefined' && state !== null")
+        assert page.evaluate("state.id") == game_id
+
+
 class StaticSiteTests(unittest.TestCase):
     def test_packet_hides_multiple_blind_reservations_and_deck_order(self):
         game = mixed_reservation_position()
@@ -1351,6 +1473,20 @@ class StaticSiteTests(unittest.TestCase):
 
             def route(request):
                 url = urlsplit(request.request.url)
+                if url.hostname == "127.0.0.1" and url.path.endswith("/worker.py"):
+                    # Only the browser test harness can inject a constructed midgame.
+                    # Keep the normal import and autosave routes on the production code path.
+                    worker = (directory / "worker.py").read_text(encoding="utf-8")
+                    request.fulfill(content_type="text/plain", body=worker + """
+class FixtureApplication(Application):
+    def request(self, path, method="GET", query=None, body=None):
+        if path == "/test/position":
+            return self.restore_session(body["record"], revision=body["revision"], strict=False)
+        return super().request(path, method, query, body)
+
+Application = FixtureApplication
+""")
+                    return
                 if url.hostname == "127.0.0.1" and not url.path.startswith("/api/"):
                     request.continue_()
                 else:
@@ -1363,5 +1499,6 @@ class StaticSiteTests(unittest.TestCase):
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.on("console", lambda message: print(message.text[:350], flush=True) if message.type == "error" else None)
             _check_game(page, f"http://127.0.0.1:{server.server_port}/{directory.name}/")
+            _check_session_recovery(page)
             self.assertEqual(external, [])
             self.assertEqual(errors, [])

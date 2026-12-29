@@ -22,7 +22,9 @@ uv run --no-dev --extra speedup python main.py
 
 记录以增量 JSON 保存开局、玩家设置和每步行动，可在 EXE 和静态版之间互导。新导出的录像使用 `"schema": "gemulator-record-3"`，仍可导入使用整数 `3` 的旧录像。复盘时重新计算行动评分和胜率。文件包含真实牌堆顺序与盲抽卡牌。原生版进度保存在服务内存，静态版进度保存在当前浏览器标签页。
 
-导出的 JSON 可以通过 `scripts/convert_kifu.py` 转换为 Splendor KIFU v1.2 格式。
+导入对局、复盘和静态版自动恢复时，系统先验证 `initial` 是标准开局，再按规则逐步执行 `actions`。录像可以停在任意合法步骤，包括等待退币或选择贵族时。导入失败会保留当前对局。导出的 JSON 可以通过 `scripts/convert_kifu.py` 转换为 Splendor KIFU v1.2 格式。
+
+静态版刷新时会自动恢复上次对局。版本号超限时会自动重建版本号。如果仍然失败，系统会移除会话信息，按普通录像严格校验开局和所有操作。校验通过后直接恢复对局并重新保存，保留玩家、AI 强度和对局进度，自动对局默认暂停。如果仍无法恢复，静态版会保留原存档并暂停自动保存。点击页面顶部提示中的「此处」可下载未经修改的原存档。临时游玩时请在刷新前手动导出记录。成功新建对局或导入记录并写入存档后，自动保存才会恢复。
 
 ## 打包
 
@@ -277,11 +279,13 @@ AI 从当前行动方视角先做一步必胜检查。先手触发终局后，�
 | `GET /api/replay` | `step` 从 `0` 开始，可选 `viewer`、`game_id`、`session_id`。传入 `stage=return` 查看该编号预留后、归还前的局面 |
 | `GET /api/replay-analysis` | 接受 `step`、`viewer`、`game_id`、`session_id`、`level`、`request_id`，`mode` 默认为 `actions`。返回 `root_value`、`win_rate`、`actions`、`recommendation`、`alternatives`、`actual_operation` 和 `checkmate.attack`。动作结果包含 `q`、`win_probability` 和 `visits`。预留并退币时，`actual_operation.opening` 给出翻牌前的实战预留评分，`return_decision` 给出翻牌后的实战退法、AI 推荐与备选、当前胜率和可见的新牌。预留目标的模拟退法列在 `actions[].return_options`，实战翻牌后的独立搜索结果列在顶层 `return_options`，模拟次数见 `stats.return_simulations` |
 | `POST /api/actions` | `revision`、`player_id`、`action`，以及行动所需的 `tokens`、`card_id`、`level`、`payment`、`noble_id` 或 `return_tokens` |
-| `POST /api/new-game` | `revision`，可选 `names`、`controllers`、`seed`、`ai_levels`。`null` 或省略种子时使用系统随机源 |
+| `POST /api/new-game` | `revision`，可选 `names`、`controllers`、`seed`、`ai_levels`。`names` 按先后手提供两个字符串，与录像导入一致，去掉首尾空白后各为 1 至 20 个 Unicode 码点，名称内不允许换行、控制字符或孤立代理码点。`null` 或省略种子时使用系统随机源 |
 | `POST /api/ai-step` | `revision`，可选 `automatic`（仅在自动对局启用后落子） |
 | `POST /api/ai-control` | `revision`，以及 `running` 或按席位排列的 `ai_levels` |
 | `POST /api/replay-analysis-cancel` | `step`、`viewer`、`level`、`game_id`、`session_id`，可选 `request_id` |
 | `GET /api/record/export` | 返回可导入的增量 JSON |
-| `POST /api/record/import` | `revision`、`record` |
+| `POST /api/record/import` | `revision`、`record`，始终严格校验开局 |
 
 修改局面的请求可带 `session_id`，用于拒绝服务重启前的操作。`revision` 使用当前 `/api/state` 返回的版本。结束后的状态通过 `result_message` 返回结果文案。
+
+Python 的 `Application.restore_session(record)` 和 `render_kifu(record)` 默认使用 `strict=True`。测试人工构造的中盘时可显式传入 `strict=False`，仍会检查组件总量、回合阶段和后续动作是否合法。网页和 HTTP 接口不提供关闭校验的选项。

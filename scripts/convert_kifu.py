@@ -125,21 +125,20 @@ def _replay(game, actions):
     return moves, game
 
 
-def render_kifu(record, *, date=None, source_sha256=None):
+def render_kifu(record, *, date=None, source_sha256=None, strict=True):
     """Replay a Gemulator export and render its opening, moves and result."""
     initial, actions = record_components(record)
     initial["log"] = []
     initial.setdefault("id", "gemulator-kifu")
     initial.setdefault("revision", 1)
-    _saved_board(initial)
+    _saved_board(initial, strict=strict)
     if initial["phase"] == "choose_noble":
         raise ValueError("KIFU 初始局面无法表示待选贵族，请从更早的局面导出。")
 
     moves, final = _replay(initial, actions)
     headers = ["Format: Splendor KIFU v1.2", "Players: 2"]
     for seat, player in enumerate(initial["players"]):
-        name = " ".join(player["name"].splitlines())
-        headers.append(f"Player{seat}: {name}")
+        headers.append(f"Player{seat}: {player['name']}")
     if date is not None:
         headers.append(f"Date: {date.isoformat(timespec='seconds')}")
     headers.append("Event: Gemulator")
