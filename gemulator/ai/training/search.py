@@ -161,8 +161,8 @@ class _Chance:
         self.visits = 0
 
 
-class WideningMCTSSearch(MCTSSearch):
-    """Extend ordinary play with offline draw sampling only."""
+class OfflineMCTSSearch(MCTSSearch):
+    """Use play's selection and terminal rules with optional offline draw widening."""
 
     @staticmethod
     def validate_settings(settings):
@@ -248,7 +248,7 @@ class WideningMCTSSearch(MCTSSearch):
         return True
 
 
-class TrainingMCTSSearch(WideningMCTSSearch):
+class TrainingMCTSSearch(OfflineMCTSSearch):
     """Reuse the same tree and PUCT while extending offline search policies.
 
     selfplay=False retains the evaluation arena's full budget, independent root

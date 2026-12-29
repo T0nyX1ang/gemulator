@@ -87,13 +87,10 @@ def main(argv=None):
     )
     arena.add_argument("--student-simulations", type=_positive, help="Override the student's simulation budget")
     arena.add_argument(
-        "--arena-mode",
-        choices=("mcts", "full"),
-        default="full",
-        help="Strict win proofs and MCTS (default), or MCTS only",
+        "--disable-checkmate", dest="enable_checkmate", action="store_false", help="Skip forced win checks and use MCTS alone"
     )
     arena.add_argument("--leaf-batch-size", type=_positive, help="Set the native MCTS leaf batch size")
-    arena.add_argument("--chance-alpha", type=float, help="Draw widening exponent for both arena modes (0 to 1, default 0)")
+    arena.add_argument("--chance-alpha", type=float, help="Draw widening exponent for local models (0 to 1, default 0)")
     arena.add_argument("--prior-temperature", type=float, help="Student root prior temperature (positive, 1 disables)")
     arena.add_argument("--dirichlet-alpha", type=float, help="Student root Dirichlet concentration (default 0.3)")
     arena.add_argument("--dirichlet-epsilon", type=float, help="Student root Dirichlet fraction (0 to 1, default 0)")

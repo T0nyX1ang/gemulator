@@ -43,16 +43,16 @@ from gemulator.ai.mcts.search import (
     _root_priors,
 )
 from gemulator.ai.runtime import _ratings, _replay_alternatives
-from gemulator.ai.training.arena import ArenaMappingError, _adapter_policy, _full_decision, _init_arena, arena
+from gemulator.ai.training.arena import ArenaMappingError, _adapter_policy, _arena_decision, _init_arena, arena
 from gemulator.ai.training.arena import _play as play_arena
 from gemulator.ai.training.data import _collect_games, _Focus, collect, example_counts, iter_examples
 from gemulator.ai.training.evolve import _play, _promoted
 from gemulator.ai.training.files import run_checkpoint
 from gemulator.ai.training.search import (
+    OfflineMCTSSearch,
     SeedStream,
     TrainingMCTSSearch,
     TrainingSearchSettings,
-    WideningMCTSSearch,
     _training_root_priors,
     _upgrade_training_priors,
     run_seed,
@@ -1616,7 +1616,7 @@ class EntityTests(unittest.TestCase):
             ):
                 result = arena(args)
             self.assertEqual(result["student_sha256"], result["reference_sha256"])
-            self.assertEqual((result["arena_mode"], result["chance_alpha"]), ("full", 0))
+            self.assertEqual((result["enable_checkmate"], result["chance_alpha"]), (True, 0))
             args.checkpoint = None
             with self.assertRaisesRegex(ValueError, "--checkpoint"):
                 arena(args)
@@ -1629,8 +1629,8 @@ class EntityTests(unittest.TestCase):
             patch("gemulator.ai.mcts.search._root_priors", wraps=_root_priors) as transform,
             patch("gemulator.ai.mcts.search._root_noise_rng", wraps=_root_noise_rng) as rng,
         ):
-            for mode in ("mcts", "full"):
-                _init_arena("student", "reference", None, [], 8, 8, settings, False, mode)
+            for enabled in (False, True):
+                _init_arena("student", "reference", None, [], 8, 8, settings, False, enabled)
                 for seat in (0, 1):
                     transform.reset_mock()
                     rng.reset_mock()
@@ -1641,23 +1641,24 @@ class EntityTests(unittest.TestCase):
                     self.assertEqual((config.prior_temperature, config.dirichlet_epsilon), (1.1, 0.1))
                     self.assertEqual(rng.call_args.args[1]["current_player"], seat)
                     self.assertEqual(rng.call_args.args[3], 42)
-            _init_arena("student", "reference", None, [], 8, 8, settings, True, "mcts")
+            _init_arena("student", "reference", None, [], 8, 8, settings, True)
             transform.reset_mock()
             play_arena(("reference", 42, 0))
             transform.assert_not_called()
 
-    def test_arena_cli_defaults_to_full_with_optional_widening(self):
+    def test_arena_cli_defaults_to_checkmate_with_optional_widening(self):
         with patch("gemulator.ai.training.arena.arena") as run:
-            for options, mode, alpha in (
-                ([], "full", None),
-                (["--chance-alpha", "0.35"], "full", 0.35),
-                (["--arena-mode", "mcts", "--chance-alpha", "0.5"], "mcts", 0.5),
+            for options, enabled, alpha in (
+                ([], True, None),
+                (["--chance-alpha", "0.35"], True, 0.35),
+                (["--disable-checkmate"], False, None),
+                (["--disable-checkmate", "--chance-alpha", "0.5"], False, 0.5),
             ):
                 self.assertEqual(train_main(["arena", "--run", "unused", *options]), 0)
                 args = run.call_args.args[0]
-                self.assertEqual((args.arena_mode, args.chance_alpha), (mode, alpha))
+                self.assertEqual((args.enable_checkmate, args.chance_alpha), (enabled, alpha))
 
-    def test_full_arena_widens_only_when_proof_needs_search(self):
+    def test_arena_widens_only_when_proof_needs_search(self):
         game = new_game(seed=42)
         moves = legal_moves(game)
         wins = {i: move for i, move in enumerate(moves) if move.get("level") in (1, 2)}
@@ -1671,39 +1672,62 @@ class EntityTests(unittest.TestCase):
         trees = []
 
         def make_tree(*args, **kwargs):
-            tree = WideningMCTSSearch(*args, **kwargs)
+            tree = OfflineMCTSSearch(*args, **kwargs)
             trees.append(tree)
             return tree
 
         with (
             patch("gemulator.ai.runtime.tactics_steps", proof),
-            patch("gemulator.ai.training.arena.WideningMCTSSearch", make_tree),
+            patch("gemulator.ai.training.arena.OfflineMCTSSearch", make_tree),
         ):
-            decision = _full_decision(snapshot(game), _BatchModel(), settings, 42)
+            decision = _arena_decision(snapshot(game), _BatchModel(), settings, 42, checkmate=True)
             self.assertIn(decision.action, wins.values())
             self.assertTrue(decision.stats["forced_win"])
             self.assertEqual(decision.stats["simulations"], 64)
             self.assertGreater(len(trees[0]._root.children), 2)
             wins.popitem()
-            decision = _full_decision(snapshot(game), _BatchModel(), settings, 42)
+            decision = _arena_decision(snapshot(game), _BatchModel(), settings, 42, checkmate=True)
             self.assertEqual(decision.stats["simulations"], 0)
             self.assertEqual(len(trees), 1)
+            decision = _arena_decision(snapshot(game), _BatchModel(), settings, 42, checkmate=False)
+            self.assertEqual(decision.stats["simulations"], 64)
+            self.assertFalse(decision.stats.get("forced_win"))
+            self.assertEqual(len(trees), 2)
 
-    def test_full_arena_uses_live_search_and_seat_budgets(self):
-        settings = TrainingSearchSettings(
-            max_turns=2, leaf_batch_size=2, chance_alpha=0, prior_temperature=1.0, dirichlet_epsilon=0.0
-        )
-        with (
-            patch("gemulator.ai.training.arena._arena", None),
-            patch("gemulator.ai.training.arena.load_model", side_effect=[_FixedModel(), _FixedModel()]),
-            patch("gemulator.ai.runtime.tactics_steps", wraps=tactics_steps) as probe,
-        ):
-            _init_arena("student", "reference", None, [], 7, 11, settings, False)
-            result = play_arena(("reference", 42, 1))
-        self.assertEqual(probe.call_count, 2)
-        self.assertEqual(result["native_simulations"], [11, 7])
-        self.assertTrue(result["turn_cap"])
-        self.assertEqual([row["mcts"] for row in result["decision_methods"]], [1, 1])
+    def test_standalone_arena_checkmate_only_affects_proofs(self):
+        original = OfflineMCTSSearch.search
+        traces = []
+
+        def trace(tree, *args, **kwargs):
+            self.assertIs(type(tree), OfflineMCTSSearch)
+            result = original(tree, *args, **kwargs)
+            traces.append((result.decision.action, tree._root.visits, tree._root.edge_q))
+            return result
+
+        for alpha in (0, 0.35):
+            settings = TrainingSearchSettings(
+                max_turns=4, leaf_batch_size=2, chance_alpha=alpha, prior_temperature=1.0, dirichlet_epsilon=0.0
+            )
+            runs = []
+            for enabled in (True, False):
+                traces = []
+                with (
+                    self.subTest(enable_checkmate=enabled, alpha=alpha),
+                    patch("gemulator.ai.training.arena._arena", None),
+                    patch("gemulator.ai.training.arena.load_model", side_effect=[_BatchModel(), _BatchModel()]) as load,
+                    patch("gemulator.ai.runtime.tactics_steps", wraps=tactics_steps) as probe,
+                    patch.object(OfflineMCTSSearch, "search", trace),
+                ):
+                    _init_arena("student", "reference", None, [], 7, 11, settings, False, enabled)
+                    result = play_arena(("reference", 42, 1))
+                    self.assertEqual(probe.call_count, 4 if enabled else 0)
+                    self.assertTrue(all(call.kwargs["cache_batches"] for call in load.call_args_list))
+                    self.assertEqual(result["native_simulations"], [22, 14])
+                    self.assertTrue(result["turn_cap"])
+                    self.assertEqual([row["mcts"] for row in result["decision_methods"]], [2, 2])
+                    self.assertEqual(len(traces), 4)
+                runs.append(traces)
+            self.assertEqual(*runs)
 
     def test_arena_resume_only_replays_missing_cases(self):
         def play(case):
@@ -1724,7 +1748,7 @@ class EntityTests(unittest.TestCase):
                 pairs=2,
                 seed=543,
                 simulations=20,
-                arena_mode="mcts",
+                enable_checkmate=False,
                 student_simulations=None,
                 leaf_batch_size=1,
                 threads=2,
@@ -1745,7 +1769,7 @@ class EntityTests(unittest.TestCase):
                 )
                 progress = result.with_suffix(".partial.json")
                 legacy = dict(original, games=original["games"][:2])
-                self.assertEqual(legacy.pop("arena_mode"), "mcts")
+                self.assertFalse(legacy.pop("enable_checkmate"))
                 self.assertEqual(legacy.pop("chance_alpha"), 0.0)
                 legacy.pop("leaf_batch_size")
                 self.assertEqual(legacy["prior_temperature"], 1.0)
@@ -1779,21 +1803,30 @@ class EntityTests(unittest.TestCase):
                 self.assertEqual(worker.call_count, 2)
                 self.assertEqual(json.loads(result.read_text(encoding="utf-8")), original)
                 self.assertFalse(progress.exists())
-                args.arena_mode = "full"
-                full = run / "arena-reference-20-full.json"
-                full.write_text(result.read_text(encoding="utf-8"), encoding="utf-8")
+                args.enable_checkmate = True
+                checked = run / "arena-reference-20-checkmate.json"
+                checked.write_text(result.read_text(encoding="utf-8"), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "settings must match"):
                     arena(args)
-                # Full runs created with different proof rules cannot share results.
-                previous = dict(json.loads(full.read_text(encoding="utf-8")), arena_mode="full")
-                full.write_text(json.dumps(previous), encoding="utf-8")
+                checked.unlink()
+                previous = dict(original, arena_mode="full")
+                del previous["enable_checkmate"]
+                old_progress = run / "arena-reference-20-full.partial.json"
+                old_progress.write_text(json.dumps(previous), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "settings must match"):
                     arena(args)
+                previous["checkmate_mode"] = "strict"
+                old_progress.write_text(json.dumps(previous), encoding="utf-8")
+                worker.reset_mock()
+                self.assertTrue(arena(args)["enable_checkmate"])
+                worker.assert_not_called()
                 args.resume = False
                 args.chance_alpha = 0.35
                 arena(args)
-                report = json.loads(full.read_text(encoding="utf-8"))
-                self.assertEqual((report["checkmate_mode"], report["chance_alpha"]), ("strict", 0.35))
+                report = json.loads(checked.read_text(encoding="utf-8"))
+                self.assertEqual((report["enable_checkmate"], report["chance_alpha"]), (True, 0.35))
+                self.assertNotIn("arena_mode", report)
+                self.assertNotIn("checkmate_mode", report)
                 args.resume = True
                 args.chance_alpha = 0
                 with self.assertRaisesRegex(ValueError, "settings must match"):

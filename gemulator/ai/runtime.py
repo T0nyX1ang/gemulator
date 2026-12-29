@@ -104,10 +104,12 @@ def choose_action_steps(view, level="strong", *, model=None, cancelled=None, job
     return (yield from _decision_steps(view, level, make_tree, cancelled, jobs, opening_seed))
 
 
-def _decision_steps(view, level, make_tree, cancelled, jobs, opening_seed):
-    """Use the same strict proof and tie-breaking rules for play and full arena."""
+def _decision_steps(view, level, make_tree, cancelled, jobs, opening_seed, *, checkmate=True):
+    """Share the play decision path. Only pure MCTS evaluation skips the proof."""
     started = perf_counter()
-    decision, attack = yield from _tactical_decision_steps(view, level, make_tree, cancelled, jobs)
+    decision, attack = None, {}
+    if checkmate:
+        decision, attack = yield from _tactical_decision_steps(view, level, make_tree, cancelled, jobs)
     if decision is None:
         tree = make_tree()
         decision = tree.search(view, cancelled=cancelled, opening_seed=opening_seed).decision
