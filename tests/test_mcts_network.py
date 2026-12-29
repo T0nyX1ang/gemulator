@@ -46,7 +46,7 @@ from gemulator.ai.runtime import _ratings, _replay_alternatives
 from gemulator.ai.training.arena import ArenaMappingError, _adapter_policy, _arena_decision, _init_arena, arena
 from gemulator.ai.training.arena import _play as play_arena
 from gemulator.ai.training.data import _collect_games, _Focus, collect, example_counts, iter_examples
-from gemulator.ai.training.evolve import _play, _promoted
+from gemulator.ai.training.evolve import _evaluate, _play, _promoted
 from gemulator.ai.training.files import run_checkpoint
 from gemulator.ai.training.search import (
     SeedStream,
@@ -1454,6 +1454,30 @@ class EntityTests(unittest.TestCase):
         self.assertFalse(_promoted({"wins": 6, "losses": 5, "draws": 0}, 0.60))
         self.assertFalse(_promoted({"wins": 0, "losses": 0, "draws": 30}, 0.60))
 
+    def test_evolution_resume_checks_run_fields_without_a_version_tag(self):
+        with TemporaryDirectory() as directory, patch("gemulator.ai.training.evolve.load_numpy"), patch("builtins.print"):
+            run = Path(directory)
+            path = run / "run.json"
+            checkpoint = run / "initial.json.gz"
+            checkpoint.write_bytes(b"checkpoint")
+            state = {
+                "seed": 0,
+                "champion": checkpoint.name,
+                "training": {"stop_after_failures": 3},
+                "search": asdict(TrainingSearchSettings()),
+                "history": [{"iteration": 1}],
+                "consecutive_failures": 0,
+            }
+            argv = ["evolve", "--run", directory, "--resume"]
+            for saved in (state, dict(state, schema="entity-evolution-1")):
+                path.write_text(json.dumps(saved), encoding="utf-8")
+                self.assertEqual(train_main(argv), 0)
+                restored = json.loads(path.read_text(encoding="utf-8"))
+                self.assertNotIn("schema", restored)
+                self.assertEqual(restored["history"], state["history"])
+            path.write_text(json.dumps({"seed": 0, "history": []}), encoding="utf-8")
+            self.assertEqual(train_main(argv), 1)
+
     def test_training_streams_use_distinct_reproducible_integer_seeds(self):
         seed = run_seed(None)
         self.assertIs(type(seed), int)
@@ -1564,35 +1588,75 @@ class EntityTests(unittest.TestCase):
             sample.assert_called_once()
             self.assertEqual(sample.call_args.args[1], _distribution(tree._root.counts(tree.root.choices), 0.5))
 
-    def test_evolution_arena_always_uses_greedy_selection_including_returns(self):
+    def test_evolution_arena_uses_live_settings_and_fresh_trees_including_returns(self):
         game = new_game(seed=42)
         give_tokens(game, 0, dict.fromkeys(COLORS, 2))
         original = TrainingMCTSSearch.search
         seen = []
+        trees = []
 
         def trace(tree, view, **kwargs):
             self.assertIs(type(tree), TrainingMCTSSearch)
-            self.assertEqual(tree.settings.max_turns, 2)
+            self.assertEqual(tree.settings.as_play(), SearchSettings(simulations=8))
+            self.assertEqual(tree.settings.max_turns, 0)
+            self.assertEqual(tree.settings.chance_alpha, 0)
+            self.assertFalse(tree.settings.forced_playouts)
+            self.assertNotIn(tree, trees)
+            trees.append(tree)
             seen.append(view["phase"])
             result = original(tree, view, **kwargs)
-            if len(seen) == 1:
+            if view["turn"] == 1 and view["phase"] == "action":
                 result.decision.action = {"action": "reserve", "level": 2, "player_id": 0}
             return result
 
-        settings = TrainingSearchSettings(max_turns=2, full_probability=0, temperature_start=5, temperature_end=5)
+        settings = TrainingSearchSettings(
+            simulations=8, max_turns=2, full_probability=0, cpuct=2, worlds=1, chance_alpha=1, leaf_batch_size=1
+        )
         with (
+            TemporaryDirectory() as directory,
+            patch("gemulator.ai.training.arena.process_workers", ThreadPoolExecutor),
             patch("gemulator.ai.training.arena._arena", None),
             patch("gemulator.ai.training.arena.new_game", return_value=game),
-            patch("gemulator.ai.training.arena.load_model", return_value=_FixedModel()),
+            patch("gemulator.ai.training.arena.load_model", return_value=_FixedModel()) as load,
+            patch("gemulator.ai.runtime.tactics_steps", wraps=tactics_steps) as probe,
             patch.object(TrainingMCTSSearch, "search", trace),
             patch.object(TrainingSearchSettings, "selfplay_temperature", side_effect=AssertionError("unexpected sampling")),
             patch.object(MCTSSearch, "_choose_root", autospec=True, side_effect=MCTSSearch._choose_root) as greedy,
+            patch("builtins.print"),
         ):
-            _init_arena("student", "reference", None, [], 8, 8, settings, True)
-            result = play_arena(("reference", 42, 0))
-        self.assertEqual(seen, ["action", "return_tokens", "action"])
-        self.assertEqual(greedy.call_count, 3)
-        self.assertEqual(result["native_simulations"], [16, 8])
+            run = Path(directory)
+            checkpoint = run / "model"
+            checkpoint.write_bytes(b"checkpoint")
+            _evaluate(run, checkpoint, checkpoint, 2, settings, 42, 1)
+            report = json.loads((run / "arena-reference-8-checkmate.json").read_text(encoding="utf-8"))
+        self.assertTrue(report["enable_checkmate"])
+        self.assertEqual(load.call_count, 2)
+        self.assertTrue(all(call.kwargs["cache_batches"] for call in load.call_args_list))
+        self.assertEqual(seen, ["action", "return_tokens", "action"] * 2)
+        self.assertEqual(probe.call_count, 6)
+        self.assertEqual(greedy.call_count, 6)
+        for result in report["games"]:
+            self.assertEqual(result["native_simulations"], [16, 8])
+            self.assertTrue(result["turn_cap"])
+
+    def test_arena_matches_live_decisions_including_forced_wins(self):
+        win = late_game()
+        win["decks"]["1"].remove("c23")
+        win["players"][1]["reserved"].append("c23")
+        win = act(win, "take", tokens={"white": 2})
+        live = SearchSettings(simulations=32)
+        settings = TrainingSearchSettings(**asdict(live), chance_alpha=0, max_turns=0, forced_playouts=False)
+        for game in (new_game(seed=42), mixed_reservation_position(), win):
+            view = snapshot(game)
+            with self.subTest(phase=view["phase"], turn=view["turn"]):
+                expected = choose_action(view, "standard", model=_BatchModel(), search_settings=live)
+                actual = _arena_decision(view, _BatchModel(), settings, 42, checkmate=True)
+                self.assertEqual(actual.action, expected.action)
+                for key in ("method", "simulations", "value", "selected_visits", "checkmate_depth"):
+                    self.assertEqual(actual.stats.get(key), expected.stats.get(key))
+                if game is win:
+                    self.assertTrue(actual.stats["forced_win"])
+                    self.assertEqual(actual.stats["simulations"], 0)
 
     def test_arena_checkpoint_ambiguity_requires_explicit_choice(self):
         with TemporaryDirectory() as directory:
@@ -1645,7 +1709,7 @@ class EntityTests(unittest.TestCase):
             patch("gemulator.ai.mcts.search._root_noise_rng", wraps=_root_noise_rng) as rng,
         ):
             for enabled in (False, True):
-                _init_arena("student", "reference", None, [], 8, 8, settings, False, enabled)
+                _init_arena("student", "reference", None, [], 8, 8, settings, enabled)
                 for seat in (0, 1):
                     transform.reset_mock()
                     rng.reset_mock()
@@ -1656,10 +1720,6 @@ class EntityTests(unittest.TestCase):
                     self.assertEqual((config.prior_temperature, config.dirichlet_epsilon), (1.1, 0.1))
                     self.assertEqual(rng.call_args.args[1]["current_player"], seat)
                     self.assertEqual(rng.call_args.args[3], 42)
-            _init_arena("student", "reference", None, [], 8, 8, settings, True)
-            transform.reset_mock()
-            play_arena(("reference", 42, 0))
-            transform.assert_not_called()
 
     def test_arena_cli_defaults_to_checkmate_with_optional_widening(self):
         with patch("gemulator.ai.training.arena.arena") as run:
@@ -1734,7 +1794,7 @@ class EntityTests(unittest.TestCase):
                     patch("gemulator.ai.runtime.tactics_steps", wraps=tactics_steps) as probe,
                     patch.object(TrainingMCTSSearch, "search", trace),
                 ):
-                    _init_arena("student", "reference", None, [], 7, 11, settings, False, enabled)
+                    _init_arena("student", "reference", None, [], 7, 11, settings, enabled)
                     result = play_arena(("reference", 42, 1))
                     self.assertEqual(probe.call_count, 4 if enabled else 0)
                     self.assertTrue(all(call.kwargs["cache_batches"] for call in load.call_args_list))
@@ -1852,19 +1912,23 @@ class EntityTests(unittest.TestCase):
                 self.assertEqual(arena(args)["chance_alpha"], 0.35)
                 worker.assert_not_called()
 
-                # Only a legacy greedy evaluation can keep its games in the current round.
-                args.enable_checkmate = False
-                args.resume = False
+                # An old pure-MCTS round must never contribute games to a live evaluation.
+                evaluation = run / "round-0001" / "arena"
+                evaluation.mkdir(parents=True)
+                old = evaluation / result.with_suffix(".partial.json").name
+                old.write_text(json.dumps(legacy), encoding="utf-8")
                 settings = TrainingSearchSettings(simulations=20)
-                evaluation = arena(args, search_settings=settings)
-                args.resume = True
-                for turns, expected in ((0, 2), (-1, 4), (3, 4)):
-                    previous = dict(evaluation, games=evaluation["games"][:2])
-                    previous["search"] = dict(evaluation["search"], arena_temperature_turns=turns)
-                    progress.write_text(json.dumps(previous), encoding="utf-8")
-                    worker.reset_mock()
-                    self.assertEqual(arena(args, search_settings=settings), evaluation)
-                    self.assertEqual(worker.call_count, expected)
+                worker.reset_mock()
+                totals = _evaluate(evaluation, checkpoint, checkpoint, 4, settings, 543, 1)
+                self.assertEqual(worker.call_count, 4)
+                self.assertEqual(json.loads(old.read_text(encoding="utf-8")), legacy)
+                current = evaluation / checked.name
+                partial = json.loads(current.read_text(encoding="utf-8"))
+                partial["games"] = partial["games"][:2]
+                current.with_suffix(".partial.json").write_text(json.dumps(partial), encoding="utf-8")
+                worker.reset_mock()
+                self.assertEqual(_evaluate(evaluation, checkpoint, checkpoint, 4, settings, 543, 1), totals)
+                self.assertEqual(worker.call_count, 2)
 
     def test_collect_resume_keeps_completed_groups_and_random_seed(self):
         for stages in (("all",), ("early", "mid", "late")):

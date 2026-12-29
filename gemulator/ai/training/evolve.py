@@ -14,6 +14,7 @@ from gemulator.ai.backend.numpy.inference import load_numpy
 from gemulator.ai.mcts.action_ids import noble_slots
 from gemulator.ai.mcts.board import encode_entity_board, noble_entities
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, state_bytes
+from gemulator.ai.mcts.search import SearchSettings
 from gemulator.ai.training.arena import arena
 from gemulator.ai.training.files import (
     _replace_with_retry,
@@ -37,7 +38,6 @@ from gemulator.compat import asdict, make_rng
 from gemulator.engine import new_game, snapshot
 from gemulator.rules import advance
 
-SCHEMA = "entity-evolution-1"
 _worker = None
 
 
@@ -87,7 +87,9 @@ def add_arguments(parser, positive):
         "history_iterations": "Recent rounds retained for fitting",
         "max_examples": "Maximum training samples from those rounds",
         "q_weight": "Relative weight of the MCTS root value to the game outcome",
-        "arena_games": "Paired arena game count; zero promotes without an arena",
+        "arena_games": "Paired games under live play rules; zero promotes without an arena",
+        "simulations": "Full simulation budget for self-play and champion evaluation",
+        "max_turns": "Self-play turn limit and outer game limit for champion evaluation",
         "update_threshold": "Required win rate among decisive arena games",
         "stop_after_failures": "Consecutive rejections before stopping (changeable on resume); zero disables",
     }
@@ -96,6 +98,8 @@ def add_arguments(parser, positive):
             flag = "--" + key.replace("_", "-")
             options = {"action": BooleanOptionalAction} if isinstance(default, bool) else {"type": type(default)}
             label = helps.get(key, key.replace("_", " ").capitalize())
+            if isinstance(defaults, TrainingSearchSettings) and key not in helps:
+                label = f"Self-play only: {label}"
             parser.add_argument(flag, **options, help=f"{label} (new run default: {default})")
 
 
@@ -217,6 +221,32 @@ def _round_path(run, index):
     return run / f"round-{index:04d}"
 
 
+def _evaluate(run, candidate, champion, games, search, seed, jobs):
+    # Resume only live-policy matches. A pre-migration MCTS-only arena stays untouched.
+    result = run / f"arena-reference-{search.simulations}-checkmate.json"
+    live = SearchSettings(simulations=search.simulations)
+    report = arena(
+        SimpleNamespace(
+            run=run,
+            checkpoint=candidate,
+            reference=champion,
+            opponent="reference",
+            adapter=None,
+            adapter_arg=[],
+            pairs=games // 2,
+            student_simulations=None,
+            seed=seed,
+            threads=jobs,
+            resume=result.is_file() or result.with_suffix(".partial.json").is_file(),
+            enable_checkmate=True,
+            chance_alpha=0.0,
+            max_turns=search.max_turns,
+            **asdict(live),
+        )
+    )
+    return report["totals"]["reference"]
+
+
 def evolve(args):
     load_numpy(threads=1)
     run = args.run.resolve()
@@ -230,8 +260,17 @@ def _evolve(args, run):
     state = None
     if args.resume:
         state = json.loads(state_path.read_text(encoding="utf-8"))
-        if state.get("schema") != SCHEMA:
-            raise ValueError(f"Expected a {SCHEMA} run.")
+        if (
+            not isinstance(state, dict)
+            or type(state.get("seed")) is not int
+            or not isinstance(state.get("training"), dict)
+            or not isinstance(state.get("search"), dict)
+            or not isinstance(state.get("champion"), str)
+            or not isinstance(state.get("history"), list)
+            or type(state.get("consecutive_failures")) is not int
+        ):
+            raise ValueError("Invalid evolution state in run.json.")
+        state.pop("schema", None)
         if args.initial is not None or (args.seed is not None and args.seed != state["seed"]):
             raise ValueError("Resume uses the saved initial checkpoint and run seed.")
         state["search"].setdefault("leaf_batch_size", 1)
@@ -253,7 +292,6 @@ def _evolve(args, run):
         atomic_write_bytes(run / initial_name, state_bytes(initial.to_dict(), file_format=file_format))
         seed = run_seed(args.seed)
         state = {
-            "schema": SCHEMA,
             "seed": seed,
             "training": asdict(training),
             "search": asdict(search),
@@ -312,26 +350,15 @@ def _evolve(args, run):
             )
         totals = None
         if training.arena_games:
-            arena_run = directory / "arena"
-            resume = any(arena_run.glob("arena-reference-*.json"))
-            report = arena(
-                SimpleNamespace(
-                    run=arena_run,
-                    checkpoint=candidate,
-                    reference=champion,
-                    opponent="reference",
-                    adapter=None,
-                    adapter_arg=[],
-                    pairs=training.arena_games // 2,
-                    simulations=search.simulations,
-                    student_simulations=None,
-                    seed=SeedStream.ROUND_ARENA.derive(state["seed"], index),
-                    threads=args.jobs,
-                    resume=resume,
-                ),
-                search_settings=search,
+            totals = _evaluate(
+                directory / "arena",
+                candidate,
+                champion,
+                training.arena_games,
+                search,
+                SeedStream.ROUND_ARENA.derive(state["seed"], index),
+                args.jobs,
             )
-            totals = report["totals"]["reference"]
         accepted = _promoted(totals, training.update_threshold)
         entry = {
             "iteration": index,
