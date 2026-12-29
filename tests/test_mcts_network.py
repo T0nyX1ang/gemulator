@@ -49,8 +49,8 @@ from gemulator.ai.training.data import _collect_games, _Focus, collect, example_
 from gemulator.ai.training.evolve import _play, _promoted
 from gemulator.ai.training.files import run_checkpoint
 from gemulator.ai.training.search import (
-    OfflineMCTSSearch,
     SeedStream,
+    SelfPlayMCTSSearch,
     TrainingMCTSSearch,
     TrainingSearchSettings,
     _training_root_priors,
@@ -140,7 +140,6 @@ class MCTSTests(unittest.TestCase):
             "temperature_start",
             "temperature_end",
             "temperature_half_life",
-            "arena_temperature_turns",
             "max_turns",
         }
         play = SearchSettings(simulations=8)
@@ -167,9 +166,10 @@ class MCTSTests(unittest.TestCase):
         for overrides in ({"simulations": 0}, {"dirichlet_epsilon": 1.1}, {"full_probability": -1}, {"max_turns": 3}):
             with self.assertRaises(ValueError):
                 TrainingSearchSettings(**overrides)
-        with self.assertRaises(TypeError):
-            TrainingMCTSSearch(_FixedModel(), settings=play)
-        tree = TrainingMCTSSearch(_FixedModel())
+        for search in (TrainingMCTSSearch, SelfPlayMCTSSearch):
+            with self.assertRaises(TypeError):
+                search(_FixedModel(), settings=play)
+        tree = SelfPlayMCTSSearch(_FixedModel())
         self.assertEqual(tree.settings, TrainingSearchSettings())
         view = snapshot(new_game(seed=42))
         with self.assertRaises(TypeError):
@@ -184,7 +184,7 @@ class MCTSTests(unittest.TestCase):
 
         view = snapshot(new_game(seed=42))
         live = MCTSSearch(_FixedModel(), settings=train.as_play())
-        offline = TrainingMCTSSearch(_FixedModel(), settings=train, selfplay=False)
+        offline = TrainingMCTSSearch(_FixedModel(), settings=train)
         live.settings = train
         offline.settings = train.as_play()
         with self.assertRaisesRegex(TypeError, "as_play"):
@@ -192,28 +192,32 @@ class MCTSTests(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "TrainingSearchSettings"):
             offline.search(view)
 
-    def test_offline_search_inherits_shared_tree_without_training_payload_in_live(self):
-        self.assertTrue(issubclass(TrainingMCTSSearch, MCTSSearch))
+    def test_only_selfplay_adds_training_targets_to_the_shared_search(self):
+        self.assertIs(TrainingMCTSSearch.__base__, MCTSSearch)
+        self.assertIs(SelfPlayMCTSSearch.__base__, TrainingMCTSSearch)
         view = snapshot(new_game(seed=42))
         common = SearchSettings(simulations=32)
         live = MCTSSearch(_BatchModel(), settings=common, zero_sum_values=True)
         offline = TrainingMCTSSearch(
             _BatchModel(),
             settings=TrainingSearchSettings(**asdict(common), max_turns=0, chance_alpha=0),
-            selfplay=False,
             zero_sum_values=True,
         )
         a = live.search(view)
-        b = offline.search(view, greedy=True)
+        b = offline.search(view)
         self.assertFalse(hasattr(offline, "_chance_rng"))
         self.assertFalse(hasattr(live, "rng"))
-        self.assertFalse(hasattr(live, "selfplay"))
+        self.assertFalse(hasattr(offline, "rng"))
         self.assertEqual(a._fields, ("decision", "q"))
         self.assertEqual(a.decision.action, b.decision.action)
         self.assertEqual(a.q, b.q)
         self.assertEqual(live.root_action_values(), offline.root_action_values())
-        self.assertTrue(b.full_search)
-        self.assertEqual(len(b.policy_target), len(b.action_specs))
+        self.assertIs(type(a), type(b))
+        settings = TrainingSearchSettings(**asdict(common), full_probability=1, forced_playouts=False, chance_alpha=0)
+        sample = SelfPlayMCTSSearch(_BatchModel(), settings=settings, zero_sum_values=True).search(view)
+        self.assertTrue(sample.full_search)
+        self.assertEqual(sample.q, b.q)
+        self.assertEqual(len(sample.policy_target), len(sample.action_specs))
 
     def test_root_prior_default_profiles_and_legacy_training_rng(self):
         play, train = SearchSettings(), TrainingSearchSettings()
@@ -300,11 +304,11 @@ class MCTSTests(unittest.TestCase):
             tree.search(view, root_choices=(0, 1))
             tree.search(view, apply_root_prior=False)
             partial = TrainingSearchSettings(simulations=16, full_probability=0)
-            training = TrainingMCTSSearch(_FixedModel(), settings=partial)
+            training = SelfPlayMCTSSearch(_FixedModel(), settings=partial)
             training.search(view)
         with patch("gemulator.ai.training.search._training_root_priors", wraps=_training_root_priors) as transform:
             full = TrainingSearchSettings(simulations=16, full_probability=1)
-            training = TrainingMCTSSearch(_FixedModel(), settings=full)
+            training = SelfPlayMCTSSearch(_FixedModel(), settings=full)
             training.search(view)
             transform.assert_called_once()
             self.assertIs(transform.call_args.args[2], training.rng)
@@ -312,7 +316,7 @@ class MCTSTests(unittest.TestCase):
     def test_low_budget_pruning_keeps_actual_visits_when_every_edge_would_be_removed(self):
         for budget in (2, 3, 4, 8, 800):
             with self.subTest(budget=budget):
-                tree = TrainingMCTSSearch(
+                tree = SelfPlayMCTSSearch(
                     _FixedModel(),
                     settings=TrainingSearchSettings(simulations=budget, full_probability=1),
                     zero_sum_values=True,
@@ -964,7 +968,7 @@ assert result._fields == ('decision', 'q')
             for visits, count in ((7, 1), (8, 2), (23, 2), (24, 3)):
                 with self.subTest(move=move, visits=visits):
                     settings = TrainingSearchSettings(simulations=visits + 1, worlds=1, full_probability=1)
-                    tree = TrainingMCTSSearch(_BatchModel(), settings=settings)
+                    tree = SelfPlayMCTSSearch(_BatchModel(), settings=settings)
                     tree.search(view, root_choices=(index,))
                     action = tree.root.actions[index]
                     self.assertEqual(tree.root_action_values()[action][0], visits)
@@ -1125,9 +1129,11 @@ assert result._fields == ('decision', 'q')
         right = tree._position(dict(other, current_player=1))
         self.assertIsNot(left.actions, right.actions)
         common = SearchSettings(simulations=24, worlds=12)
-        settings = TrainingSearchSettings(**asdict(common), max_turns=0, chance_alpha=0)
+        settings = TrainingSearchSettings(
+            **asdict(common), max_turns=0, chance_alpha=0, full_probability=1, forced_playouts=False
+        )
         results = [
-            TrainingMCTSSearch(_BatchModel(), settings=settings, selfplay=False, seed=3).search(engine.snapshot(position))
+            SelfPlayMCTSSearch(_BatchModel(), settings=settings, seed=3).search(engine.snapshot(position))
             for position in (game, other)
         ]
         first, second = results
@@ -1137,7 +1143,7 @@ assert result._fields == ('decision', 'q')
         self.assertEqual(first.decision.stats["samples"], 12)
         exported = engine.snapshot(other)
         exported["players"][1]["reserved"] = engine.snapshot(other, 1)["players"][1]["reserved"]
-        sanitized = TrainingMCTSSearch(_BatchModel(), settings=settings, selfplay=False, seed=3).search(exported)
+        sanitized = SelfPlayMCTSSearch(_BatchModel(), settings=settings, seed=3).search(exported)
         self.assertEqual(sanitized.policy_target, first.policy_target)
         plans = legal_moves(game)
         for plan in plans:
@@ -1239,23 +1245,25 @@ assert result._fields == ('decision', 'q')
         give_tokens(game, 1, dict(dict.fromkeys(COLORS, 2), red=1, gold=1))
         tree = TrainingMCTSSearch(
             PreferIdle(),
-            settings=TrainingSearchSettings(simulations=24, max_turns=0, prior_temperature=1, dirichlet_epsilon=0),
-            selfplay=False,
+            settings=TrainingSearchSettings(
+                simulations=24, max_turns=0, prior_temperature=1, dirichlet_epsilon=0, full_probability=1
+            ),
         )
         for seat in (0, 1):
-            move = tree.search(snapshot(game), greedy=True).decision.action
+            move = tree.search(snapshot(game)).decision.action
             self.assertEqual(move, {"action": "take", "player_id": seat, "tokens": {"red": 1}, "return_tokens": {"red": 1}})
             game = advance(game, move)
 
         # Preload the same root without restrictions, as can happen in a reused arena tree.
         view = snapshot(game)
-        idle = tree.search(dict(view, idle_takes=0), greedy=True).decision.action
+        idle = tree.search(dict(view, idle_takes=0)).decision.action
         self.assertIn(IDLE_TAKE, tree.root_action_values())
-        result = tree.search(view, greedy=True)
+        result = tree.search(view)
         values = tree.root_action_values()
         self.assertNotIn(IDLE_TAKE, values)
-        self.assertEqual(result.policy_target[result.action_specs.index(IDLE_TAKE)], 0)
-        self.assertAlmostEqual(sum(result.policy_target), 1)
+        sample = SelfPlayMCTSSearch(PreferIdle(), settings=tree.settings).search(view)
+        self.assertEqual(sample.policy_target[sample.action_specs.index(IDLE_TAKE)], 0)
+        self.assertAlmostEqual(sum(sample.policy_target), 1)
         self.assertEqual(sum(n for n, _ in values.values()), 23)
         (chosen,) = action_indices(game, (result.decision.action,), noble_slots(game))
         self.assertEqual(values[chosen][0], max(n for n, _ in values.values()))
@@ -1295,10 +1303,11 @@ assert result._fields == ('decision', 'q')
 
         tree = TrainingMCTSSearch(
             PreferRepeat(),
-            settings=TrainingSearchSettings(simulations=24, max_turns=0, prior_temperature=1, dirichlet_epsilon=0),
-            selfplay=False,
+            settings=TrainingSearchSettings(
+                simulations=24, max_turns=0, prior_temperature=1, dirichlet_epsilon=0, full_probability=1
+            ),
         )
-        second = tree.search(snapshot(game), greedy=True)
+        second = tree.search(snapshot(game))
         self.assertEqual(second.decision.action, repeat)
         for move in (repeat, *cycle[:-1]):
             game = advance(game, move)
@@ -1306,17 +1315,18 @@ assert result._fields == ('decision', 'q')
         self.assertEqual(view["idle_takes"], 0)
         self.assertIn(repeat, legal_moves(game))
         # Force a cached unrestricted preference and a replay visit floor.
-        tree.search(dict(view, take_history=[]), greedy=True)
+        tree.search(dict(view, take_history=[]))
         self.assertIn(target, tree.root_action_values())
-        result = tree.search(view, greedy=True, root_visit_floor=(repeat, 3))
+        result = tree.search(view, root_visit_floor=(repeat, 3))
         self.assertNotEqual(result.decision.action, repeat)
         self.assertNotIn(target, tree.root_action_values())
         self.assertNotIn("played_visit_floor", result.decision.stats)
-        self.assertEqual(result.policy_target[result.action_specs.index(target)], 0)
-        self.assertAlmostEqual(sum(result.policy_target), 1)
+        sample = SelfPlayMCTSSearch(PreferRepeat(), settings=tree.settings).search(view)
+        self.assertEqual(sample.policy_target[sample.action_specs.index(target)], 0)
+        self.assertAlmostEqual(sum(sample.policy_target), 1)
         self.assertEqual(sum(n for n, _ in tree.root_action_values().values()), 23)
         # Explicit proof constraints take precedence over the repetition heuristic.
-        forced = tree.search(view, root_choices=(result.action_specs.index(target),))
+        forced = tree.search(view, root_choices=(tree.root.actions.index(target),))
         self.assertEqual(forced.decision.action, repeat)
 
     def test_indexed_noble_and_payment_choices_follow_the_card_slot(self):
@@ -1535,49 +1545,54 @@ class EntityTests(unittest.TestCase):
                     with self.assertRaises(ArenaMappingError):
                         play_arena(("adapter", 42, 1))
 
-    def test_arena_explicit_temperature_turns_are_sampled(self):
-        original = TrainingMCTSSearch.search
-        for turns in (-1, 0, 1, 8):
-            seen = []
+    def test_only_selfplay_samples_moves_with_the_temperature_schedule(self):
+        settings = TrainingSearchSettings(
+            simulations=16,
+            full_probability=1,
+            forced_playouts=False,
+            prior_temperature=1,
+            dirichlet_epsilon=0,
+            temperature_start=1,
+            temperature_end=0,
+            temperature_half_life=1,
+        )
+        view = snapshot(new_game(seed=42))
+        rng = Random(42)
+        with patch.object(rng, "choices", wraps=rng.choices) as sample:
+            tree = SelfPlayMCTSSearch(_FixedModel(), settings=settings, rng=rng)
+            tree.search(view)
+            sample.assert_called_once()
+            self.assertEqual(sample.call_args.args[1], _distribution(tree._root.counts(tree.root.choices), 0.5))
 
-            def trace(tree, *args, seen=seen, **kwargs):
-                seen.append((kwargs["temperature"], kwargs["greedy"]))
-                return original(tree, *args, **kwargs)
-
-            settings = TrainingSearchSettings(max_turns=2, arena_temperature_turns=turns)
-            with (
-                self.subTest(turns=turns),
-                patch("gemulator.ai.training.arena._arena", None),
-                patch("gemulator.ai.training.arena.load_model", return_value=_FixedModel()),
-                patch.object(TrainingMCTSSearch, "search", trace),
-            ):
-                _init_arena("student", "reference", None, [], 8, 8, settings, True)
-                play_arena(("reference", 42, 0))
-            self.assertEqual(seen, [(settings.arena_temperature(ply), settings.arena_temperature(ply) == 0) for ply in (1, 2)])
-
-    def test_arena_temperature_includes_mandatory_return_in_same_turn(self):
+    def test_evolution_arena_always_uses_greedy_selection_including_returns(self):
         game = new_game(seed=42)
         give_tokens(game, 0, dict.fromkeys(COLORS, 2))
         original = TrainingMCTSSearch.search
         seen = []
 
         def trace(tree, view, **kwargs):
-            seen.append((view["phase"], kwargs["temperature"], kwargs["greedy"]))
+            self.assertIs(type(tree), TrainingMCTSSearch)
+            self.assertEqual(tree.settings.max_turns, 2)
+            seen.append(view["phase"])
             result = original(tree, view, **kwargs)
             if len(seen) == 1:
                 result.decision.action = {"action": "reserve", "level": 2, "player_id": 0}
             return result
 
-        settings = TrainingSearchSettings(max_turns=2, arena_temperature_turns=1)
+        settings = TrainingSearchSettings(max_turns=2, full_probability=0, temperature_start=5, temperature_end=5)
         with (
             patch("gemulator.ai.training.arena._arena", None),
             patch("gemulator.ai.training.arena.new_game", return_value=game),
             patch("gemulator.ai.training.arena.load_model", return_value=_FixedModel()),
             patch.object(TrainingMCTSSearch, "search", trace),
+            patch.object(TrainingSearchSettings, "selfplay_temperature", side_effect=AssertionError("unexpected sampling")),
+            patch.object(MCTSSearch, "_choose_root", autospec=True, side_effect=MCTSSearch._choose_root) as greedy,
         ):
             _init_arena("student", "reference", None, [], 8, 8, settings, True)
-            play_arena(("reference", 42, 0))
-        self.assertEqual(seen, [("action", 0.5, False), ("return_tokens", 0.5, False), ("action", 0.0, True)])
+            result = play_arena(("reference", 42, 0))
+        self.assertEqual(seen, ["action", "return_tokens", "action"])
+        self.assertEqual(greedy.call_count, 3)
+        self.assertEqual(result["native_simulations"], [16, 8])
 
     def test_arena_checkpoint_ambiguity_requires_explicit_choice(self):
         with TemporaryDirectory() as directory:
@@ -1672,13 +1687,13 @@ class EntityTests(unittest.TestCase):
         trees = []
 
         def make_tree(*args, **kwargs):
-            tree = OfflineMCTSSearch(*args, **kwargs)
+            tree = TrainingMCTSSearch(*args, **kwargs)
             trees.append(tree)
             return tree
 
         with (
             patch("gemulator.ai.runtime.tactics_steps", proof),
-            patch("gemulator.ai.training.arena.OfflineMCTSSearch", make_tree),
+            patch("gemulator.ai.training.arena.TrainingMCTSSearch", make_tree),
         ):
             decision = _arena_decision(snapshot(game), _BatchModel(), settings, 42, checkmate=True)
             self.assertIn(decision.action, wins.values())
@@ -1695,11 +1710,12 @@ class EntityTests(unittest.TestCase):
             self.assertEqual(len(trees), 2)
 
     def test_standalone_arena_checkmate_only_affects_proofs(self):
-        original = OfflineMCTSSearch.search
+        original = TrainingMCTSSearch.search
         traces = []
 
         def trace(tree, *args, **kwargs):
-            self.assertIs(type(tree), OfflineMCTSSearch)
+            self.assertIs(type(tree), TrainingMCTSSearch)
+            self.assertEqual(tree.settings.max_turns, 0)
             result = original(tree, *args, **kwargs)
             traces.append((result.decision.action, tree._root.visits, tree._root.edge_q))
             return result
@@ -1716,7 +1732,7 @@ class EntityTests(unittest.TestCase):
                     patch("gemulator.ai.training.arena._arena", None),
                     patch("gemulator.ai.training.arena.load_model", side_effect=[_BatchModel(), _BatchModel()]) as load,
                     patch("gemulator.ai.runtime.tactics_steps", wraps=tactics_steps) as probe,
-                    patch.object(OfflineMCTSSearch, "search", trace),
+                    patch.object(TrainingMCTSSearch, "search", trace),
                 ):
                     _init_arena("student", "reference", None, [], 7, 11, settings, False, enabled)
                     result = play_arena(("reference", 42, 1))
@@ -1835,6 +1851,20 @@ class EntityTests(unittest.TestCase):
                 worker.reset_mock()
                 self.assertEqual(arena(args)["chance_alpha"], 0.35)
                 worker.assert_not_called()
+
+                # Only a legacy greedy evaluation can keep its games in the current round.
+                args.enable_checkmate = False
+                args.resume = False
+                settings = TrainingSearchSettings(simulations=20)
+                evaluation = arena(args, search_settings=settings)
+                args.resume = True
+                for turns, expected in ((0, 2), (-1, 4), (3, 4)):
+                    previous = dict(evaluation, games=evaluation["games"][:2])
+                    previous["search"] = dict(evaluation["search"], arena_temperature_turns=turns)
+                    progress.write_text(json.dumps(previous), encoding="utf-8")
+                    worker.reset_mock()
+                    self.assertEqual(arena(args, search_settings=settings), evaluation)
+                    self.assertEqual(worker.call_count, expected)
 
     def test_collect_resume_keeps_completed_groups_and_random_seed(self):
         for stages in (("all",), ("early", "mid", "late")):

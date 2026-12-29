@@ -26,7 +26,6 @@ class SeedStream(IntEnum):
     DEEP = 2
     REPLAY = 3
     ADAPTER = 4
-    ARENA_PLAYER = 5
     SELFPLAY_PLAYER = 6
     ROUND_GAMES = 7
     ROUND_FIT = 8
@@ -53,19 +52,17 @@ class TrainingSearchSettings(SearchSettings):
     temperature_start: float = 1.25
     temperature_end: float = 0.8
     temperature_half_life: int = 6
-    arena_temperature_turns: int = -1
     max_turns: int = 124
 
     def __post_init__(self):
         SearchSettings.__post_init__(self)
         if not math.isfinite(self.chance_alpha) or not 0 <= self.chance_alpha <= 1:
             raise ValueError("Invalid chance widening exponent.")
-        integers = (self.full_ratio, self.temperature_half_life, self.arena_temperature_turns, self.max_turns)
+        integers = (self.full_ratio, self.temperature_half_life, self.max_turns)
         if (
             any(type(n) is not int for n in integers)
             or self.full_ratio < 1
             or self.temperature_half_life == 0
-            or self.arena_temperature_turns < -1
             or self.max_turns < 0
             or self.max_turns % 2
         ):
@@ -91,11 +88,6 @@ class TrainingSearchSettings(SearchSettings):
             return self.temperature_start if ply <= -half else self.temperature_end
         return self.temperature_end + (self.temperature_start - self.temperature_end) * 0.5 ** (ply / half)
 
-    def arena_temperature(self, ply):
-        if self.arena_temperature_turns >= 0:
-            return 0.5 if ply <= self.arena_temperature_turns else 0.0
-        return 0.5 * 0.5 ** (ply / abs(self.temperature_half_life))
-
 
 def _upgrade_training_priors(saved):
     """Interpret old evolution/arena manifests with their original training semantics."""
@@ -106,9 +98,6 @@ def _upgrade_training_priors(saved):
             saved["dirichlet_epsilon"] = 0.0
         else:
             saved["dirichlet_epsilon"] = 0.25
-
-
-TrainingSearchResult = namedtuple("TrainingSearchResult", ("decision", "policy_target", "q", "full_search", "action_specs"))
 
 
 def terminal_winners(game, limit=0):
@@ -161,20 +150,28 @@ class _Chance:
         self.visits = 0
 
 
-class OfflineMCTSSearch(MCTSSearch):
-    """Use play's selection and terminal rules with optional offline draw widening."""
+class TrainingMCTSSearch(MCTSSearch):
+    """Evaluate with deterministic selection, optional draw widening and a turn cap."""
+
+    def __init__(self, model, *, settings=None, noble_order=None, zero_sum_values=False):
+        if settings is None:
+            settings = TrainingSearchSettings(prior_temperature=1, dirichlet_epsilon=0, chance_alpha=0, max_turns=0)
+        super().__init__(model, settings=settings, noble_order=noble_order, zero_sum_values=zero_sum_values)
 
     @staticmethod
     def validate_settings(settings):
         if not isinstance(settings, TrainingSearchSettings):
             raise TypeError("Offline search requires TrainingSearchSettings.")
 
+    def _terminal_winners(self, board):
+        return terminal_winners(board, self.settings.max_turns)
+
     def _root_identity(self, board, observer, root_choices, excluded):
         identity = super()._root_identity(board, observer, root_choices, excluded)
         if self.settings.chance_alpha:
             # Isolate chance draws from play temperature, noise and the real deck.
             self._chance_rng = make_rng(int.from_bytes(identity[0], "big"))
-        return identity + (self.settings.chance_alpha,)
+        return identity + (self.settings.chance_alpha, self.settings.max_turns)
 
     def _new_branch(self, node, board, position, edge, seed, observer):
         return super()._new_branch(
@@ -248,57 +245,34 @@ class OfflineMCTSSearch(MCTSSearch):
         return True
 
 
-class TrainingMCTSSearch(OfflineMCTSSearch):
-    """Reuse the same tree and PUCT while extending offline search policies.
+SelfPlaySearchResult = namedtuple("SelfPlaySearchResult", ("decision", "policy_target", "q", "full_search", "action_specs"))
 
-    selfplay=False retains the evaluation arena's full budget, independent root
-    noise stream, and optional sampled action temperature.
-    """
 
-    def __init__(self, model, *, settings=None, seed=0, selfplay=True, noble_order=None, zero_sum_values=False, rng=None):
+class SelfPlayMCTSSearch(TrainingMCTSSearch):
+    """Sample budgets and moves, explore the root and emit training targets."""
+
+    def __init__(self, model, *, settings=None, seed=0, noble_order=None, zero_sum_values=False, rng=None):
         if settings is None:
-            settings = (
-                TrainingSearchSettings()
-                if selfplay
-                else TrainingSearchSettings(prior_temperature=1, dirichlet_epsilon=0, chance_alpha=0)
-            )
+            settings = TrainingSearchSettings()
         super().__init__(model, settings=settings, noble_order=noble_order, zero_sum_values=zero_sum_values)
         self.rng = make_rng(seed) if rng is None else rng
-        self.selfplay = selfplay
-
-    def search(self, view, *, temperature=None, greedy=False, **options):
-        self._temperature = temperature
-        self._greedy = greedy
-        return super().search(view, **options)
 
     def _search_budget(self, view):
-        temperature = self._temperature
-        if temperature is None:
-            temperature = self.settings.selfplay_temperature(view["turn"]) if self.selfplay else 0
-        if not math.isfinite(temperature) or temperature < 0:
-            raise ValueError("Action temperature must be finite and nonnegative.")
-        self._action_temperature = temperature
-        self._full_search = not self.selfplay or self.rng.random() < self.settings.full_probability
-        self._forced = self.selfplay and self._full_search and self.settings.forced_playouts
+        self._action_temperature = self.settings.selfplay_temperature(view["turn"])
+        self._full_search = self.rng.random() < self.settings.full_probability
+        self._forced = self._full_search and self.settings.forced_playouts
         return (
             self.settings.simulations if self._full_search else max(1, self.settings.simulations // self.settings.full_ratio)
         )
 
     def _prior_context(self, root_choices, opening_seed, apply_root_prior):
-        if self.selfplay:
-            return apply_root_prior and self._full_search, None
-        return super()._prior_context(root_choices, opening_seed, apply_root_prior)
+        return apply_root_prior and self._full_search, None
 
     def _reset_root(self):
-        return self.selfplay and self._full_search
+        return self._full_search
 
     def _transform_root(self, priors, position, view, visible_key, opening_seed, noisy):
-        if self.selfplay:
-            return _training_root_priors(priors, self.settings, self.rng)
-        return super()._transform_root(priors, position, view, visible_key, opening_seed, noisy)
-
-    def _terminal_winners(self, board):
-        return terminal_winners(board, self.settings.max_turns)
+        return _training_root_priors(priors, self.settings, self.rng)
 
     def _pick_root(self, node, choices):
         if not self._forced:
@@ -318,8 +292,6 @@ class TrainingMCTSSearch(OfflineMCTSSearch):
         return super()._root_counts(choices, excluded)
 
     def _choose_root(self, position, choices, counts, excluded):
-        if self._greedy:
-            return super()._choose_root(position, choices, counts, excluded)
         if excluded or self._action_temperature <= 0.02:
             top = max(counts)
             indices = [i for i, visits in enumerate(counts) if visits == top]
@@ -332,4 +304,4 @@ class TrainingMCTSSearch(OfflineMCTSSearch):
         if len(choices) != len(position.actions):
             probabilities = {edge: probability for (edge, _), probability in zip(choices, policy, strict=True)}
             policy = tuple(probabilities.get(edge, 0.0) for edge, _ in position.choices)
-        return TrainingSearchResult(decision, policy, self._root.q, self._full_search, position.actions)
+        return SelfPlaySearchResult(decision, policy, self._root.q, self._full_search, position.actions)

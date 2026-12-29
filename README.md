@@ -152,11 +152,7 @@ MCTS 固定根观察者，以可见局面建立根节点，后继按行动和观
 
 根先验统一由 SearchSettings 的三个字段控制：策略温度 prior_temperature（τ，有限正数），Dirichlet 浓度 dirichlet_alpha（α，默认0.3；负值沿用自对弈的10/合法动作数），噪声混合比例 dirichlet_epsilon（ε，0至1）。共享变换先计算 normalize(P^(1/τ))，再混合 (1−ε)P′ + ε Dirichlet(α)。ε=0 或 α=0 只关闭噪声，不关闭温度。
 
-实战和复盘默认使用 `SearchSettings()` 的根先验（τ=1、α=0.3、ε=0），完整预算自对弈使用 `TrainingSearchSettings()`（τ=1.1、α=0.3、ε=0.25），低预算自对弈不变换，训练评估双方不加根噪声。每个新根观察只处理一次，普通单动作根、非根节点、严格必胜首着间的选招及最终落子温度保持原逻辑。训练保留原有随机流及单动作根抽样顺序。
-
-实战和复盘使用 `MCTSSearch`，返回 `decision` 与 `q`，按访问次数、Q、动作编号确定性选招。独立擂台使用 `OfflineMCTSSearch`，支持可选的 PW。自对弈和自进化内部评估使用 `TrainingMCTSSearch`，在共享搜索算法上增加预算抽样、训练根噪声、强制探索、标签剪枝、随机选招和回合上限，并额外返回 `policy_target`、`action_specs`、`full_search`。
-
-搜索器在构造和搜索时都会检查配置类型。需要保留 `max_turns` 等训练参数时，请使用 `TrainingMCTSSearch`。仅需在实战中复用共享参数时，请将 `training_settings.as_play()` 传给 `MCTSSearch`。
+实战和复盘默认使用 `SearchSettings()` 的根先验（τ=1、α=0.3、ε=0），完整预算自对弈使用 `TrainingSearchSettings()`（τ=1.1、α=0.3、ε=0.25），低预算自对弈不变换。自进化内部评估双方均保持原始根先验（τ=1、ε=0）。
 
 各采样世界使用各自的盘面推进规则，按当前行动方的视角推理并从该世界的合法动作中选招。实际局面更新后从新的可见局面开始搜索。示教样本保存贵族动作到实体槽位的映射。
 
@@ -224,7 +220,9 @@ uv run --no-dev --extra speedup python -m scripts.train_network evolve `
 
 `--iterations` 是累计轮数。续训沿用保存的训练与搜索配置，复用已完成的采样和拟合结果，并从已记录的擂台对局接续。每轮先后手结果记录在 `run.json`。初始模型、候选和当前冠军均使用 `--checkpoint-format` 指定的格式，默认使用 `json.gz`。
 
-自进化擂台的 `--arena-temperature-turns` 默认为 `-1`，温度随决策次数指数衰减。设为 `0` 时全程贪心选招，设为正整数 N 时前 N 手按温度 0.5 采样，之后贪心选招。预留与随后的强制退币算同一手。
+自对弈通过 `--temperature-start`、`--temperature-end` 和 `--temperature-half-life` 控制落子温度。自进化内部擂台从第一手起使用完整搜索预算，优先选择访问次数最多的动作，并列时依次选择 Q 值更高、动作编号更小的方案。预留后的强制退币也遵循这一规则。
+
+续训时保留已完成轮次。若旧版尚未完成的内部擂台启用了温度采样，则重新评估该轮全部对局，复用该轮的自对弈样本和拟合结果。原本就全程贪心选招的擂台可直接续跑。
 
 ### 必胜检查
 

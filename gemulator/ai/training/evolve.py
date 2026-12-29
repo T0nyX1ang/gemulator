@@ -26,7 +26,7 @@ from gemulator.ai.training.files import (
 from gemulator.ai.training.fit import fit
 from gemulator.ai.training.search import (
     SeedStream,
-    TrainingMCTSSearch,
+    SelfPlayMCTSSearch,
     TrainingSearchSettings,
     _upgrade_training_priors,
     run_seed,
@@ -103,11 +103,10 @@ def _play(case, model, search_settings, q_weight):
     seed, split = case
     game = new_game(seed=seed)
     trees = [
-        TrainingMCTSSearch(
+        SelfPlayMCTSSearch(
             model,
             settings=search_settings,
             seed=SeedStream.SELFPLAY_PLAYER.derive(seed, seat),
-            selfplay=True,
             zero_sum_values=True,
         )
         for seat in (0, 1)
@@ -237,6 +236,7 @@ def _evolve(args, run):
             raise ValueError("Resume uses the saved initial checkpoint and run seed.")
         state["search"].setdefault("leaf_batch_size", 1)
         state["search"].setdefault("chance_alpha", 0.0)
+        state["search"].pop("arena_temperature_turns", None)
         _upgrade_training_priors(state["search"])
     elif state_path.exists() or run_checkpoint(run).exists() or any(run.glob("round-*")):
         raise ValueError("Choose a new evolution directory or pass --resume.")

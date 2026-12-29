@@ -14,7 +14,6 @@ from gemulator.ai.runtime import _decision_steps
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
 from gemulator.ai.training.files import file_hash, run_checkpoint, write_json
 from gemulator.ai.training.search import (
-    OfflineMCTSSearch,
     SeedStream,
     TrainingMCTSSearch,
     TrainingSearchSettings,
@@ -109,30 +108,21 @@ def _init_arena(
     student = load_model(checkpoint, cache_batches=not training_arena)
     local = load_model(reference, cache_batches=not training_arena) if reference is not None else None
     external = load_adapter(adapter, adapter_arg) if adapter is not None else None
-    student_settings = TrainingSearchSettings(**dict(asdict(settings), simulations=student_simulations, forced_playouts=False))
-    # Training evaluation and the reference never see training or student noise.
-    opponent_settings = TrainingSearchSettings(
-        **dict(
-            asdict(settings),
-            simulations=opponent_simulations,
-            forced_playouts=False,
-            prior_temperature=1.0,
-            dirichlet_epsilon=0.0,
-        )
-    )
-    if training_arena:
-        student_settings = TrainingSearchSettings(
-            **dict(asdict(student_settings), prior_temperature=1.0, dirichlet_epsilon=0.0)
-        )
-    _arena = student, local, external, student_settings, opponent_settings, training_arena, enable_checkmate
+    # Only evolution applies the game's turn cap inside search simulations.
+    common = dict(asdict(settings), forced_playouts=False, max_turns=settings.max_turns if training_arena else 0)
+    neutral = dict(common, prior_temperature=1.0, dirichlet_epsilon=0.0)
+    student_settings = TrainingSearchSettings(**dict(neutral if training_arena else common, simulations=student_simulations))
+    opponent_settings = TrainingSearchSettings(**dict(neutral, simulations=opponent_simulations))
+    seats = (student, student_settings), (local, opponent_settings)
+    _arena = seats, external, settings.max_turns, training_arena, enable_checkmate
 
 
 def _arena_decision(view, model, settings, seed, *, checkmate):
-    # Custom budgets use standard proof limits. The outer game alone enforces the turn cap.
+    # Custom budgets use standard proof limits.
     level = next((name for name, budget in SIMULATIONS.items() if budget == settings.simulations), "standard")
 
     def make_tree():
-        return OfflineMCTSSearch(model, settings=settings, zero_sum_values=True)
+        return TrainingMCTSSearch(model, settings=settings, zero_sum_values=True)
 
     return run_search(
         _decision_steps(view, level, make_tree, worker_cancelled, jobs=1, opening_seed=seed, checkmate=checkmate)
@@ -143,22 +133,16 @@ def _play(case):
     name, seed, student_seat = case
     if _arena is None:
         raise RuntimeError("Arena worker is not initialized.")
-    student, local, external, student_settings, opponent_settings, training_arena, enable_checkmate = _arena
+    players, external, max_turns, training_arena, enable_checkmate = _arena
     started = perf_counter()
     rng = make_rng(SeedStream.ADAPTER.derive(seed))
-    seats = {student_seat: (student, student_settings), 1 - student_seat: (local, opponent_settings)}
-    # Evolution keeps its per-seat sampling stream across decisions.
+    seats = players if student_seat == 0 else players[::-1]
+    # Evolution reuses each seat's search caches and applies the training turn cap.
     training_trees = {}
     if training_arena:
-        for seat, (model, settings) in seats.items():
+        for seat, (model, settings) in enumerate(seats):
             if model is not None:
-                training_trees[seat] = TrainingMCTSSearch(
-                    model,
-                    settings=settings,
-                    seed=SeedStream.ARENA_PLAYER.derive(seed, seat),
-                    selfplay=False,
-                    zero_sum_values=True,
-                )
+                training_trees[seat] = TrainingMCTSSearch(model, settings=settings, zero_sum_values=True)
     board = new_game(seed=seed)
     winners, steps = (), 0
     clocks = [0.0, 0.0]
@@ -173,18 +157,7 @@ def _play(case):
         if native is not None:
             if training_arena:
                 tree = training_trees[actor]
-                # A mandatory return belongs to the reservation's turn. Keep
-                # the default exponential schedule indexed by decision as before.
-                ply = board["turn"] if tree.settings.arena_temperature_turns >= 0 else steps + 1
-                temperature = tree.settings.arena_temperature(ply)
-                decision = tree.search(
-                    snapshot(board),
-                    temperature=temperature,
-                    greedy=temperature == 0,
-                    opening_seed=seed,
-                    cancelled=worker_cancelled,
-                    details=False,
-                ).decision
+                decision = tree.search(snapshot(board), opening_seed=seed, cancelled=worker_cancelled, details=False).decision
             else:
                 decision = _arena_decision(snapshot(board), native, settings, seed, checkmate=enable_checkmate)
             move = decision.action
@@ -197,7 +170,7 @@ def _play(case):
             labels = analyze_positions(
                 external,
                 ((board, moves, adapter_seed),),
-                simulations=opponent_settings.simulations,
+                simulations=settings.simulations,
                 prior_weight=0.0,
             )
             target, _ = _adapter_policy(labels, moves, board, seed, student_seat, adapter_seed)
@@ -209,7 +182,7 @@ def _play(case):
         clocks[actor] += perf_counter() - before
         board = advance(board, move)
         steps += 1
-        winners = terminal_winners(board, student_settings.max_turns)
+        winners = terminal_winners(board, max_turns)
     result = {
         "opponent": name,
         "seed": seed,
@@ -290,6 +263,7 @@ def arena(args, *, search_settings=None):
         )
     if args.reference is not None:
         setup["reference_sha256"] = file_hash(args.reference)
+    restart_evaluation = False
     if search_settings is None:
         if saved is not None:
             saved.setdefault("leaf_batch_size", 1)
@@ -311,6 +285,8 @@ def arena(args, *, search_settings=None):
         settings = search_settings
         setup["search"] = asdict(search_settings)
         if saved is not None and "search" in saved:
+            # Never mix sampled and greedy games when resuming an unfinished round.
+            restart_evaluation = saved["search"].pop("arena_temperature_turns", 0) != 0
             saved["search"].setdefault("leaf_batch_size", 1)
             saved["search"].setdefault("chance_alpha", 0.0)
             _upgrade_training_priors(saved["search"])
@@ -330,7 +306,9 @@ def arena(args, *, search_settings=None):
     if saved is not None:
         if any(saved.get(key) != value for key, value in setup.items()):
             raise ValueError("Arena seeds, models, and simulation settings must match to resume.")
-        games = saved["games"]
+        games = [] if restart_evaluation else saved["games"]
+        if restart_evaluation:
+            print(json.dumps({"event": "arena_restarted", "reason": "legacy_temperature_sampling"}), flush=True)
         completed = {(game["opponent"], game["seed"], game["student_seat"]): game for game in games}
         if len(completed) != len(games) or set(completed).difference(cases):
             raise ValueError("Arena progress contains invalid or repeated games.")

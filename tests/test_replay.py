@@ -797,7 +797,7 @@ class ReserveModel(UniformModel):
 
 class ChanceTrace(TrainingMCTSSearch):
     def __init__(self, model, *, settings):
-        super().__init__(model, settings=settings, selfplay=False)
+        super().__init__(model, settings=settings)
         self.events = []
         self.samples = []
 
