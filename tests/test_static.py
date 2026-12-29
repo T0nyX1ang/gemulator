@@ -1457,6 +1457,15 @@ class StaticSiteTests(unittest.TestCase):
                 "_chance_rng",
                 "_chance_choices",
                 "_sample_outcome",
+                "prior_temperature",
+                "dirichlet_alpha",
+                "dirichlet_epsilon",
+                "_root_noise_rng",
+                "_root_priors",
+                "opening_seed",
+                "apply_root_prior",
+                "temperature",
+                "gammavariate",
             ):
                 self.assertNotIn(offline_name, search_source)
             # Serve from a nested URL to catch absolute asset references.

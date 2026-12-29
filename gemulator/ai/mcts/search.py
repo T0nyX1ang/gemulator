@@ -42,9 +42,6 @@ class SearchSettings(Record):
             ("cpuct", float),
             ("fpu", float),
             ("fpu_root", float),
-            ("dirichlet_alpha", float),
-            ("dirichlet_epsilon", float),
-            ("prior_temperature", float),
             ("trim_tree", bool),
             ("leaf_batch_size", int),
         )
@@ -54,13 +51,13 @@ class SearchSettings(Record):
     cpuct = 0.8
     fpu = 0.0593
     fpu_root = 0.0593
-    dirichlet_alpha = 0.3
-    dirichlet_epsilon = 0.0
-    prior_temperature = 1.0
     trim_tree = True
     leaf_batch_size = 8
 
     def __post_init__(self):
+        # This slot used to take a numeric noise parameter in positional calls.
+        if type(self.trim_tree) is not bool:
+            raise TypeError("trim_tree must be a bool. Pass search settings by keyword after fpu_root.")
         integers = (self.simulations, self.worlds, self.leaf_batch_size)
         if (
             any(type(n) is not int for n in integers)
@@ -72,17 +69,9 @@ class SearchSettings(Record):
             self.cpuct,
             self.fpu,
             self.fpu_root,
-            self.dirichlet_alpha,
-            self.dirichlet_epsilon,
-            self.prior_temperature,
         )
-        if (
-            any(not math.isfinite(x) for x in values)
-            or self.cpuct <= 0
-            or self.prior_temperature <= 0
-            or not 0 <= self.dirichlet_epsilon <= 1
-        ):
-            raise ValueError("Invalid search exploration or prior setting.")
+        if any(not math.isfinite(x) for x in values) or self.cpuct <= 0:
+            raise ValueError("Invalid search exploration setting.")
 
 
 @dataclass
@@ -103,56 +92,13 @@ def outcome(winners, actor):
     return (1.0, -1.0) if actor in winners else (-1.0, 1.0)
 
 
-def _distribution(weights, temperature=1.0):
+def _distribution(weights):
     top = max(weights)
     if not top:
         return (1 / len(weights),) * len(weights)
-    scaled = [weight / top if temperature == 1 else (weight / top) ** (1 / temperature) for weight in weights]
+    scaled = [weight / top for weight in weights]
     total = sum(scaled)
     return tuple(weight / total for weight in scaled)
-
-
-def _root_noise_rng(actions, view, visible_key, opening_seed):
-    from hashlib import sha256
-
-    if opening_seed is None:
-        # Live and replay share the visible-board stream across revisions.
-        key = visible_key + repr(tuple(actions)).encode()
-    else:
-        # Preserve the experimental paired-opening seed protocol.
-        key = repr(
-            (
-                opening_seed,
-                view["current_player"],
-                view["turn"],
-                view["revision"],
-                view["phase"],
-                tuple(actions),
-                0,
-            )
-        ).encode()
-    return make_rng(int.from_bytes(sha256(key).digest(), "big"))
-
-
-def _root_priors(priors, settings, rng=None):
-    """Apply temperature and Dirichlet mixing using an explicit noise stream."""
-    if len(priors) <= 1 and rng is None:
-        return priors
-    alpha, epsilon = settings.dirichlet_alpha, settings.dirichlet_epsilon
-    noisy = bool(alpha and epsilon)
-    if noisy:
-        if alpha < 0:  # Adaptive concentration.
-            alpha = 10 / len(priors)
-        if rng is None:
-            raise ValueError("A noise RNG is required when Dirichlet mixing is enabled.")
-
-        noise = tuple(rng.gammavariate(alpha, 1.0) for _ in priors)
-
-    if settings.prior_temperature != 1:
-        priors = _distribution(priors, settings.prior_temperature)
-    if not noisy:
-        return priors
-    return tuple((1 - epsilon) * prior + epsilon * weight for prior, weight in zip(priors, _distribution(noise), strict=True))
 
 
 class _Position:
@@ -564,21 +510,17 @@ class MCTSSearch:
                 visits = node.visits[edge]
                 yield opening, move, visits, node.edge_q[edge] if visits else None
 
-    def _root_identity(self, board, observer, root_choices, excluded):
+    def _root_identity(self, board, observer, root_choices, excluded, view):
         return position_key(board, observer), root_choices, tuple(sorted(excluded))
 
     def _search_budget(self, view):
         return self.settings.simulations
 
-    def _prior_context(self, root_choices, opening_seed, apply_root_prior):
-        return apply_root_prior and root_choices is None, opening_seed
-
     def _reset_root(self):
         return False
 
-    def _transform_root(self, priors, position, view, visible_key, opening_seed, noisy):
-        rng = _root_noise_rng(position.actions, view, visible_key, opening_seed) if noisy and len(priors) > 1 else None
-        return _root_priors(priors, self.settings, rng)
+    def _predict_root(self, position, view):
+        return self.model.predict_position(position.board, position.actions, position.slots)
 
     def _terminal_winners(self, board):
         return terminal_winners(board)
@@ -610,8 +552,6 @@ class MCTSSearch:
         details=True,
         root_choices=None,
         root_visit_floor=None,
-        opening_seed=None,
-        apply_root_prior=True,
     ):
         """Search normally, filling any shortfall for a recorded root plan only at the end."""
         # A reusable tree can receive new settings between searches.
@@ -637,19 +577,7 @@ class MCTSSearch:
         seeds = WORLD_SEEDS[: min(self.settings.worlds, max(1, budget - minimum))] or (-1,)
         hidden = any(cid is None for player in view["players"] for _, cid in reservations(player))
         board = sample_position(view, make_rng(seeds[0]))
-        identity = self._root_identity(board, observer, root_choices, excluded)
-        if opening_seed is not None and (type(opening_seed) is not int or opening_seed < 0):
-            raise ValueError("Expected a nonnegative opening seed or None.")
-        # Root calibration is independent of proof tie-breaks.
-        transform, prior_seed = self._prior_context(root_choices, opening_seed, apply_root_prior)
-        settings = self.settings
-        noisy = bool(settings.dirichlet_alpha and settings.dirichlet_epsilon)
-        if transform and (settings.prior_temperature != 1 or noisy):
-            seed = prior_seed if noisy else None
-            revision = view["revision"] if seed is not None else None
-            identity += (settings.prior_temperature, settings.dirichlet_alpha, settings.dirichlet_epsilon, seed, revision)
-        else:
-            transform = False
+        identity = self._root_identity(board, observer, root_choices, excluded, view)
         # Only reuse within the same observable root. Advancing a tree to a
         # different root would require the real sequence of visible events.
         if view["id"] != self.game or self._reset_root() or excluded:
@@ -686,9 +614,7 @@ class MCTSSearch:
                         position = self._position(sampled, root=True)
                         if not position.actions:
                             raise RuleError("没有合法行动。")
-                        priors, values = self.model.predict_position(sampled, position.actions, position.slots)
-                        if transform:
-                            priors = self._transform_root(priors, position, view, identity[0], prior_seed, noisy)
+                        priors, values = self._predict_root(position, view)
                         self._learn(key, position, priors, values)
                     if slot == 0:
                         first_position = position

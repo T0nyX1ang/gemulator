@@ -9,23 +9,31 @@ from time import perf_counter
 
 from gemulator.ai.backend import load_model
 from gemulator.ai.checkmate.solver import run_search
-from gemulator.ai.mcts.search import SIMULATIONS, SearchSettings
+from gemulator.ai.mcts.search import SIMULATIONS
 from gemulator.ai.runtime import _decision_steps
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
 from gemulator.ai.training.files import file_hash, run_checkpoint, write_json
 from gemulator.ai.training.search import (
+    EVALUATION_DEFAULTS,
     SeedStream,
     TrainingMCTSSearch,
-    TrainingSearchSettings,
     run_seed,
     terminal_winners,
 )
 from gemulator.ai.training.workers import check_worker_cancelled, process_workers, work_results, worker_cancelled
-from gemulator.compat import asdict, make_rng
+from gemulator.compat import make_rng
 from gemulator.engine import new_game, score, snapshot
 from gemulator.rules import advance, legal_moves
 
 _arena = None
+
+
+def arena_defaults(max_turns=EVALUATION_DEFAULTS.max_turns):
+    """Only the options recorded and checked when a match resumes."""
+    keys = ("leaf_batch_size", "chance_alpha", "prior_temperature", "dirichlet_alpha", "dirichlet_epsilon")
+    options = {key: getattr(EVALUATION_DEFAULTS, key) for key in keys}
+    options["max_turns"] = max_turns
+    return options
 
 
 class ArenaMappingError(ValueError):
@@ -101,10 +109,11 @@ def _init_arena(
     local = load_model(reference, cache_batches=True) if reference is not None else None
     external = load_adapter(adapter, adapter_arg) if adapter is not None else None
     # The turn cap belongs to the match, never to a simulated continuation.
-    common = dict(asdict(settings), forced_playouts=False, max_turns=0)
-    student_settings = TrainingSearchSettings(**dict(common, simulations=student_simulations))
-    opponent_settings = TrainingSearchSettings(
-        **dict(common, simulations=opponent_simulations, prior_temperature=1.0, dirichlet_epsilon=0.0)
+    student_settings = settings.with_overrides(simulations=student_simulations, forced_playouts=False, max_turns=0)
+    opponent_settings = student_settings.with_overrides(
+        simulations=opponent_simulations,
+        prior_temperature=EVALUATION_DEFAULTS.prior_temperature,
+        dirichlet_epsilon=EVALUATION_DEFAULTS.dirichlet_epsilon,
     )
     seats = (student, student_settings), (local, opponent_settings)
     _arena = seats, external, settings.max_turns, enable_checkmate
@@ -247,17 +256,15 @@ def arena(args):
         saved.setdefault("leaf_batch_size", 1)
         saved.setdefault("chance_alpha", 0.0)
         saved.setdefault("max_turns", 124)
-    keys = ("leaf_batch_size", "chance_alpha", "prior_temperature", "dirichlet_alpha", "dirichlet_epsilon", "max_turns")
-    options = dict(asdict(SearchSettings()), chance_alpha=0.0, forced_playouts=False)
-    for key in keys:
+    options = arena_defaults()
+    for key in options:
         requested = getattr(args, key, None)
         if requested is not None:
             options[key] = requested
         elif saved is not None and key in saved:
             options[key] = saved[key]
-    settings = TrainingSearchSettings(**options)
-    for key in keys:
-        setup[key] = getattr(settings, key)
+    settings = EVALUATION_DEFAULTS.with_overrides(**options)
+    setup.update(options)
     initargs = (
         checkpoint,
         args.reference,

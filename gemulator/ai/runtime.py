@@ -94,17 +94,17 @@ def _tactical_decision_steps(view, level, make_tree, cancelled, jobs, *, replay=
     return decision, attack
 
 
-def choose_action_steps(view, level="strong", *, model=None, cancelled=None, jobs=1, search_settings=None, opening_seed=None):
+def choose_action_steps(view, level="strong", *, model=None, cancelled=None, jobs=1, search_settings=None):
     if search_settings is not None:
         MCTSSearch.validate_settings(search_settings)
 
     def make_tree():
         return _search(load_model() if model is None else model, level, settings=search_settings)
 
-    return (yield from _decision_steps(view, level, make_tree, cancelled, jobs, opening_seed))
+    return (yield from _decision_steps(view, level, make_tree, cancelled, jobs))
 
 
-def _decision_steps(view, level, make_tree, cancelled, jobs, opening_seed, *, checkmate=True):
+def _decision_steps(view, level, make_tree, cancelled, jobs, *, checkmate=True, **search_options):
     """Share the play decision path. Only pure MCTS evaluation skips the proof."""
     started = perf_counter()
     decision, attack = None, {}
@@ -112,7 +112,7 @@ def _decision_steps(view, level, make_tree, cancelled, jobs, opening_seed, *, ch
         decision, attack = yield from _tactical_decision_steps(view, level, make_tree, cancelled, jobs)
     if decision is None:
         tree = make_tree()
-        decision = tree.search(view, cancelled=cancelled, opening_seed=opening_seed).decision
+        decision = tree.search(view, cancelled=cancelled, **search_options).decision
         decision.stats["nodes"] = decision.stats["simulations"] + attack.get("nodes", 0)
     decision.stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
     if decision.stats["value"] is not None:
@@ -120,7 +120,7 @@ def _decision_steps(view, level, make_tree, cancelled, jobs, opening_seed, *, ch
     return decision
 
 
-def choose_action(view, level="strong", *, model=None, cancelled=None, search_settings=None, opening_seed=None):
+def choose_action(view, level="strong", *, model=None, cancelled=None, search_settings=None):
     steps = choose_action_steps(
         view,
         level,
@@ -128,7 +128,6 @@ def choose_action(view, level="strong", *, model=None, cancelled=None, search_se
         cancelled=cancelled,
         jobs=search_jobs(),
         search_settings=search_settings,
-        opening_seed=opening_seed,
     )
     return run_search(steps, None if cancelled is None else lambda: check_cancelled(cancelled))
 
@@ -279,9 +278,7 @@ def _action_rank(item, index, depth, selected):
     )
 
 
-def _replay_search(
-    view, level, model, cancelled, jobs, plan, preferred, actor_view, forced_loss, search_settings, opening_seed
-):
+def _replay_search(view, level, model, cancelled, jobs, plan, preferred, actor_view, forced_loss, search_settings):
     """Score all moves with the replay floor, independently of any constrained selection."""
 
     def make_tree():
@@ -304,8 +301,6 @@ def _replay_search(
         view,
         cancelled=cancelled,
         root_visit_floor=floor,
-        opening_seed=opening_seed,
-        apply_root_prior=selection is None,
     ).decision.stats
     tactical_simulations = selection.stats["simulations"] if selection is not None else 0
     stats["nodes"] = stats["simulations"] + attack.get("nodes", 0) + tactical_simulations
@@ -325,7 +320,7 @@ def _proof_depths(tree, proofs):
     return {index: proof["depth"] for index, proof in zip(indices, proofs, strict=True)}
 
 
-def _return_ratings(model, level, recorded, stats, cancelled, jobs, actor_view, forced_loss, search_settings, opening_seed):
+def _return_ratings(model, level, recorded, stats, cancelled, jobs, actor_view, forced_loss, search_settings):
     """Evaluate the observed return without revealing it to the opening search."""
     _, reply = reservation_parts(_recorded_plan(recorded))
     tree, attack, search, selected = yield from _replay_search(
@@ -339,7 +334,6 @@ def _return_ratings(model, level, recorded, stats, cancelled, jobs, actor_view, 
         actor_view,
         forced_loss,
         search_settings,
-        opening_seed,
     )
     stats["return_candidates"] = search["root_candidates"]
     stats["return_checkmate_nodes"] = attack.get("nodes", 0)
@@ -461,7 +455,6 @@ def analyze_position_steps(
     previous_turn=None,
     jobs=1,
     search_settings=None,
-    opening_seed=None,
 ):
     """Rate the available moves and the recorded operation without revealing blind reserves."""
     if search_settings is not None:
@@ -511,7 +504,7 @@ def analyze_position_steps(
             forced_loss, previous_nodes = yield from played_win_steps(previous_view, opening, LIMITS[level], check)
     model = load_model() if model is None else model
     tree, attack, stats, selected = yield from _replay_search(
-        belief, level, model, cancelled, jobs, plan, preferred, actor == viewer, forced_loss, search_settings, opening_seed
+        belief, level, model, cancelled, jobs, plan, preferred, actor == viewer, forced_loss, search_settings
     )
     result["checkmate"] = {"attack": attack}
     result["stats"] = stats
@@ -560,7 +553,6 @@ def analyze_position_steps(
                 actor == viewer,
                 forced_loss,
                 search_settings,
-                opening_seed,
             )
             return_order = {}
             for reply_id, rating in reply_ratings.items():
@@ -679,7 +671,6 @@ def analyze_position(
     actual_operation=None,
     previous_turn=None,
     search_settings=None,
-    opening_seed=None,
 ):
     steps = analyze_position_steps(
         view,
@@ -689,7 +680,6 @@ def analyze_position(
         actual_operation=actual_operation,
         previous_turn=previous_turn,
         search_settings=search_settings,
-        opening_seed=opening_seed,
         jobs=search_jobs(),
     )
     return run_search(steps, None if cancelled is None else lambda: check_cancelled(cancelled))

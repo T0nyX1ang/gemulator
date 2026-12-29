@@ -5,8 +5,9 @@ from collections import namedtuple
 from enum import IntEnum
 
 from gemulator.ai.mcts.board import _with_draw_card
-from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, _distribution, _root_priors
-from gemulator.compat import dataclass, make_rng
+from gemulator.ai.mcts.search import MCTSSearch, SearchSettings
+from gemulator.ai.mcts.search import _distribution as _normalize
+from gemulator.compat import asdict, dataclass, make_rng
 from gemulator.engine import score
 
 
@@ -42,8 +43,9 @@ class SeedStream(IntEnum):
 class TrainingSearchSettings(SearchSettings):
     """Extend common search parameters with self-play and evaluation controls."""
 
-    prior_temperature: float = 1.1
+    dirichlet_alpha: float = 0.3
     dirichlet_epsilon: float = 0.25
+    prior_temperature: float = 1.1
     chance_alpha: float = 0.35
     forced_playouts: bool = True
     forced_playouts_k: float = 1.5
@@ -56,6 +58,9 @@ class TrainingSearchSettings(SearchSettings):
 
     def __post_init__(self):
         SearchSettings.__post_init__(self)
+        priors = (self.dirichlet_alpha, self.dirichlet_epsilon, self.prior_temperature)
+        if any(not math.isfinite(x) for x in priors) or self.prior_temperature <= 0 or not 0 <= self.dirichlet_epsilon <= 1:
+            raise ValueError("Invalid training prior setting.")
         if not math.isfinite(self.chance_alpha) or not 0 <= self.chance_alpha <= 1:
             raise ValueError("Invalid chance widening exponent.")
         integers = (self.full_ratio, self.temperature_half_life, self.max_turns)
@@ -76,6 +81,9 @@ class TrainingSearchSettings(SearchSettings):
         ):
             raise ValueError("Invalid forced exploration, full-search probability, or action temperature.")
 
+    def with_overrides(self, **overrides):
+        return type(self)(**(asdict(self) | overrides))
+
     def as_play(self, **overrides):
         """Project shared values into an ordinary play configuration."""
         values = {name: getattr(self, name) for name in SearchSettings.__annotations__}
@@ -87,6 +95,12 @@ class TrainingSearchSettings(SearchSettings):
         if half < 0:
             return self.temperature_start if ply <= -half else self.temperature_end
         return self.temperature_end + (self.temperature_start - self.temperature_end) * 0.5 ** (ply / half)
+
+
+# Shared by offline searches, standalone matches and champion selection.
+EVALUATION_DEFAULTS = TrainingSearchSettings(
+    prior_temperature=1.0, dirichlet_epsilon=0.0, chance_alpha=0.0, forced_playouts=False
+)
 
 
 def _upgrade_training_priors(saved):
@@ -109,6 +123,60 @@ def terminal_winners(game, limit=0):
             ranks = [(score(player), -len(player["cards"])) for player in game["players"]]
             return tuple(seat for seat, rank in enumerate(ranks) if rank == max(ranks))
     return ()
+
+
+def _distribution(weights, temperature=1.0):
+    if temperature == 1:
+        return _normalize(weights)
+    top = max(weights)
+    if not top:
+        return (1 / len(weights),) * len(weights)
+    scaled = [(weight / top) ** (1 / temperature) for weight in weights]
+    total = sum(scaled)
+    return tuple(weight / total for weight in scaled)
+
+
+def _root_noise_rng(actions, view, visible_key, opening_seed):
+    from hashlib import sha256
+
+    if opening_seed is None:
+        # Offline evaluation without opening seeds shares the visible-board stream across revisions.
+        key = visible_key + repr(tuple(actions)).encode()
+    else:
+        # Preserve the experimental paired-opening seed protocol.
+        key = repr(
+            (
+                opening_seed,
+                view["current_player"],
+                view["turn"],
+                view["revision"],
+                view["phase"],
+                tuple(actions),
+                0,
+            )
+        ).encode()
+    return make_rng(int.from_bytes(sha256(key).digest(), "big"))
+
+
+def _root_priors(priors, settings, rng=None):
+    """Apply temperature and Dirichlet mixing using an explicit noise stream."""
+    if len(priors) <= 1 and rng is None:
+        return priors
+    alpha, epsilon = settings.dirichlet_alpha, settings.dirichlet_epsilon
+    noisy = bool(alpha and epsilon)
+    if noisy:
+        if alpha < 0:  # Adaptive concentration.
+            alpha = 10 / len(priors)
+        if rng is None:
+            raise ValueError("A noise RNG is required when Dirichlet mixing is enabled.")
+
+        noise = tuple(rng.gammavariate(alpha, 1.0) for _ in priors)
+
+    if settings.prior_temperature != 1:
+        priors = _distribution(priors, settings.prior_temperature)
+    if not noisy:
+        return priors
+    return tuple((1 - epsilon) * prior + epsilon * weight for prior, weight in zip(priors, _distribution(noise), strict=True))
 
 
 def _training_root_priors(priors, settings, rng):
@@ -151,11 +219,11 @@ class _Chance:
 
 
 class TrainingMCTSSearch(MCTSSearch):
-    """Evaluate with deterministic selection, optional draw widening and a turn cap."""
+    """Evaluate with deterministic selection, optional root priors, draw widening and a turn cap."""
 
     def __init__(self, model, *, settings=None, noble_order=None, zero_sum_values=False):
         if settings is None:
-            settings = TrainingSearchSettings(prior_temperature=1, dirichlet_epsilon=0, chance_alpha=0, max_turns=0)
+            settings = EVALUATION_DEFAULTS.with_overrides(max_turns=0)
         super().__init__(model, settings=settings, noble_order=noble_order, zero_sum_values=zero_sum_values)
 
     @staticmethod
@@ -166,12 +234,42 @@ class TrainingMCTSSearch(MCTSSearch):
     def _terminal_winners(self, board):
         return terminal_winners(board, self.settings.max_turns)
 
-    def _root_identity(self, board, observer, root_choices, excluded):
-        identity = super()._root_identity(board, observer, root_choices, excluded)
-        if self.settings.chance_alpha:
+    def search(self, view, *, opening_seed=None, apply_root_prior=True, **options):
+        if opening_seed is not None and (type(opening_seed) is not int or opening_seed < 0):
+            raise ValueError("Expected a nonnegative opening seed or None.")
+        self._opening_seed = opening_seed
+        self._apply_root_prior = apply_root_prior
+        return super().search(view, **options)
+
+    def _prior_context(self, root_choices, opening_seed, apply_root_prior):
+        return apply_root_prior and root_choices is None, opening_seed
+
+    def _root_identity(self, board, observer, root_choices, excluded, view):
+        identity = super()._root_identity(board, observer, root_choices, excluded, view)
+        settings = self.settings
+        if settings.chance_alpha:
             # Isolate chance draws from play temperature, noise and the real deck.
             self._chance_rng = make_rng(int.from_bytes(identity[0], "big"))
-        return identity + (self.settings.chance_alpha, self.settings.max_turns)
+        identity += (settings.chance_alpha, settings.max_turns)
+        transform, self._prior_seed = self._prior_context(root_choices, self._opening_seed, self._apply_root_prior)
+        self._noisy = bool(settings.dirichlet_alpha and settings.dirichlet_epsilon)
+        self._transform = transform and (settings.prior_temperature != 1 or self._noisy)
+        self._visible_key = identity[0]
+        if self._transform:
+            seed = self._prior_seed if self._noisy else None
+            revision = view["revision"] if seed is not None else None
+            identity += (settings.prior_temperature, settings.dirichlet_alpha, settings.dirichlet_epsilon, seed, revision)
+        return identity
+
+    def _predict_root(self, position, view):
+        priors, values = super()._predict_root(position, view)
+        if self._transform:
+            priors = self._transform_root(priors, position, view, self._visible_key, self._prior_seed, self._noisy)
+        return priors, values
+
+    def _transform_root(self, priors, position, view, visible_key, opening_seed, noisy):
+        rng = _root_noise_rng(position.actions, view, visible_key, opening_seed) if noisy and len(priors) > 1 else None
+        return _root_priors(priors, self.settings, rng)
 
     def _new_branch(self, node, board, position, edge, seed, observer):
         return super()._new_branch(

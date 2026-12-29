@@ -14,8 +14,7 @@ from gemulator.ai.backend.numpy.inference import load_numpy
 from gemulator.ai.mcts.action_ids import noble_slots
 from gemulator.ai.mcts.board import encode_entity_board, noble_entities
 from gemulator.ai.mcts.checkpoint import DEFAULT_MODEL, state_bytes
-from gemulator.ai.mcts.search import SearchSettings
-from gemulator.ai.training.arena import arena
+from gemulator.ai.training.arena import arena, arena_defaults
 from gemulator.ai.training.files import (
     _replace_with_retry,
     atomic_write_bytes,
@@ -224,7 +223,6 @@ def _round_path(run, index):
 def _evaluate(run, candidate, champion, games, search, seed, jobs):
     # Resume only live-policy matches. A pre-migration MCTS-only arena stays untouched.
     result = run / f"arena-reference-{search.simulations}-checkmate.json"
-    live = SearchSettings(simulations=search.simulations)
     report = arena(
         SimpleNamespace(
             run=run,
@@ -239,9 +237,8 @@ def _evaluate(run, candidate, champion, games, search, seed, jobs):
             threads=jobs,
             resume=result.is_file() or result.with_suffix(".partial.json").is_file(),
             enable_checkmate=True,
-            chance_alpha=0.0,
-            max_turns=search.max_turns,
-            **asdict(live),
+            simulations=search.simulations,
+            **arena_defaults(max_turns=search.max_turns),
         )
     )
     return report["totals"]["reference"]
