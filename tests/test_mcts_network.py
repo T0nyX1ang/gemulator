@@ -43,7 +43,7 @@ from gemulator.ai.mcts.search import (
     _root_priors,
 )
 from gemulator.ai.runtime import _ratings, _replay_alternatives
-from gemulator.ai.training.arena import ArenaMappingError, _adapter_policy, _init_arena, arena
+from gemulator.ai.training.arena import ArenaMappingError, _adapter_policy, _full_decision, _init_arena, arena
 from gemulator.ai.training.arena import _play as play_arena
 from gemulator.ai.training.data import _collect_games, _Focus, collect, example_counts, iter_examples
 from gemulator.ai.training.evolve import _play, _promoted
@@ -52,6 +52,7 @@ from gemulator.ai.training.search import (
     SeedStream,
     TrainingMCTSSearch,
     TrainingSearchSettings,
+    WideningMCTSSearch,
     _training_root_priors,
     _upgrade_training_priors,
     run_seed,
@@ -129,9 +130,9 @@ class MCTSTests(unittest.TestCase):
             "dirichlet_epsilon",
             "trim_tree",
             "leaf_batch_size",
-            "chance_alpha",
         }
         extra = {
+            "chance_alpha",
             "forced_playouts",
             "forced_playouts_k",
             "full_probability",
@@ -153,10 +154,11 @@ class MCTSTests(unittest.TestCase):
                 SearchSettings(**{key: getattr(train, key)})
         projected = train.as_play()
         self.assertEqual(type(projected), SearchSettings)
-        self.assertEqual((play.chance_alpha, train.chance_alpha, projected.chance_alpha), (0, 0.35, 0))
-        self.assertEqual(asdict(projected), dict({key: getattr(train, key) for key in common}, chance_alpha=0.0))
-        with self.assertRaisesRegex(ValueError, "widening"):
-            MCTSSearch(_FixedModel(), settings=SearchSettings(chance_alpha=0.35))
+        self.assertEqual(train.chance_alpha, 0.35)
+        self.assertFalse(hasattr(projected, "chance_alpha"))
+        self.assertEqual(asdict(projected), {key: getattr(train, key) for key in common})
+        with self.assertRaises(TypeError):
+            SearchSettings(chance_alpha=0.35)
         self.assertEqual(
             train.as_play(prior_temperature=1, dirichlet_epsilon=0),
             SearchSettings(**dict(asdict(projected), prior_temperature=1, dirichlet_epsilon=0)),
@@ -197,12 +199,13 @@ class MCTSTests(unittest.TestCase):
         live = MCTSSearch(_BatchModel(), settings=common, zero_sum_values=True)
         offline = TrainingMCTSSearch(
             _BatchModel(),
-            settings=TrainingSearchSettings(**asdict(common), max_turns=0),
+            settings=TrainingSearchSettings(**asdict(common), max_turns=0, chance_alpha=0),
             selfplay=False,
             zero_sum_values=True,
         )
         a = live.search(view)
         b = offline.search(view, greedy=True)
+        self.assertFalse(hasattr(offline, "_chance_rng"))
         self.assertFalse(hasattr(live, "rng"))
         self.assertFalse(hasattr(live, "selfplay"))
         self.assertEqual(a._fields, ("decision", "q"))
@@ -490,7 +493,7 @@ class MCTSTests(unittest.TestCase):
             SearchSettings(simulations=0)
         for alpha in (-0.1, 1.1, float("nan")):
             with self.assertRaises(ValueError):
-                SearchSettings(chance_alpha=alpha)
+                TrainingSearchSettings(chance_alpha=alpha)
         with self.assertRaises(TypeError):
             SearchSettings(32, simulations=64)
 
@@ -1015,7 +1018,7 @@ assert result._fields == ('decision', 'q')
         card, seeds = next((card, seeds) for card, seeds in draws.items() if len(seeds) > 1)
         other_card, other_seeds = next((other, values) for other, values in draws.items() if other != card)
         self.assertIn(other_card, deck)
-        settings = SearchSettings(simulations=30, chance_alpha=0)
+        settings = SearchSettings(simulations=30)
         for move in (
             {"action": "reserve", "player_id": 0, "level": 1},
             {"action": "reserve", "player_id": 0, "card_id": game["market"]["1"][0]},
@@ -1121,11 +1124,10 @@ assert result._fields == ('decision', 'q')
         left = tree._position(dict(game, current_player=1))
         right = tree._position(dict(other, current_player=1))
         self.assertIsNot(left.actions, right.actions)
-        settings = SearchSettings(simulations=24, worlds=12)
+        common = SearchSettings(simulations=24, worlds=12)
+        settings = TrainingSearchSettings(**asdict(common), max_turns=0, chance_alpha=0)
         results = [
-            TrainingMCTSSearch(
-                _BatchModel(), settings=TrainingSearchSettings(**asdict(settings), max_turns=0), selfplay=False, seed=3
-            ).search(engine.snapshot(position))
+            TrainingMCTSSearch(_BatchModel(), settings=settings, selfplay=False, seed=3).search(engine.snapshot(position))
             for position in (game, other)
         ]
         first, second = results
@@ -1135,9 +1137,7 @@ assert result._fields == ('decision', 'q')
         self.assertEqual(first.decision.stats["samples"], 12)
         exported = engine.snapshot(other)
         exported["players"][1]["reserved"] = engine.snapshot(other, 1)["players"][1]["reserved"]
-        sanitized = TrainingMCTSSearch(
-            _BatchModel(), settings=TrainingSearchSettings(**asdict(settings), max_turns=0), selfplay=False, seed=3
-        ).search(exported)
+        sanitized = TrainingMCTSSearch(_BatchModel(), settings=settings, selfplay=False, seed=3).search(exported)
         self.assertEqual(sanitized.policy_target, first.policy_target)
         plans = legal_moves(game)
         for plan in plans:
@@ -1616,6 +1616,7 @@ class EntityTests(unittest.TestCase):
             ):
                 result = arena(args)
             self.assertEqual(result["student_sha256"], result["reference_sha256"])
+            self.assertEqual((result["arena_mode"], result["chance_alpha"]), ("full", 0))
             args.checkpoint = None
             with self.assertRaisesRegex(ValueError, "--checkpoint"):
                 arena(args)
@@ -1645,6 +1646,49 @@ class EntityTests(unittest.TestCase):
             play_arena(("reference", 42, 0))
             transform.assert_not_called()
 
+    def test_arena_cli_defaults_to_full_with_optional_widening(self):
+        with patch("gemulator.ai.training.arena.arena") as run:
+            for options, mode, alpha in (
+                ([], "full", None),
+                (["--chance-alpha", "0.35"], "full", 0.35),
+                (["--arena-mode", "mcts", "--chance-alpha", "0.5"], "mcts", 0.5),
+            ):
+                self.assertEqual(train_main(["arena", "--run", "unused", *options]), 0)
+                args = run.call_args.args[0]
+                self.assertEqual((args.arena_mode, args.chance_alpha), (mode, alpha))
+
+    def test_full_arena_widens_only_when_proof_needs_search(self):
+        game = new_game(seed=42)
+        moves = legal_moves(game)
+        wins = {i: move for i, move in enumerate(moves) if move.get("level") in (1, 2)}
+        self.assertEqual(len(wins), 2)
+        settings = TrainingSearchSettings(simulations=64, worlds=1, chance_alpha=0.35, max_turns=2)
+
+        def proof(*args, **kwargs):
+            yield from ()
+            return wins, {"depth": 1}
+
+        trees = []
+
+        def make_tree(*args, **kwargs):
+            tree = WideningMCTSSearch(*args, **kwargs)
+            trees.append(tree)
+            return tree
+
+        with (
+            patch("gemulator.ai.runtime.tactics_steps", proof),
+            patch("gemulator.ai.training.arena.WideningMCTSSearch", make_tree),
+        ):
+            decision = _full_decision(snapshot(game), _BatchModel(), settings, 42)
+            self.assertIn(decision.action, wins.values())
+            self.assertTrue(decision.stats["forced_win"])
+            self.assertEqual(decision.stats["simulations"], 64)
+            self.assertGreater(len(trees[0]._root.children), 2)
+            wins.popitem()
+            decision = _full_decision(snapshot(game), _BatchModel(), settings, 42)
+            self.assertEqual(decision.stats["simulations"], 0)
+            self.assertEqual(len(trees), 1)
+
     def test_full_arena_uses_live_search_and_seat_budgets(self):
         settings = TrainingSearchSettings(
             max_turns=2, leaf_batch_size=2, chance_alpha=0, prior_temperature=1.0, dirichlet_epsilon=0.0
@@ -1654,7 +1698,7 @@ class EntityTests(unittest.TestCase):
             patch("gemulator.ai.training.arena.load_model", side_effect=[_FixedModel(), _FixedModel()]),
             patch("gemulator.ai.runtime.tactics_steps", wraps=tactics_steps) as probe,
         ):
-            _init_arena("student", "reference", None, [], 7, 11, settings, False, "full")
+            _init_arena("student", "reference", None, [], 7, 11, settings, False)
             result = play_arena(("reference", 42, 1))
         self.assertEqual(probe.call_count, 2)
         self.assertEqual(result["native_simulations"], [11, 7])
@@ -1680,6 +1724,7 @@ class EntityTests(unittest.TestCase):
                 pairs=2,
                 seed=543,
                 simulations=20,
+                arena_mode="mcts",
                 student_simulations=None,
                 leaf_batch_size=1,
                 threads=2,
@@ -1746,14 +1791,16 @@ class EntityTests(unittest.TestCase):
                     arena(args)
                 args.resume = False
                 args.chance_alpha = 0.35
-                with self.assertRaisesRegex(ValueError, "widening"):
+                arena(args)
+                report = json.loads(full.read_text(encoding="utf-8"))
+                self.assertEqual((report["checkmate_mode"], report["chance_alpha"]), ("strict", 0.35))
+                args.resume = True
+                args.chance_alpha = 0
+                with self.assertRaisesRegex(ValueError, "settings must match"):
                     arena(args)
                 args.chance_alpha = None
-                arena(args)
-                self.assertEqual(json.loads(full.read_text(encoding="utf-8"))["checkmate_mode"], "strict")
-                args.resume = True
                 worker.reset_mock()
-                arena(args)
+                self.assertEqual(arena(args)["chance_alpha"], 0.35)
                 worker.assert_not_called()
 
     def test_collect_resume_keeps_completed_groups_and_random_seed(self):

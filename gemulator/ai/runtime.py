@@ -59,7 +59,7 @@ def explain_action(move, board, defense=None, *, forced_win=False, checkmate_dep
     return f"{detail} · {reason}" if reason else detail
 
 
-def _tactical_decision_steps(view, level, model, cancelled, jobs, *, replay=False, preferred=None, search_settings=None):
+def _tactical_decision_steps(view, level, make_tree, cancelled, jobs, *, replay=False, preferred=None):
     """Share the strict proof and the live tie-breaker, keeping replay ratings separate."""
     check_cancelled(cancelled)
     check = None if cancelled is None else lambda: check_cancelled(cancelled)
@@ -73,7 +73,7 @@ def _tactical_decision_steps(view, level, model, cancelled, jobs, *, replay=Fals
         plan = next(iter(wins.values()))
         decision = Decision(plan, "", {"method": "checkmate", "simulations": 0, "samples": 0})
     else:
-        tree = _search(load_model() if model is None else model, level, settings=search_settings)
+        tree = make_tree()
         decision = tree.search(view, cancelled=cancelled, root_choices=tuple(wins)).decision
         win_ids = {tree.root.actions[i]: plan for i, plan in wins.items()}
         ratings = _ratings(tree, only=win_ids)
@@ -97,12 +97,19 @@ def _tactical_decision_steps(view, level, model, cancelled, jobs, *, replay=Fals
 def choose_action_steps(view, level="strong", *, model=None, cancelled=None, jobs=1, search_settings=None, opening_seed=None):
     if search_settings is not None:
         MCTSSearch.validate_settings(search_settings)
+
+    def make_tree():
+        return _search(load_model() if model is None else model, level, settings=search_settings)
+
+    return (yield from _decision_steps(view, level, make_tree, cancelled, jobs, opening_seed))
+
+
+def _decision_steps(view, level, make_tree, cancelled, jobs, opening_seed):
+    """Use the same strict proof and tie-breaking rules for play and full arena."""
     started = perf_counter()
-    decision, attack = yield from _tactical_decision_steps(
-        view, level, model, cancelled, jobs, search_settings=search_settings
-    )
+    decision, attack = yield from _tactical_decision_steps(view, level, make_tree, cancelled, jobs)
     if decision is None:
-        tree = _search(load_model() if model is None else model, level, settings=search_settings)
+        tree = make_tree()
         decision = tree.search(view, cancelled=cancelled, opening_seed=opening_seed).decision
         decision.stats["nodes"] = decision.stats["simulations"] + attack.get("nodes", 0)
     decision.stats["elapsed_ms"] = round((perf_counter() - started) * 1000)
@@ -274,6 +281,10 @@ def _replay_search(
     view, level, model, cancelled, jobs, plan, preferred, actor_view, forced_loss, search_settings, opening_seed
 ):
     """Score all moves with the replay floor, independently of any constrained selection."""
+
+    def make_tree():
+        return _search(model, level, settings=search_settings)
+
     selection = None
     actor = view["current_player"]
     if forced_loss:
@@ -282,9 +293,9 @@ def _replay_search(
         attack = {"status": SKIPPED, "attacker": actor, "reason": "actor_view_required", "max_depth": LIMITS[level][0]}
     else:
         selection, attack = yield from _tactical_decision_steps(
-            view, level, model, cancelled, jobs, replay=True, preferred=preferred, search_settings=search_settings
+            view, level, make_tree, cancelled, jobs, replay=True, preferred=preferred
         )
-    tree = _search(model, level, settings=search_settings)
+    tree = make_tree()
     minimum = (tree.settings.simulations + 7) // 8
     floor = (plan, minimum) if plan is not None else None
     stats = tree.search(

@@ -1304,6 +1304,11 @@ class StaticSiteTests(unittest.TestCase):
                 "full_ratio",
                 "policy_target",
                 "max_turns",
+                "chance_alpha",
+                "_Chance",
+                "_chance_rng",
+                "_chance_choices",
+                "_sample_outcome",
             ):
                 self.assertNotIn(offline_name, search_source)
             # Serve from a nested URL to catch absolute asset references.

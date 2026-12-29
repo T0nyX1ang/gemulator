@@ -283,17 +283,22 @@ def draw_level(game, move):
     return None
 
 
-def prepare_draw(game, level, seed, card=None):
+def prepare_draw(game, level, seed):
     """Put the sampled card on top without changing the parent deck."""
     if level is None:
         return game
     deck = game["decks"][level]
     if len(deck) <= 1:
         return game
-    if card is None:
-        mask, order = _deck_draw(tuple(deck))
-        counter = mask * 4 + int(level) - 1
-        card = order[_draw_index(seed, counter, len(deck))]
+    mask, order = _deck_draw(tuple(deck))
+    counter = mask * 4 + int(level) - 1
+    card = order[_draw_index(seed, counter, len(deck))]
+    return _with_draw_card(game, level, card)
+
+
+def _with_draw_card(game, level, card):
+    """Put a selected draw on top without modifying the parent board."""
+    deck = game["decks"][level]
     if card == deck[-1]:
         return game
     decks = game["decks"].copy()

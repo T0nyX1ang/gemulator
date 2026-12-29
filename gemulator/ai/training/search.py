@@ -4,6 +4,7 @@ import math
 from collections import namedtuple
 from enum import IntEnum
 
+from gemulator.ai.mcts.board import _with_draw_card
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings, _distribution, _root_priors
 from gemulator.compat import dataclass, make_rng
 from gemulator.engine import score
@@ -57,6 +58,8 @@ class TrainingSearchSettings(SearchSettings):
 
     def __post_init__(self):
         SearchSettings.__post_init__(self)
+        if not math.isfinite(self.chance_alpha) or not 0 <= self.chance_alpha <= 1:
+            raise ValueError("Invalid chance widening exponent.")
         integers = (self.full_ratio, self.temperature_half_life, self.arena_temperature_turns, self.max_turns)
         if (
             any(type(n) is not int for n in integers)
@@ -78,7 +81,7 @@ class TrainingSearchSettings(SearchSettings):
 
     def as_play(self, **overrides):
         """Project shared values into an ordinary play configuration."""
-        values = {name: getattr(self, name) for name in SearchSettings.__annotations__ if name != "chance_alpha"}
+        values = {name: getattr(self, name) for name in SearchSettings.__annotations__}
         values.update(overrides)
         return SearchSettings(**values)
 
@@ -145,17 +148,112 @@ def _pruned_counts(node, settings, choices):
     return counts if any(counts) else node.counts(choices)
 
 
-class TrainingMCTSSearch(MCTSSearch):
-    """Reuse the same tree and PUCT while extending offline search policies.
+class _Chance:
+    """Sampled outcomes for one concrete parent and action, never shared across worlds."""
 
-    selfplay=False retains the evaluation arena's full budget, independent root
-    noise stream, and optional sampled action temperature.
-    """
+    __slots__ = ("move", "level", "remaining", "outcomes", "visits")
+
+    def __init__(self, move, level, prepared, first):
+        self.move = move
+        self.level = level
+        self.remaining = prepared["decks"][level][:-1]
+        self.outcomes = [first]
+        self.visits = 0
+
+
+class WideningMCTSSearch(MCTSSearch):
+    """Extend ordinary play with offline draw sampling only."""
 
     @staticmethod
     def validate_settings(settings):
         if not isinstance(settings, TrainingSearchSettings):
             raise TypeError("Offline search requires TrainingSearchSettings.")
+
+    def _root_identity(self, board, observer, root_choices, excluded):
+        identity = super()._root_identity(board, observer, root_choices, excluded)
+        if self.settings.chance_alpha:
+            # Isolate chance draws from play temperature, noise and the real deck.
+            self._chance_rng = make_rng(int.from_bytes(identity[0], "big"))
+        return identity + (self.settings.chance_alpha,)
+
+    def _new_branch(self, node, board, position, edge, seed, observer):
+        return super()._new_branch(
+            node,
+            board,
+            position,
+            edge,
+            seed,
+            observer,
+            wrap=self._wrap_branch if self.settings.chance_alpha else None,
+        )
+
+    @staticmethod
+    def _wrap_branch(move, level, prepared, first):
+        if level is not None and len(prepared["decks"][level]) > 1:
+            return _Chance(move, level, prepared, first)
+        return first
+
+    def _sample_outcome(self, branch, node, board, action, seed, observer):
+        # A batch collision retries the logical simulation after backup. Preserve
+        # its draw if the same concrete branch is selected again; an abandoned
+        # path must not publish its tentative expansion.
+        sampled = self._chance_choices.get(branch)
+        if sampled is not None:
+            return sampled[0]
+        outcomes = branch.outcomes
+        if branch.remaining and len(outcomes) < int((branch.visits + 1) ** self.settings.chance_alpha):
+            # Uniform without replacement on expansion, uniform reuse otherwise.
+            index = self._chance_rng.randrange(len(branch.remaining))
+            card = branch.remaining[index]
+            prepared = _with_draw_card(board, branch.level, card)
+            after, revealed = self._transition(prepared, branch.move, branch.level, observer)
+            entry = self._child(node, action, after, revealed)
+        else:
+            index = None
+            entry = outcomes[0] if len(outcomes) == 1 else self._chance_rng.choice(outcomes)
+        self._chance_choices[branch] = entry, index
+        return entry
+
+    def _run_simulation(self, world, seed, observer, cancelled, choices, opening, pending, predict_batch):
+        if not self.settings.chance_alpha:
+            return super()._run_simulation(world, seed, observer, cancelled, choices, opening, pending, predict_batch)
+        # One transaction per logical simulation, including retries.
+        self._chance_choices = {}
+        try:
+            return super()._run_simulation(world, seed, observer, cancelled, choices, opening, pending, predict_batch)
+        finally:
+            self._chance_choices.clear()
+
+    def _simulate(self, world, seed, observer, cancelled, choices, opening, pending):
+        if not self.settings.chance_alpha:
+            return super()._simulate(world, seed, observer, cancelled, choices, opening, pending)
+        chances = []
+
+        def resolve(branch, node, board, position, edge, seed, observer):
+            if not isinstance(branch, _Chance):
+                return branch
+            chances.append(branch)
+            action = position.actions[position.indices[edge]]
+            return self._sample_outcome(branch, node, board, action, seed, observer)
+
+        if not super()._simulate(world, seed, observer, cancelled, choices, opening, pending, resolve=resolve):
+            return False
+        # Count scheduled leaves as visits, but not retries after a batch collision.
+        for branch in chances:
+            entry, index = self._chance_choices[branch]
+            if index is not None:
+                branch.remaining.pop(index)
+                branch.outcomes.append(entry)
+            branch.visits += 1
+        return True
+
+
+class TrainingMCTSSearch(WideningMCTSSearch):
+    """Reuse the same tree and PUCT while extending offline search policies.
+
+    selfplay=False retains the evaluation arena's full budget, independent root
+    noise stream, and optional sampled action temperature.
+    """
 
     def __init__(self, model, *, settings=None, seed=0, selfplay=True, noble_order=None, zero_sum_values=False, rng=None):
         if settings is None:

@@ -9,14 +9,15 @@ from time import perf_counter
 
 from gemulator.ai.backend import load_model
 from gemulator.ai.checkmate.solver import run_search
-from gemulator.ai.mcts.search import SIMULATIONS, MCTSSearch, SearchSettings
-from gemulator.ai.runtime import choose_action_steps
+from gemulator.ai.mcts.search import SIMULATIONS
+from gemulator.ai.runtime import _decision_steps, choose_action_steps
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
 from gemulator.ai.training.files import file_hash, run_checkpoint, write_json
 from gemulator.ai.training.search import (
     SeedStream,
     TrainingMCTSSearch,
     TrainingSearchSettings,
+    WideningMCTSSearch,
     _upgrade_training_priors,
     run_seed,
     terminal_winners,
@@ -87,6 +88,14 @@ def _adapter_policy(labels, moves, board, seed, student_seat, adapter_seed):
     return target, total
 
 
+def _arena_mode(mode, training_arena):
+    if mode is None:
+        return "mcts" if training_arena else "full"
+    if mode not in ("mcts", "full") or (training_arena and mode == "full"):
+        raise ValueError("Full arena mode is only supported for standalone arena evaluation.")
+    return mode
+
+
 def _init_arena(
     checkpoint,
     reference,
@@ -96,19 +105,20 @@ def _init_arena(
     opponent_simulations,
     settings,
     training_arena,
-    arena_mode="mcts",
+    arena_mode=None,
 ):
     global _arena
-    full = arena_mode == "full"
-    student = load_model(checkpoint, cache_batches=full)
-    local = load_model(reference, cache_batches=full) if reference is not None else None
-    external = load_adapter(adapter, adapter_arg) if adapter is not None else None
+    arena_mode = _arena_mode(arena_mode, training_arena)
     # Standalone matches keep the historical offline turn cap, without
     # exposing training-only parameters in the ordinary search settings.
     if not isinstance(settings, TrainingSearchSettings):
         if training_arena:
             raise TypeError("Training arena requires TrainingSearchSettings.")
-        settings = TrainingSearchSettings(**asdict(settings), forced_playouts=False)
+        settings = TrainingSearchSettings(**asdict(settings), forced_playouts=False, chance_alpha=0)
+    full = arena_mode == "full"
+    student = load_model(checkpoint, cache_batches=full)
+    local = load_model(reference, cache_batches=full) if reference is not None else None
+    external = load_adapter(adapter, adapter_arg) if adapter is not None else None
     student_settings = TrainingSearchSettings(**dict(asdict(settings), simulations=student_simulations, forced_playouts=False))
     # Training evaluation and the reference never see training or student noise.
     opponent_settings = TrainingSearchSettings(
@@ -125,6 +135,22 @@ def _init_arena(
             **dict(asdict(student_settings), prior_temperature=1.0, dirichlet_epsilon=0.0)
         )
     _arena = student, local, external, student_settings, opponent_settings, training_arena, arena_mode
+
+
+def _full_decision(view, model, settings, seed):
+    # Custom budgets use standard proof limits. The outer game alone enforces the turn cap.
+    level = next((name for name, budget in SIMULATIONS.items() if budget == settings.simulations), "standard")
+    if settings.chance_alpha:
+
+        def make_tree():
+            return WideningMCTSSearch(model, settings=settings, zero_sum_values=True)
+
+        return run_search(_decision_steps(view, level, make_tree, worker_cancelled, jobs=1, opening_seed=seed))
+    return run_search(
+        choose_action_steps(
+            view, level, model=model, jobs=1, cancelled=worker_cancelled, search_settings=settings.as_play(), opening_seed=seed
+        )
+    )
 
 
 def _play(case):
@@ -162,10 +188,6 @@ def _play(case):
     methods = [{"mcts": 0, "strict": 0, "adapter": 0} for _ in range(2)]
     simulations = [0, 0]
     mapping = {"positions": 0, "legal_moves": 0, "mapped_moves": 0}
-    # Full mode uses the live fresh-tree decision and proof limits; the outer
-    # game still has the arena turn-cap safeguard. Custom budgets use standard
-    # proof limits (all four official tiers currently share the same limits).
-    live_settings = [student_settings.as_play(), opponent_settings.as_play()]
     while not winners:
         check_worker_cancelled()
         actor = board["current_player"]
@@ -173,19 +195,8 @@ def _play(case):
         tree = student_tree if actor == student_seat else opponent_tree
         native = student if actor == student_seat else local
         if arena_mode == "full" and native is not None:
-            settings = live_settings[0 if actor == student_seat else 1]
-            level = next((name for name, budget in SIMULATIONS.items() if budget == settings.simulations), "standard")
-            decision = run_search(
-                choose_action_steps(
-                    snapshot(board),
-                    level,
-                    model=native,
-                    jobs=1,
-                    cancelled=worker_cancelled,
-                    search_settings=settings,
-                    opening_seed=seed,
-                )
-            )
+            settings = student_settings if actor == student_seat else opponent_settings
+            decision = _full_decision(snapshot(board), native, settings, seed)
             move = decision.action
             st = decision.stats
             method = "strict" if st.get("forced_win") else "mcts"
@@ -263,9 +274,7 @@ def arena(args, *, search_settings=None):
     checkpoint = args.checkpoint or run_checkpoint(args.run)
     student_budget = args.student_simulations or args.simulations
     budget = str(student_budget) if student_budget == args.simulations else f"{student_budget}-vs-{args.simulations}"
-    arena_mode = getattr(args, "arena_mode", "mcts")
-    if arena_mode not in ("mcts", "full") or (arena_mode == "full" and search_settings is not None):
-        raise ValueError("Full arena mode is only supported for standalone arena evaluation.")
+    arena_mode = _arena_mode(getattr(args, "arena_mode", None), search_settings is not None)
     suffix = "-full" if arena_mode == "full" else ""
     result = args.run / f"arena-{name}-{budget}{suffix}.json"
     progress = result.with_suffix(".partial.json")
@@ -309,9 +318,9 @@ def arena(args, *, search_settings=None):
                 options[key] = requested
             elif saved is not None and key in saved:
                 options[key] = saved[key]
-        settings = SearchSettings(**options)
-        if arena_mode == "full":
-            MCTSSearch.validate_settings(settings)
+        defaults = {"chance_alpha": 0.0, "prior_temperature": 1.0, "dirichlet_epsilon": 0.0}
+        defaults.update(options)
+        settings = TrainingSearchSettings(**defaults, forced_playouts=False)
         for key in keys:
             setup[key] = getattr(settings, key)
     else:

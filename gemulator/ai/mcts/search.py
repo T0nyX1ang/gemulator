@@ -47,7 +47,6 @@ class SearchSettings(Record):
             ("prior_temperature", float),
             ("trim_tree", bool),
             ("leaf_batch_size", int),
-            ("chance_alpha", float),
         )
     )
     simulations = SIMULATIONS["standard"]
@@ -60,7 +59,6 @@ class SearchSettings(Record):
     prior_temperature = 1.0
     trim_tree = True
     leaf_batch_size = 8
-    chance_alpha = 0.0
 
     def __post_init__(self):
         integers = (self.simulations, self.worlds, self.leaf_batch_size)
@@ -80,12 +78,11 @@ class SearchSettings(Record):
         )
         if (
             any(not math.isfinite(x) for x in values)
-            or not 0 <= self.chance_alpha <= 1
             or self.cpuct <= 0
             or self.prior_temperature <= 0
             or not 0 <= self.dirichlet_epsilon <= 1
         ):
-            raise ValueError("Invalid search exploration, chance widening, or prior setting.")
+            raise ValueError("Invalid search exploration or prior setting.")
 
 
 @dataclass
@@ -367,19 +364,6 @@ class _Node:
         return [self.visits[index] for index, _ in choices]
 
 
-class _Chance:
-    """Sampled outcomes for one concrete parent and action, never shared across worlds."""
-
-    __slots__ = ("move", "level", "remaining", "outcomes", "visits")
-
-    def __init__(self, move, level, prepared, first):
-        self.move = move
-        self.level = level
-        self.remaining = prepared["decks"][level][:-1]
-        self.outcomes = [first]
-        self.visits = 0
-
-
 class MCTSSearch:
     """Search a reusable tree with an injected model's priors and two seat values.
 
@@ -391,8 +375,6 @@ class MCTSSearch:
     def validate_settings(settings):
         if type(settings) is not SearchSettings:
             raise TypeError("Live play and replay require SearchSettings; project training settings with as_play().")
-        if settings.chance_alpha:
-            raise ValueError("Progressive widening is only supported by training search.")
 
     def __init__(self, model, *, settings=None, noble_order=None, zero_sum_values=False):
         self.model = model
@@ -463,7 +445,7 @@ class MCTSSearch:
             self._tree_nodes.append(child)
         return [child, board, None, {}]
 
-    def _new_branch(self, node, board, position, edge, seed, observer):
+    def _new_branch(self, node, board, position, edge, seed, observer, *, wrap=None):
         local = position.indices[edge]
         action = position.actions[local]
         if local < len(position.takes):
@@ -474,33 +456,10 @@ class MCTSSearch:
         prepared = prepare_draw(board, level, seed)
         after, revealed = self._transition(prepared, move, level, observer)
         first = self._child(node, action, after, revealed)
-        if self.settings.chance_alpha and level is not None and len(board["decks"][level]) > 1:
-            return _Chance(move, level, prepared, first)
-        return first
+        return wrap(move, level, prepared, first) if wrap is not None else first
 
-    def _sample_outcome(self, branch, node, board, action, seed, observer):
-        # A batch collision retries the logical simulation after backup. Preserve
-        # its draw if the same concrete branch is selected again; an abandoned
-        # path must not publish its tentative expansion.
-        sampled = self._chance_choices.get(branch)
-        if sampled is not None:
-            return sampled[0]
-        outcomes = branch.outcomes
-        if branch.remaining and len(outcomes) < int((branch.visits + 1) ** self.settings.chance_alpha):
-            # Uniform without replacement on expansion, uniform reuse otherwise.
-            index = self._chance_rng.randrange(len(branch.remaining))
-            card = branch.remaining[index]
-            prepared = prepare_draw(board, branch.level, seed, card)
-            after, revealed = self._transition(prepared, branch.move, branch.level, observer)
-            entry = self._child(node, action, after, revealed)
-        else:
-            index = None
-            entry = outcomes[0] if len(outcomes) == 1 else self._chance_rng.choice(outcomes)
-        self._chance_choices[branch] = entry, index
-        return entry
-
-    def _simulate(self, world, seed, observer, cancelled, choices, opening, pending):
-        path, chances = [], []
+    def _simulate(self, world, seed, observer, cancelled, choices, opening, pending, *, resolve=None):
+        path = []
         node, board, position, children = world
         while position.actions:
             check_cancelled(cancelled)
@@ -514,12 +473,7 @@ class MCTSSearch:
             branch = children.get(edge)
             if branch is None:
                 branch = children[edge] = self._new_branch(node, board, position, edge, seed, observer)
-            if isinstance(branch, _Chance):
-                chances.append(branch)
-                action = position.actions[position.indices[edge]]
-                entry = self._sample_outcome(branch, node, board, action, seed, observer)
-            else:
-                entry = branch
+            entry = branch if resolve is None else resolve(branch, node, board, position, edge, seed, observer)
             node, board, position, children = entry
             if position is not None:
                 continue
@@ -544,14 +498,11 @@ class MCTSSearch:
             entry[2] = position
         else:
             raise RuleError("没有合法行动。")
-        # Count scheduled leaves as visits, but not retries after a batch collision.
-        for branch in chances:
-            entry, index = self._chance_choices[branch]
-            if index is not None:
-                branch.remaining.pop(index)
-                branch.outcomes.append(entry)
-            branch.visits += 1
         return True
+
+    def _run_simulation(self, world, seed, observer, cancelled, choices, opening, pending, predict_batch):
+        while not self._simulate(world, seed, observer, cancelled, choices, opening, pending):
+            self._flush(pending, predict_batch, cancelled)
 
     @staticmethod
     def _backup(path, actor, values):
@@ -612,6 +563,9 @@ class MCTSSearch:
             for move, (edge, _) in zip(position.moves, position.choices, strict=True):
                 visits = node.visits[edge]
                 yield opening, move, visits, node.edge_q[edge] if visits else None
+
+    def _root_identity(self, board, observer, root_choices, excluded):
+        return position_key(board, observer), root_choices, tuple(sorted(excluded))
 
     def _search_budget(self, view):
         return self.settings.simulations
@@ -683,10 +637,10 @@ class MCTSSearch:
         seeds = WORLD_SEEDS[: min(self.settings.worlds, max(1, budget - minimum))] or (-1,)
         hidden = any(cid is None for player in view["players"] for _, cid in reservations(player))
         board = sample_position(view, make_rng(seeds[0]))
-        identity = position_key(board, observer), root_choices, tuple(sorted(excluded)), self.settings.chance_alpha
+        identity = self._root_identity(board, observer, root_choices, excluded)
         if opening_seed is not None and (type(opening_seed) is not int or opening_seed < 0):
             raise ValueError("Expected a nonnegative opening seed or None.")
-        # Root calibration is independent of chance widening and proof tie-breaks.
+        # Root calibration is independent of proof tie-breaks.
         transform, prior_seed = self._prior_context(root_choices, opening_seed, apply_root_prior)
         settings = self.settings
         noisy = bool(settings.dirichlet_alpha and settings.dirichlet_epsilon)
@@ -708,9 +662,6 @@ class MCTSSearch:
             root = _Node(actor)
             cached = self._trees[identity] = root, {}, [root]
         self._root, self._positions, self._tree_nodes = cached
-        if self.settings.chance_alpha:
-            # Isolate chance draws from play temperature, noise and the real deck.
-            self._chance_rng = make_rng(int.from_bytes(identity[0], "big"))
         initial_nodes = len(self._tree_nodes) if self._positions else 0
         worlds = []
         floor_start = budget - minimum
@@ -773,16 +724,12 @@ class MCTSSearch:
                 opening = None
                 if step >= floor_start and target is not None and self._root.scheduled_visits(target) < minimum:
                     opening = target
-                self._chance_choices = {}
-                while not self._simulate(world, seed, observer, cancelled, choices, opening, pending):
-                    self._flush(pending, predict_batch, cancelled)
-                self._chance_choices.clear()
+                self._run_simulation(world, seed, observer, cancelled, choices, opening, pending, predict_batch)
                 if pending and len(pending) == batch_size:
                     self._flush(pending, predict_batch, cancelled)
             if pending:
                 self._flush(pending, predict_batch, cancelled)
         finally:
-            self._chance_choices = {}
             self._legal_cache.clear()
             if pending:
                 self._release_pending(pending)
