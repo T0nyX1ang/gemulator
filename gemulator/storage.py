@@ -317,23 +317,24 @@ class GameStore:
                     del self._analysis_cancelled[next(iter(self._analysis_cancelled))]
             if job is None or job["key"] != (step, viewer, level):
                 return {"cancelled": False}
-            if request_id is not None:
-                job["requests"].discard(request_id)
-                if job["requests"]:
-                    return {"cancelled": False}
-            self._analysis_job = None
-            job["event"].set()
-            return {"cancelled": True}
+            return self._release_analysis(job, request_id)
 
-    def cancel_analysis_job(self, identifier):
-        """Cancel exactly the browser computation that failed or was aborted."""
+    def cancel_analysis_job(self, identifier, request_id=None):
+        """Release one browser subscriber, or the whole job on computation failure."""
         with self._lock:
             job = self._analysis_job
             if job is None or job["id"] != identifier:
                 return {"cancelled": False}
-            self._analysis_job = None
-            job["event"].set()
-            return {"cancelled": True}
+            return self._release_analysis(job, request_id)
+
+    def _release_analysis(self, job, request_id):
+        if request_id is not None:
+            job["requests"].discard(request_id)
+            if job["requests"]:
+                return {"cancelled": False}
+        self._analysis_job = None
+        job["event"].set()
+        return {"cancelled": True}
 
     def begin_analysis(self, step=0, viewer=None, game_id=None, session_id=None, *, level=ANALYSIS_LEVEL, request_id=None):
         """Return the shared job, whether to join it, or an already cached result."""

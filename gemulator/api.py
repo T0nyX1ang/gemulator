@@ -10,6 +10,8 @@ from gemulator.storage import DEFAULT_CONTROLLERS, GameStore, StaleStateError
 ACTIONS = {"take", "buy", "reserve", "return_tokens", "choose_noble", "pass"}
 RECORD_SCHEMA = "gemulator-record-3"
 _AI_LEVEL_OPTIONS = "、".join(SIMULATIONS)
+# MCTS stores turns in four bytes. Leave the high bit free for replay and search increments.
+_MAX_SAVED_TURN = (1 << 31) - 1
 _METHODS = {
     "/api/state": "GET",
     "/api/replay": "GET",
@@ -247,13 +249,16 @@ def _saved_board(board):
 
     require(isinstance(board, dict))
     require(isinstance(board["id"], str) and 0 < len(board["id"]) <= 100)
-    for name in ("revision", "turn"):
-        require(type(board[name]) is int and board[name] >= 1)
+    require(type(board["revision"]) is int and board["revision"] >= 1)
+    require(type(board["turn"]) is int and 1 <= board["turn"] <= _MAX_SAVED_TURN)
+    idle = board.get("idle_takes", 0)
+    require(type(idle) is int and 0 <= idle <= board["turn"])
     require(type(board["current_player"]) is int and board["current_player"] in (0, 1))
     require(board["phase"] in ("action", "return_tokens", "choose_noble", "finished"))
     require(type(board["final_round"]) is bool and isinstance(board["winners"], list))
     require(all(type(p) is int and p in (0, 1) for p in board["winners"]))
     require(len(set(board["winners"])) == len(board["winners"]))
+    require(isinstance(board["nobles"], list))
     cards, nobles = [], list(board["nobles"])
     for name in ("market", "decks"):
         require(set(board[name]) == {"1", "2", "3"})
@@ -266,7 +271,7 @@ def _saved_board(board):
     for index, player in enumerate(board["players"]):
         require(type(player["id"]) is int and player["id"] == index)
         require(isinstance(player["name"], str) and 1 <= len(player["name"]) <= 20)
-        require(type(player["turns"]) is int and player["turns"] >= 0)
+        require(type(player["turns"]) is int and 0 <= player["turns"] <= _MAX_SAVED_TURN)
         for name in ("cards", "reserved", "nobles", "public_reserved"):
             require(isinstance(player.get(name, []), list))
         # Older recordings omitted this field when no reservations were public.
@@ -387,8 +392,8 @@ class Application:
     def complete_analysis(self, identifier, result):
         return self.store.complete_analysis(identifier, result)
 
-    def cancel_analysis_job(self, identifier):
-        return self.store.cancel_analysis_job(identifier)
+    def cancel_analysis_job(self, identifier, request_id=None):
+        return self.store.cancel_analysis_job(identifier, request_id)
 
     def export_session(self, *, resume=True):
         """Store one opening and action deltas; runtime-only state is optional."""

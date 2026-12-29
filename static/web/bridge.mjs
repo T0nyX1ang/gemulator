@@ -10,6 +10,7 @@ const storageKey = `gemulator${storageSuffix}`;
 const workers = { turn: null, analysis: null };
 const active = { turn: null, analysis: null };
 const pendingAnalysis = new Map();
+let nextSubscriber = 0;
 
 function stopped() {
   const error = new Error("计算已取消，牌桌已更新。");
@@ -132,6 +133,52 @@ function queryObject(url) {
   return query;
 }
 
+async function runAnalysis(job, signal) {
+  try {
+    const result = await compute("analysis", { op: "compute-analysis", job }, signal);
+    return await rpc(table, { op: "complete-analysis", id: job.id, result });
+  } catch (error) {
+    await rpc(table, { op: "cancel-analysis", id: job.id }).catch(() => {});
+    throw error;
+  } finally {
+    pendingAnalysis.delete(job.id);
+  }
+}
+
+async function requestAnalysis(query, signal) {
+  // The table registers each caller before it reports whether the job is shared.
+  if (signal && !query.request_id) query.request_id = [`browser-${++nextSubscriber}`];
+  const job = await rpc(table, { op: "prepare-analysis", query });
+  if (job.cached) {
+    if (signal?.aborted) throw stopped();
+    return job.cached;
+  }
+  let shared = pendingAnalysis.get(job.id);
+  if (!shared) {
+    if (job.follower) throw stopped();
+    const controller = new AbortController();
+    shared = { controller, promise: runAnalysis(job, controller.signal) };
+    pendingAnalysis.set(job.id, shared);
+  }
+  if (!signal) return shared.promise;
+  let onAbort;
+  const aborted = new Promise((_, reject) => {
+    onAbort = () => {
+      rpc(table, { op: "cancel-analysis", id: job.id, request_id: query.request_id[0] })
+        .then(({ cancelled }) => { if (cancelled) shared.controller.abort(); })
+        .catch(() => {});
+      reject(stopped());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+  try {
+    return await Promise.race([aborted, shared.promise]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 async function request(url, options = {}) {
   const parsed = new URL(url, location.href);
   const path = parsed.pathname;
@@ -162,33 +209,12 @@ async function request(url, options = {}) {
     }
   }
   if (path === "/api/replay-analysis" && method === "GET") {
-    const job = await rpc(table, { op: "prepare-analysis", query });
-    if (job.cached) return job.cached;
-    if (pendingAnalysis.has(job.id)) return pendingAnalysis.get(job.id);
-    if (job.follower) throw stopped();
-    const promise = (async () => {
-      try {
-        const result = await compute(
-          "analysis",
-          { op: "compute-analysis", job },
-          options.signal,
-        );
-        return await rpc(table, { op: "complete-analysis", id: job.id, result });
-      } catch (error) {
-        // The server assigned an exact identity even when the GET omitted
-        // viewer/game/session/level. Never cancel a newer replacement job.
-        await rpc(table, { op: "cancel-analysis", id: job.id }).catch(() => {});
-        throw error;
-      } finally {
-        pendingAnalysis.delete(job.id);
-      }
-    })();
-    pendingAnalysis.set(job.id, promise);
-    return promise;
+    return requestAnalysis(query, options.signal);
   }
+  const currentAnalysis = active.analysis;
   const result = await rpc(table, { op: "request", path, method, query, body });
   if (path === "/api/replay-analysis-cancel" && result.cancelled)
-    cancel("analysis");
+    cancel("analysis", currentAnalysis);
   if (
     path === "/api/new-game" || path === "/api/record/import" ||
     (path === "/api/ai-control" && !result.ai_thinking)

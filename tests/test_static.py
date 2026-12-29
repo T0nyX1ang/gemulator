@@ -605,6 +605,7 @@ def _check_purchase(page):
     reset = page.get_by_role("button", name="恢复默认")
     assert gold.is_disabled() and reset.is_disabled()
     green.click()
+    page.evaluate("setAILevel(1, 'standard')")
     check_payment(green=1, red=1, gold=1)
     green.click()
     check_payment(red=1, gold=2)
@@ -645,10 +646,30 @@ def _check_purchase(page):
     assert page.evaluate("state.log[1].action.payment") == dict.fromkeys(COLORS, 0) | {"green": 2, "gold": 1}
 
 
+def _check_shared_analysis(page):
+    result = page.evaluate("""async () => {
+        const results = [];
+        for (const viewer of [0, 1]) {
+            const controllers = [new AbortController(), new AbortController()];
+            const url = '/api/replay-analysis?step=0&level=fast&viewer=' + viewer;
+            const requests = controllers.map(({signal}, i) =>
+                Gemulator.request(viewer ? url : url + '&request_id=shared-' + i, {signal})
+                    .then(report => report.stats.simulations, error => error.status));
+            await Gemulator.getState();
+            controllers[viewer].abort();
+            results.push(await Promise.all(requests));
+            if (!(await Gemulator.request(url)).cached) throw Error('Missing shared analysis');
+        }
+        return results;
+    }""")
+    assert result == [[409, 400], [400, 409]]
+
+
 def _check_game(page, address):
     page.goto(address)
     page.wait_for_function("Gemulator.engine === 'micropython' && typeof state !== 'undefined' && state !== null")
     _check_batched_predictions(page)
+    _check_shared_analysis(page)
     assert page.evaluate("""() => [
         formatReplayScore({score: -100}), formatReplayScore({score: -100, forced_loss: true}),
         formatReplayScore({score: -99.95}), formatReplayScore({score: -99.94}),
@@ -733,6 +754,9 @@ def _check_game(page, address):
     undo = page.get_by_role("button", name="撤回动作")
     assert undo.is_visible() and undo.is_disabled()
     blue.click()
+    page.locator("#ai-level-1").select_option("strong")
+    page.wait_for_function("state.ai_levels[1] === 'strong' && !aiControlInFlight")
+    _check_bank(page, stock, {"blue": 1})
     assert undo.is_enabled()
     undo.click()
     _check_bank(page, stock, {})
@@ -1014,6 +1038,7 @@ def _check_game(page, address):
         _check_return(page, stock, players, {}, taken)
         held_blue.click()
         return_blue.click()
+        page.evaluate("setAILevel(1, 'fast')")
         _check_return(page, stock, players, {"blue": 2}, taken)
         if cancel:
             undo.click()
@@ -1058,6 +1083,7 @@ def _check_game(page, address):
     assert return_confirm.is_disabled()
     assert not page.locator(".player-panel:not(.active) [data-return-color]").count()
     return_blue.click()
+    page.evaluate("setAILevel(1, 'fast')")
     _check_return(page, return_stock, players, {"blue": 1})
     assert held_blue.get_attribute("aria-pressed") == "true"
     held_blue.click()

@@ -10,7 +10,7 @@ from gemulator.ai import Decision, choose_action
 from gemulator.ai.checkmate import winning_moves
 from gemulator.ai.checkmate.solver import _card_mask
 from gemulator.ai.mcts.action_ids import action_indices
-from gemulator.ai.runtime import _ratings, _search, load_model
+from gemulator.ai.runtime import _ratings, _search, analyze_position, load_model
 from gemulator.ai.training.search import TrainingMCTSSearch, TrainingSearchSettings
 from gemulator.api import Application, RequestError
 from gemulator.catalog import CARDS, COLOR_NAMES, COLORS
@@ -331,6 +331,13 @@ class GameRecordTests(HTTPTestCase):
             lambda r: r["initial"]["bank"].update(white=99),
             lambda r: r["actions"][0].update(tokens={"gold": 1}),
             lambda r: r["initial"].update(revision=True),
+            lambda r: r["initial"].update(turn=1 << 32),
+            lambda r: r["initial"]["players"][1].update(turns=(1 << 32) - 1),
+            lambda r: r["initial"].update(idle_takes="0"),
+            lambda r: r["initial"].update(idle_takes=False),
+            lambda r: r["initial"].update(idle_takes=-1),
+            lambda r: r["initial"].update(idle_takes=1 << 32),
+            lambda r: r["initial"].update(nobles=dict.fromkeys(r["initial"]["nobles"])),
             lambda r: r["actions"].append({"action": "pass"}),
             lambda r: r.update(resume={"revision": 0}),
             lambda r: r.update(resume={"ai_running": []}),
@@ -378,6 +385,14 @@ class GameRecordTests(HTTPTestCase):
         self.assertFalse(self.source.cancel_analysis_job(first["id"])["cancelled"])
         self.assertEqual(self.source.begin_analysis(query), {"id": replacement["id"], "follower": True})
         self.assertTrue(self.source.cancel_analysis_job(replacement["id"])["cancelled"])
+
+    def test_browser_abort_only_releases_its_own_subscription(self):
+        first = self.source.begin_analysis({"request_id": ["first"]})
+        second = self.source.begin_analysis({"request_id": ["second"]})
+        self.assertEqual(second, {"id": first["id"], "follower": True})
+        self.assertFalse(self.source.cancel_analysis_job(first["id"], "first")["cancelled"])
+        self.assertFalse(self.source.cancel_analysis_job(first["id"], "first")["cancelled"])
+        self.assertTrue(self.source.cancel_analysis_job(second["id"], "second")["cancelled"])
 
     def test_import_invalidates_old_ai_and_analysis_results(self):
         store = self.server.store
@@ -740,6 +755,30 @@ class ChanceTrace(TrainingMCTSSearch):
 
 
 class ReplayRegressionTests(unittest.TestCase):
+    def test_card_keeps_tactical_payment_when_recorded_win_gets_more_visits(self):
+        game = new_game(seed=0)
+        for cid in ("c77", "c81", "c85"):
+            grant(game, 0, cid)
+        for cid in ("c79", "c83", "c73", "c00", "c08", "c16", "c24", "c32", "c09", "c33", "c07"):
+            grant(game, 1, cid)
+        game.update(current_player=1, turn=48, final_round=True)
+        game["players"][0]["turns"] = 24
+        game["players"][1]["turns"] = 23
+        give_tokens(game, 1, {"white": 1, "blue": 1, "green": 1, "red": 2, "black": 1, "gold": 4})
+        move = {"action": "buy", "player_id": 1, "card_id": "c54", "payment": {"gold": 3}}
+        actual = {"step": 48, "through_step": 48, "action": move, "followups": [], "complete": True}
+        report = analyze_position(snapshot(game), "fast", model=UniformModel(), actual_operation=actual)
+        recommendation = report["recommendation"]
+        played = report["actual_operation"]
+        card = report["cards"]["c54"]
+        self.assertTrue(played["forced_win"] and recommendation["forced_win"])
+        self.assertGreater(played["visits"], recommendation["visits"])
+        self.assertEqual(recommendation["action"]["card_id"], "c54")
+        self.assertEqual(card["best_action"], "buy")
+        purchase = card["alternatives"]["buy"]
+        self.assertEqual(purchase["action"]["payment"]["gold"], 2)
+        self.assertEqual(purchase["visits"], recommendation["visits"])
+
     def test_public_refill_can_refute_a_win_in_both_play_and_replay(self):
         game = new_game(seed=42)
         game["turn"] = 55

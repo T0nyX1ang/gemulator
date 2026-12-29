@@ -131,7 +131,7 @@ def execute(message):
     if operation == "complete-analysis":
         return application.complete_analysis(message["id"], message["result"])
     if operation == "cancel-analysis":
-        return application.cancel_analysis_job(message["id"])
+        return application.cancel_analysis_job(message["id"], message.get("request_id"))
     if operation == "export":
         return application.export_session()
     raise RequestError("未知的浏览器请求。", 404)

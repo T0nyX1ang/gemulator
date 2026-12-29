@@ -1526,9 +1526,13 @@ function acceptState(updated, { handoff = true } = {}) {
     replay = null;
   }
   const restarted = previous && previous.session_id !== updated.session_id;
-  const changed = !previous || restarted || previous.id !== updated.id || previous.revision !== updated.revision;
+  // AI controls also increment revision without changing the position.
+  const changed = !previous || restarted || previous.id !== updated.id ||
+    previous.turn !== updated.turn || previous.phase !== updated.phase ||
+    previous.current_player !== updated.current_player || previous.viewer !== updated.viewer ||
+    previous.history_length !== updated.history_length;
   state = updated;
-  if (changed || (!pendingTake && !pendingPurchase)) resetActionSelection();
+  if (changed) resetActionSelection();
   render();
   if (previous && changed) closeDialogs();
   if (restarted) toast("服务已重启，已开始新的对局。");

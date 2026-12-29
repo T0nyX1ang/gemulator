@@ -602,21 +602,16 @@ def analyze_position_steps(
     stats["value"] = result["recommendation"]["score"] if result["recommendation"] else None
     stats["selected_visits"] = result["recommendation"]["visits"] if result["recommendation"] else 0
 
-    card_ranks, deck_ranks = {}, {}
-    for index, candidate in zip(ranked, result["actions"], strict=True):
+    # The main ranking already includes the tactical tie-break between proven wins.
+    for candidate in result["actions"]:
         item = {key: value for key, value in candidate.items() if key != "return_options"}
         action = item["action"]
         cid, tier, kind = action.get("card_id"), action.get("level"), action["action"]
-        rank = _action_rank(item, index, item.get("checkmate_depth"), None)
         if cid is not None:
             card = result["cards"].setdefault(cid, {"kind": "action", "best_action": kind, "alternatives": {}})
-            alternatives = card["alternatives"]
-            if kind not in alternatives or rank < card_ranks[cid, kind]:
-                alternatives[kind] = item
-                card_ranks[cid, kind] = rank
-        elif tier is not None and (tier not in deck_ranks or rank < deck_ranks[tier]):
-            result["decks"][str(tier)] = dict(item, kind="action", expected=True, samples=stats["samples"])
-            deck_ranks[tier] = rank
+            card["alternatives"].setdefault(kind, item)
+        elif tier is not None:
+            result["decks"].setdefault(str(tier), dict(item, kind="action", expected=True, samples=stats["samples"]))
 
     for cid, card in result["cards"].items():
         alternatives = card["alternatives"]
@@ -624,8 +619,7 @@ def analyze_position_steps(
         if purchase is not None and "payment" not in purchase["action"]:
             action = dict(purchase["action"], payment=default_payment(board["players"][actor], cid))
             alternatives["buy"] = dict(purchase, action=action)
-        top = min(alternatives, key=lambda option: card_ranks[cid, option])
-        card.update(score=alternatives[top]["score"], best_action=top)
+        card["score"] = alternatives[card["best_action"]]["score"]
 
     # A human can pick a different take/return sequence that has the exact
     # same successor. Use its representative value and keep the chosen pickup.
