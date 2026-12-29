@@ -41,19 +41,12 @@ class SeedStream(IntEnum):
 
 @dataclass(frozen=True, slots=True)
 class TrainingSearchSettings(SearchSettings):
-    """Extend common search parameters with self-play and evaluation controls."""
+    """Offline evaluation controls, disabled exploration by default."""
 
     dirichlet_alpha: float = 0.3
-    dirichlet_epsilon: float = 0.25
-    prior_temperature: float = 1.1
-    chance_alpha: float = 0.35
-    forced_playouts: bool = True
-    forced_playouts_k: float = 1.5
-    full_probability: float = 0.25
-    full_ratio: int = 5
-    temperature_start: float = 1.25
-    temperature_end: float = 0.8
-    temperature_half_life: int = 6
+    dirichlet_epsilon: float = 0.0
+    prior_temperature: float = 1.0
+    chance_alpha: float = 0.0
     max_turns: int = 124
 
     def __post_init__(self):
@@ -63,23 +56,8 @@ class TrainingSearchSettings(SearchSettings):
             raise ValueError("Invalid training prior setting.")
         if not math.isfinite(self.chance_alpha) or not 0 <= self.chance_alpha <= 1:
             raise ValueError("Invalid chance widening exponent.")
-        integers = (self.full_ratio, self.temperature_half_life, self.max_turns)
-        if (
-            any(type(n) is not int for n in integers)
-            or self.full_ratio < 1
-            or self.temperature_half_life == 0
-            or self.max_turns < 0
-            or self.max_turns % 2
-        ):
-            raise ValueError("Invalid training search ratio, temperature schedule, or even turn limit.")
-        values = (self.forced_playouts_k, self.full_probability, self.temperature_start, self.temperature_end)
-        if (
-            any(not math.isfinite(x) for x in values)
-            or self.forced_playouts_k < 0
-            or not 0 <= self.full_probability <= 1
-            or min(self.temperature_start, self.temperature_end) < 0
-        ):
-            raise ValueError("Invalid forced exploration, full-search probability, or action temperature.")
+        if type(self.max_turns) is not int or self.max_turns < 0 or self.max_turns % 2:
+            raise ValueError("Invalid even turn limit.")
 
     def with_overrides(self, **overrides):
         return type(self)(**(asdict(self) | overrides))
@@ -90,17 +68,43 @@ class TrainingSearchSettings(SearchSettings):
         values.update(overrides)
         return SearchSettings(**values)
 
+
+@dataclass(frozen=True, slots=True)
+class SelfPlaySearchSettings(TrainingSearchSettings):
+    """Self-play exploration, budget sampling and action sampling controls."""
+
+    dirichlet_epsilon: float = 0.25
+    prior_temperature: float = 1.1
+    chance_alpha: float = 0.35
+    forced_playouts: bool = True
+    forced_playouts_k: float = 1.5
+    full_probability: float = 0.25
+    full_ratio: int = 5
+    temperature_start: float = 1.25
+    temperature_end: float = 0.8
+    temperature_half_life: int = 6
+
+    def __post_init__(self):
+        TrainingSearchSettings.__post_init__(self)
+        if type(self.forced_playouts) is not bool:
+            raise TypeError("forced_playouts must be a bool.")
+        integers = (self.full_ratio, self.temperature_half_life)
+        if any(type(n) is not int for n in integers) or self.full_ratio < 1 or self.temperature_half_life == 0:
+            raise ValueError("Invalid self-play search ratio or temperature schedule.")
+        values = (self.forced_playouts_k, self.full_probability, self.temperature_start, self.temperature_end)
+        if (
+            any(not math.isfinite(x) for x in values)
+            or self.forced_playouts_k < 0
+            or not 0 <= self.full_probability <= 1
+            or min(self.temperature_start, self.temperature_end) < 0
+        ):
+            raise ValueError("Invalid forced exploration, full-search probability, or action temperature.")
+
     def selfplay_temperature(self, ply):
         half = self.temperature_half_life
         if half < 0:
             return self.temperature_start if ply <= -half else self.temperature_end
         return self.temperature_end + (self.temperature_start - self.temperature_end) * 0.5 ** (ply / half)
-
-
-# Shared by offline searches, standalone matches and champion selection.
-EVALUATION_DEFAULTS = TrainingSearchSettings(
-    prior_temperature=1.0, dirichlet_epsilon=0.0, chance_alpha=0.0, forced_playouts=False
-)
 
 
 def _upgrade_training_priors(saved):
@@ -223,13 +227,13 @@ class TrainingMCTSSearch(MCTSSearch):
 
     def __init__(self, model, *, settings=None, noble_order=None, zero_sum_values=False):
         if settings is None:
-            settings = EVALUATION_DEFAULTS.with_overrides(max_turns=0)
+            settings = TrainingSearchSettings(max_turns=0)
         super().__init__(model, settings=settings, noble_order=noble_order, zero_sum_values=zero_sum_values)
 
     @staticmethod
     def validate_settings(settings):
-        if not isinstance(settings, TrainingSearchSettings):
-            raise TypeError("Offline search requires TrainingSearchSettings.")
+        if type(settings) is not TrainingSearchSettings:
+            raise TypeError("Offline evaluation requires TrainingSearchSettings.")
 
     def _terminal_winners(self, board):
         return terminal_winners(board, self.settings.max_turns)
@@ -351,9 +355,14 @@ class SelfPlayMCTSSearch(TrainingMCTSSearch):
 
     def __init__(self, model, *, settings=None, seed=0, noble_order=None, zero_sum_values=False, rng=None):
         if settings is None:
-            settings = TrainingSearchSettings()
+            settings = SelfPlaySearchSettings()
         super().__init__(model, settings=settings, noble_order=noble_order, zero_sum_values=zero_sum_values)
         self.rng = make_rng(seed) if rng is None else rng
+
+    @staticmethod
+    def validate_settings(settings):
+        if type(settings) is not SelfPlaySearchSettings:
+            raise TypeError("Self-play search requires SelfPlaySearchSettings.")
 
     def _search_budget(self, view):
         self._action_temperature = self.settings.selfplay_temperature(view["turn"])

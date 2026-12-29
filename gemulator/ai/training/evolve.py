@@ -27,7 +27,7 @@ from gemulator.ai.training.fit import fit
 from gemulator.ai.training.search import (
     SeedStream,
     SelfPlayMCTSSearch,
-    TrainingSearchSettings,
+    SelfPlaySearchSettings,
     _upgrade_training_priors,
     run_seed,
     terminal_winners,
@@ -92,12 +92,12 @@ def add_arguments(parser, positive):
         "update_threshold": "Required win rate among decisive arena games",
         "stop_after_failures": "Consecutive rejections before stopping (changeable on resume); zero disables",
     }
-    for defaults in (EvolutionSettings(), TrainingSearchSettings()):
+    for defaults in (EvolutionSettings(), SelfPlaySearchSettings()):
         for key, default in asdict(defaults).items():
             flag = "--" + key.replace("_", "-")
             options = {"action": BooleanOptionalAction} if isinstance(default, bool) else {"type": type(default)}
             label = helps.get(key, key.replace("_", " ").capitalize())
-            if isinstance(defaults, TrainingSearchSettings) and key not in helps:
+            if isinstance(defaults, SelfPlaySearchSettings) and key not in helps:
                 label = f"Self-play only: {label}"
             parser.add_argument(flag, **options, help=f"{label} (new run default: {default})")
 
@@ -202,10 +202,17 @@ def _settings(args, config_class, saved):
         field.name: getattr(args, field.name) for field in fields(config_class) if getattr(args, field.name, None) is not None
     }
     if saved is not None:
-        mismatches = [key for key, value in overrides.items() if key != "stop_after_failures" and value != saved[key]]
+        stop = overrides.pop("stop_after_failures", None)
+        mismatches = [key for key, value in overrides.items() if value != saved.get(key)]
         if mismatches:
             raise ValueError(f"Resume settings must match the original run: {', '.join(mismatches)}")
-        return config_class(**(saved | overrides))
+        # Only the stopping rule may change. Keep saved types for validation (1 == True).
+        if stop is not None:
+            saved = dict(saved, stop_after_failures=stop)
+        try:
+            return config_class(**saved)
+        except TypeError as error:
+            raise ValueError(f"Invalid settings in run.json: {error}") from error
     return config_class(**overrides)
 
 
@@ -280,7 +287,7 @@ def _evolve(args, run):
     file_format = checkpoint_format(args, state)
     exported = run / f"checkpoint.{file_format}"
     training = _settings(args, EvolutionSettings, state["training"] if state else None)
-    search = _settings(args, TrainingSearchSettings, state["search"] if state else None)
+    search = _settings(args, SelfPlaySearchSettings, state["search"] if state else None)
     if not search.full_probability or not search.max_turns:
         raise ValueError("Evolution requires a positive full-search probability and an even positive turn cap.")
     if state is None:

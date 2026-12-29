@@ -942,6 +942,7 @@ class ReplayRegressionTests(unittest.TestCase):
                         worlds=3,
                         prior_temperature=1,
                         dirichlet_epsilon=0,
+                        chance_alpha=0.35,
                         leaf_batch_size=8,
                     ),
                 )

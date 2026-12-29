@@ -1,5 +1,5 @@
 """Offline self-play, optimization, and evaluation tools."""
 
-from gemulator.ai.training.search import TrainingSearchSettings
+from gemulator.ai.training.search import SelfPlaySearchSettings, TrainingSearchSettings
 
-__all__ = ("TrainingSearchSettings",)
+__all__ = ("TrainingSearchSettings", "SelfPlaySearchSettings")

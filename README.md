@@ -152,7 +152,7 @@ MCTS 固定根观察者，以可见局面建立根节点，后继按行动和观
 
 离线训练搜索的根先验由 `TrainingSearchSettings` 的三个字段控制。策略温度 `prior_temperature`（τ）必须为有限正数，Dirichlet 浓度 `dirichlet_alpha`（α）默认为 0.3，负值表示使用 10 除以合法动作数。噪声混合比例 `dirichlet_epsilon`（ε）取值为 0 至 1。先计算 P′ = normalize(P^(1/τ))，再混合 (1−ε)P′ + ε Dirichlet(α)。ε=0 或 α=0 只关闭噪声，不关闭温度。
 
-实战和复盘始终使用模型原始根先验。完整预算自对弈使用 `TrainingSearchSettings()`（τ=1.1、α=0.3、ε=0.25），低预算自对弈不变换。离线搜索、独立擂台和自进化内部评估共用 `EVALUATION_DEFAULTS`（τ=1、ε=0、PW 关闭）。内部评估始终保持这些设置。
+实战和复盘始终使用模型原始根先验。完整预算自对弈使用 `SelfPlaySearchSettings()`（τ=1.1、α=0.3、ε=0.25），低预算自对弈不变换。离线搜索、独立擂台和自进化内部评估默认使用 `TrainingSearchSettings()`（τ=1、ε=0、PW 关闭）。内部评估始终保持这些设置。自对弈配置继承训练搜索配置，覆盖探索默认值，并独占强制探索、预算采样及动作采样温度参数与校验。
 
 Python 调用中，`SearchSettings` 已移除根先验参数。旧代码请将 `fpu_root` 之后的参数改用关键字传入，例如 `SearchSettings(simulations=800, trim_tree=True, leaf_batch_size=8)`。`trim_tree` 只接受布尔值。
 

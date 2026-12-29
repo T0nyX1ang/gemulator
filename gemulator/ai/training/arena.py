@@ -14,9 +14,9 @@ from gemulator.ai.runtime import _decision_steps
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
 from gemulator.ai.training.files import file_hash, run_checkpoint, write_json
 from gemulator.ai.training.search import (
-    EVALUATION_DEFAULTS,
     SeedStream,
     TrainingMCTSSearch,
+    TrainingSearchSettings,
     run_seed,
     terminal_winners,
 )
@@ -28,11 +28,13 @@ from gemulator.rules import advance, legal_moves
 _arena = None
 
 
-def arena_defaults(max_turns=EVALUATION_DEFAULTS.max_turns):
+def arena_defaults(max_turns=None):
     """Only the options recorded and checked when a match resumes."""
-    keys = ("leaf_batch_size", "chance_alpha", "prior_temperature", "dirichlet_alpha", "dirichlet_epsilon")
-    options = {key: getattr(EVALUATION_DEFAULTS, key) for key in keys}
-    options["max_turns"] = max_turns
+    defaults = TrainingSearchSettings()
+    keys = ("leaf_batch_size", "chance_alpha", "prior_temperature", "dirichlet_alpha", "dirichlet_epsilon", "max_turns")
+    options = {key: getattr(defaults, key) for key in keys}
+    if max_turns is not None:
+        options["max_turns"] = max_turns
     return options
 
 
@@ -105,15 +107,17 @@ def _init_arena(
     enable_checkmate=True,
 ):
     global _arena
+    TrainingMCTSSearch.validate_settings(settings)
     student = load_model(checkpoint, cache_batches=True)
     local = load_model(reference, cache_batches=True) if reference is not None else None
     external = load_adapter(adapter, adapter_arg) if adapter is not None else None
     # The turn cap belongs to the match, never to a simulated continuation.
-    student_settings = settings.with_overrides(simulations=student_simulations, forced_playouts=False, max_turns=0)
+    student_settings = settings.with_overrides(simulations=student_simulations, max_turns=0)
+    defaults = TrainingSearchSettings()
     opponent_settings = student_settings.with_overrides(
         simulations=opponent_simulations,
-        prior_temperature=EVALUATION_DEFAULTS.prior_temperature,
-        dirichlet_epsilon=EVALUATION_DEFAULTS.dirichlet_epsilon,
+        prior_temperature=defaults.prior_temperature,
+        dirichlet_epsilon=defaults.dirichlet_epsilon,
     )
     seats = (student, student_settings), (local, opponent_settings)
     _arena = seats, external, settings.max_turns, enable_checkmate
@@ -263,7 +267,7 @@ def arena(args):
             options[key] = requested
         elif saved is not None and key in saved:
             options[key] = saved[key]
-    settings = EVALUATION_DEFAULTS.with_overrides(**options)
+    settings = TrainingSearchSettings(**options)
     setup.update(options)
     initargs = (
         checkpoint,
