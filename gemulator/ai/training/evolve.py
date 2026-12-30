@@ -121,13 +121,14 @@ def _play(case, model, search_settings, q_weight):
         result = trees[actor].search(snapshot(game), cancelled=worker_cancelled, details=False)
         if result.full_search:
             slots = noble_slots(game)
+            ordered = sorted(zip(result.action_specs, result.policy_target, strict=True))
             samples.append(
                 (
                     actor,
                     encode_entity_board(game),
                     noble_entities(game, slots),
-                    result.action_specs,
-                    result.policy_target,
+                    tuple(action for action, _ in ordered),
+                    tuple(target for _, target in ordered),
                     result.q[0],
                 )
             )

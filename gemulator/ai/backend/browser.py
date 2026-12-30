@@ -18,8 +18,9 @@ from gemulator.ai.mcts.board import (
     _card_mask,
     noble_entities,
 )
+from gemulator.ai.order import canonical_board, ordered_actions, restore_priors
 from gemulator.catalog import CARDS
-from gemulator.compat import lru_cache
+from gemulator.compat import lru_cache, zip
 from gemulator.engine import _CARD_BONUSES, _CARD_COSTS, NOBLE_POINTS, _card_totals, _token_counts
 
 _CARD_INDEX = {card: i for i, card in enumerate(_CARD_INPUTS)}
@@ -65,6 +66,7 @@ def _market_row(row):
 
 
 def _entity_request(game):
+    game = canonical_board(game)
     actor = game["current_player"]
     own, other = game["players"][actor], game["players"][1 - actor]
     own_cards, other_cards = tuple(own["cards"]), tuple(other["cards"])
@@ -139,12 +141,17 @@ class BrowserModel:
 
         results = []
         for start in range(0, len(positions), 8):
-            requests, entities = [], []
+            requests, entities, orders = [], [], []
             for game, actions, slots in positions[start : start + 8]:
-                requests.append(_policy_request(actions, noble_entities(game, slots)))
+                canonical, order = ordered_actions(actions)
+                orders.append(order)
+                requests.append(_policy_request(canonical, noble_entities(game, slots)))
                 entities.append(_entity_request(game))
             tables = "" if _tables_sent else json.dumps(_feature_tables(), separators=(",", ":"))
             batch = gemulatorPredictBatch("\n".join(requests), "\n".join(entities), tables)
             _tables_sent = True
-            results.extend((priors, tuple(values)) for priors, values in json.loads(batch))
+            results.extend(
+                (restore_priors(priors, order), tuple(values))
+                for (priors, values), order in zip(json.loads(batch), orders, strict=True)
+            )
         return tuple(results)

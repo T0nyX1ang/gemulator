@@ -68,12 +68,14 @@ def _start_source(path, args, rollout_simulations, deep_simulations, deep_positi
 
 def _example(split, board, moves, targets, value):
     slots = noble_slots(board)
+    actions = action_indices(board, moves, slots)
+    ordered = sorted(zip(actions, targets, strict=True))
     return (
         split,
         encode_entity_board(board),
         noble_entities(board, slots),
-        action_indices(board, moves, slots),
-        targets,
+        tuple(action for action, _ in ordered),
+        tuple(target for _, target in ordered),
         value,
     )
 

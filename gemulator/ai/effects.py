@@ -42,12 +42,31 @@ def _gain(hand, cid, nobles):
     return card["points"] + (NOBLE_POINTS if visits else 0), visits
 
 
-def _purchase_description(cid, gain, visits):
-    card = card_description(CARDS[cid])
+def _best_cards(ranks):
+    """Keep every card tied on the actual criteria, with a stable presentation order."""
+    best = min(ranks.values())
+    return sorted(cid for cid, rank in ranks.items() if rank == best)
+
+
+def _cards(ids):
+    return " / ".join(card_description(CARDS[cid]) for cid in ids)
+
+
+def _explain_cards(ids, suffix):
+    # Only share a statement across cards for which it is true. Use an explicit
+    # group order since MicroPython dictionaries need not preserve insertion.
+    groups = {}
+    for cid in ids:
+        groups.setdefault(suffix(cid), []).append(cid)
+    ordered = sorted(groups, key=lambda text: groups[text][0])
+    return " / ".join(_cards(groups[text]) + text for text in ordered)
+
+
+def _visit_text(gain, visits):
     if not visits:
-        return card
-    noble = NOBLES[visits[0]]["name"]
-    return f"{card}，加上{noble} 来访的 {NOBLE_POINTS} 点，共 {gain} 点声望"
+        return ""
+    noble = "或".join(NOBLES[nid]["name"] for nid in visits)
+    return f"，加上{noble} 来访的 {NOBLE_POINTS} 点，共 {gain} 点声望"
 
 
 def _public_purchases(hand, market, nobles):
@@ -58,7 +77,7 @@ def _denial(rival, cid, market, remaining, nobles, new_nobles):
     if cid not in market or not affordable(rival, cid):
         return None
     gain, visits = _gain(rival, cid, nobles)
-    text = f"对手原本买得起 {_purchase_description(cid, gain, visits)}"
+    text = f"对手原本买得起 {card_description(CARDS[cid])}" + _visit_text(gain, visits)
     if score(rival) < TARGET_SCORE <= score(rival) + gain:
         text += f"，足以达到 {score(rival) + gain} 点声望"
     if not gain:
@@ -66,37 +85,47 @@ def _denial(rival, cid, market, remaining, nobles, new_nobles):
     # The replacement is now public. Include it when testing whether a threat remains.
     replies = _public_purchases(rival, remaining, new_nobles)
     maximum = max([points for points, _ in replies] or [0])
-    if visits and _missing(bonuses(rival), visits[0]):
-        nid = visits[0]
-        if nid in new_nobles and not any(nid in eligible for _, eligible in replies):
-            text += f"，现有可购明牌均无法引来{NOBLES[nid]['name']}"
+    lost = [
+        NOBLES[nid]["name"]
+        for nid in visits
+        if nid in new_nobles and _missing(bonuses(rival), nid) and not any(nid in eligible for _, eligible in replies)
+    ]
+    if lost:
+        text += "，现有可购明牌均无法引来" + "、".join(lost)
     if maximum >= gain:
         return text + f"，仍有明牌可得 {maximum} 点"
     return text + f"，目前单次购买明牌最多得 {maximum} 点"
 
 
 def _opportunity(old, new, rival, cards, nobles):
-    improved = []
+    improved = {}
     for cid in cards:
         was, now = _shortfall(old, cid), _shortfall(new, cid)
         if now < was:
-            gain, visits = _gain(new, cid, nobles)
-            improved.append((now, gain, cid, was, visits))
+            improved[cid] = now, -_gain(new, cid, nobles)[0]
     if not improved:
         return None
-    now, gain, cid, was, visits = min(improved, key=lambda item: (item[0], -item[1], item[2]))
+    targets = _best_cards(improved)
+    now = improved[targets[0]][0]
     if now:
-        return f"购买 {card_description(CARDS[cid])} 的缺口从 {was} 枚降至 {now} 枚（已计黄金）"
-    text = f"现已买得起 {_purchase_description(cid, gain, visits)}"
-    if score(new) < TARGET_SCORE <= score(new) + gain:
-        text += f"，按当前牌面可达到 {score(new) + gain} 点声望"
-    if cid in new["public"]:
-        return text + "，此牌已在自己的预留区"
-    if affordable(rival, cid):
-        text += "，对手也买得起，能先买走"
-    elif rival["slots"] < 3:
-        text += "，对手仍可先预留"
-    return text
+        return "购买 " + _explain_cards(
+            targets, lambda cid: f" 的缺口从 {_shortfall(old, cid)} 枚降至 {now} 枚（已计黄金）"
+        )
+
+    def details(cid):
+        gain, visits = _gain(new, cid, nobles)
+        text = _visit_text(gain, visits)
+        if score(new) < TARGET_SCORE <= score(new) + gain:
+            text += f"，按当前牌面可达到 {score(new) + gain} 点声望"
+        if cid in new["public"]:
+            return text + "，已在自己的预留区"
+        if affordable(rival, cid):
+            return text + "，对手也买得起，能先买走"
+        if rival["slots"] < 3:
+            return text + "，对手仍可先预留"
+        return text
+
+    return "现已买得起 " + _explain_cards(targets, details)
 
 
 def _noble_progress(new, rival, nobles, color, cards):
@@ -108,17 +137,24 @@ def _noble_progress(new, rival, nobles, color, cards):
             race.append((sum(missing.values()), nid, missing))
     if not race:
         return None
-    gap, nid, missing = min(race)
-    name = NOBLES[nid]["name"]
+    gap = min(item[0] for item in race)
+    closest = sorted((nid, missing) for distance, nid, missing in race if distance == gap)
     if not gap:
-        return f"也已满足{name}的条件，本回合只能接待一位贵族"
-    need = "、".join(f"{COLOR_NAMES[c]}卡牌 x{n}" for c, n in missing.items())
-    theirs = sum(_missing(other, nid).values())
-    text = f"{name} 的卡牌缺口从 {gap + 1} 张降至 {gap} 张，还需 {need}，对手还差 {theirs} 张"
+        names = "、".join(NOBLES[nid]["name"] for nid, _ in closest)
+        return f"也已满足{names}的条件，本回合只能接待一位贵族"
+    details = []
+    for nid, missing in closest:
+        name = NOBLES[nid]["name"]
+        need = "、".join(f"{COLOR_NAMES[c]}卡牌 x{n}" for c, n in missing.items())
+        theirs = sum(_missing(other, nid).values())
+        details.append(f"{name} 的卡牌缺口从 {gap + 1} 张降至 {gap} 张，还需 {need}，对手还差 {theirs} 张")
+    text = "，".join(details)
     if gap == 1:
-        for cid in cards:
-            if CARDS[cid]["bonus"] in missing and affordable(new, cid):
-                return text + f"，当前可购买 {card_description(CARDS[cid])} 补足"
+        needed = {c for _, missing in closest for c in missing}
+        targets = sorted(cid for cid in cards if CARDS[cid]["bonus"] in needed and affordable(new, cid))
+        if targets:
+            suffix = "对应贵族的需求" if len(closest) > 1 else ""
+            return text + f"，当前可购买 {_cards(targets)} 补足{suffix}"
     return text
 
 
@@ -127,13 +163,13 @@ def _discount(old, new, color, cards):
     cheaper = [cid for cid in cards if CARDS[cid]["cost"][color] > previous]
     if not cheaper:
         return None
-    cid = min(cheaper, key=lambda c: (_shortfall(new, c), -CARDS[c]["points"], c))
-    count = len(cheaper)
-    cost = sum(price(new, cid).values())
-    return (
-        f"新购的{COLOR_NAMES[color]}卡牌让 {count} 张明牌各少付 1 枚，"
-        f"{card_description(CARDS[cid])} 的实际费用从 {cost + 1} 枚降至 {cost} 枚"
-    )
+    targets = _best_cards({cid: (_shortfall(new, cid), -CARDS[cid]["points"]) for cid in cheaper})
+
+    def savings(cid):
+        cost = sum(price(new, cid).values())
+        return f" 的实际费用从 {cost + 1} 枚降至 {cost} 枚"
+
+    return f"新购的{COLOR_NAMES[color]}卡牌让 {len(cheaper)} 张明牌各少付 1 枚，" + _explain_cards(targets, savings)
 
 
 def _one_take(hand, cid, takes):
@@ -152,23 +188,23 @@ def _supply(rival, cards, nobles, original, bank):
     if not depleted:
         return None
     old_takes, new_takes = legal_takes(original), legal_takes(bank)
-    blocked = [
-        cid
+    blocked = {
+        cid: -_gain(rival, cid, nobles)[0]
         for cid in cards
         if not affordable(rival, cid) and _one_take(rival, cid, old_takes) and not _one_take(rival, cid, new_takes)
-    ]
-    if blocked:
-        target = max(blocked, key=lambda cid: _gain(rival, cid, nobles)[0])
-        need = price(rival, target)
-        depleted = [c for c in depleted if need[c] > rival["tokens"][c]] or depleted
+    }
+    targets = _best_cards(blocked) if blocked else []
+    if targets:
+        needs = [price(rival, target) for target in targets]
+        depleted = [c for c in depleted if any(need[c] > rival["tokens"][c] for need in needs)] or depleted
     changes = []
     for color, name in COLOR_NAMES.items():
         if color in depleted:
             limit = "无库存" if not bank[color] else "不能再双取"
             changes.append(f"{name} {original[color]}→{bank[color]} 枚（{limit}）")
     text = "、".join(changes)
-    if blocked:
-        text += f"，对手原可一次拿齐 {card_description(CARDS[target])} 的缺币，现在一次普通拿币无法补齐"
+    if targets:
+        text += f"，对手原可一次拿齐 {_cards(targets)} 的缺币，现在一次普通拿币无法补齐"
     return text
 
 
@@ -206,23 +242,34 @@ def _return_tradeoff(hand, returned, cards, nobles):
 
     # Prefer an immediate purchase, then the most valuable card at the same distance.
     options = sorted((_shortfall(hand, cid), -_gain(hand, cid, nobles)[0], cid) for cid in cards)
-    for gap, _, cid in options:
+    swaps = {}
+    best = None
+    for gap, points, cid in options:
+        if best is not None and (gap, points) != best:
+            break
         for paid, kept, other in alternatives:
             other_gap = _shortfall(other, cid)
             if other_gap <= gap:
                 continue
-            card = card_description(CARDS[cid])
-            result = f"归还后仍能购买 {card}" if not gap else f"归还后购买 {card} 还差 {gap} 枚"
+            best = gap, points
             swap = f"若将归还的 1 枚{COLOR_NAMES[paid]}换成 1 枚{COLOR_NAMES[kept]}"
-            return f"{result}，{swap}，则需再补 {other_gap} 枚", cid
+            swaps[cid] = (f" 还差 {gap} 枚" if gap else "") + f"，{swap}，则需再补 {other_gap} 枚"
+            break
+    if best is not None:
+        prefix = "归还后购买 " if best[0] else "归还后仍能购买 "
+        targets = sorted(swaps)
+        return prefix + _explain_cards(targets, lambda cid: swaps[cid]), targets
 
-    count = sum(gap == 0 for gap, _, _ in options)
-    if count:
-        return f"归还后仍有 {count} 张明牌可供购买", None
     if options:
-        gap, _, cid = options[0]
-        return f"归还后距离买得起 {card_description(CARDS[cid])} 还差 {gap} 枚（已计黄金）", cid
-    return f"归还后手中保留 {held['gold']} 枚黄金", None
+        gap, points, _ = options[0]
+        targets = [c for distance, value, c in options if (distance, value) == (gap, points)]
+        if not gap:
+            count = sum(distance == 0 for distance, _, _ in options)
+            if count == len(targets):
+                return f"归还后仍能购买 {_cards(targets)}", targets
+            return f"归还后仍有 {count} 张明牌可供购买，单次购买声望最高的是 {_cards(targets)}", targets
+        return f"归还后距离买得起 {_cards(targets)} 还差 {gap} 枚（已计黄金）", targets
+    return f"归还后手中保留 {held['gold']} 枚黄金", ()
 
 
 def public_effects(before, after, action, stats=None):
@@ -236,7 +283,7 @@ def public_effects(before, after, action, stats=None):
     common = [c for c in market if c in remaining]
     ours, theirs = common + new["public"], common + rival["public"]
     kind, target = action["action"], action.get("card_id")
-    nobles = after["nobles"]
+    nobles = sorted(after["nobles"])
     effects = []
 
     def add(label, text):
@@ -254,10 +301,10 @@ def public_effects(before, after, action, stats=None):
             add("退币取舍", "拿取的宝石已全部原样归还，手中宝石和库存均未改变")
         else:
             # A market refill is visible for the return decision, but not for the reservation.
-            detail, card = _return_tradeoff(new, returned, remaining + new["public"], nobles)
+            detail, targets = _return_tradeoff(new, returned, remaining + new["public"], nobles)
             add("退币取舍", detail)
-            ours = [cid for cid in ours if cid != card]
-    add("防守", _denial(rival, target, market, remaining, before["nobles"], nobles))
+            ours = [cid for cid in ours if cid not in targets]
+    add("防守", _denial(rival, target, market, remaining, sorted(before["nobles"]), nobles))
     if kind == "buy":
         if old["slots"] == 3 and new["slots"] == 2:
             add("恢复预留", "买下预留牌后，预留从 3 张减至 2 张，下一回合可再预留 1 张市场牌或盲抽")

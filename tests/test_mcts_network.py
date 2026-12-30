@@ -39,6 +39,7 @@ from gemulator.ai.mcts.search import (
     SearchSettings,
     SearchStopped,
 )
+from gemulator.ai.order import canonical_board
 from gemulator.ai.runtime import _ratings, _replay_alternatives
 from gemulator.ai.training.arena import ArenaMappingError, _adapter_policy, _arena_decision, _init_arena, arena
 from gemulator.ai.training.arena import _play as play_arena
@@ -440,6 +441,25 @@ class MCTSTests(unittest.TestCase):
         game["decks"]["1"].reverse()
         self.assertEqual(effects, public_effects(game, advance(game, move), move))
 
+    def test_control_lists_every_tied_public_card_in_stable_order(self):
+        game = new_game(seed=42)
+        for cid in ("c22", "c14"):
+            game["decks"]["1"].append(game["market"]["1"].pop(0))
+            put_on_market(game, cid)
+        give_tokens(game, 0, {"green": 3})
+        give_tokens(game, 1, {"white": 2, "blue": 2, "red": 1, "black": 1})
+        take = {"action": "take", "player_id": 0, "tokens": {"white": 1, "blue": 1, "green": 1}}
+        expected = public_effects(game, advance(game, take), take)
+        targets = " / ".join(engine.card_description(CARDS[cid]) for cid in ("c14", "c22"))
+        self.assertIn("一次拿齐 " + targets, expected[-1])
+        game["market"]["1"].reverse()
+        self.assertEqual(public_effects(game, advance(game, take), take), expected)
+        # An opponent's blind reserve is not a public target, even at the same gain.
+        game["market"]["1"].remove("c14")
+        game["players"][1]["reserved"].append("c14")
+        game["market"]["1"].append(game["decks"]["1"].pop())
+        self.assertNotIn("c14", str(public_effects(game, advance(game, take), take)))
+
     def test_live_effects_compare_one_coin_in_a_multi_token_return(self):
         game = new_game(seed=42)
         give_tokens(game, 0, dict.fromkeys(COLORS, 2))
@@ -453,9 +473,46 @@ class MCTSTests(unittest.TestCase):
         facts = public_effects(game, after, move)
         self.assertIn("归还后仍能购买 " + engine.card_description(CARDS["c01"]), facts[0])
         self.assertIn("归还的 1 枚钻石换成 1 枚缟玛瑙", facts[0])
+        tied = " / ".join(engine.card_description(CARDS[cid]) for cid in ("c07", "c59"))
+        self.assertIn(tied + " 的缺口从 2 枚降至 1 枚", facts[1])
         self.assertTrue(engine.affordable(after["players"][0], "c01"))
         alternative = advance(game, dict(move, return_tokens={"green": 1, "black": 2}))
         self.assertFalse(engine.affordable(alternative["players"][0], "c01"))
+
+    def test_returning_gold_without_a_worse_swap_lists_the_tied_public_purchases(self):
+        game = new_game(seed=2)
+        give_tokens(game, 0, dict.fromkeys(COLORS, 2))
+        pending = advance(game, {"action": "reserve", "level": 1, "player_id": 0})
+        move = {"action": "return_tokens", "player_id": 0, "tokens": {"gold": 1}}
+        tied = " / ".join(engine.card_description(CARDS[cid]) for cid in ("c03", "c05", "c38"))
+        self.assertEqual(public_effects(pending, advance(pending, move), move)[0], "退币取舍 · 归还后仍能购买 " + tied)
+
+    def test_noble_progress_lists_all_affordable_cards_for_the_last_bonus(self):
+        game = new_game(seed=42)
+        game["nobles"] = ["n04"]
+        for cid in ("c02", "c03", "c04", "c25", "c26", "c27"):
+            grant(game, 0, cid)
+        game["decks"]["1"].append(game["market"]["1"].pop())
+        put_on_market(game, "c24")
+        give_tokens(game, 0, {"red": 4, "black": 2})
+        buy = {"action": "buy", "card_id": "c24", "player_id": 0}
+        expected = public_effects(game, advance(game, buy), buy)
+        tied = " / ".join(engine.card_description(CARDS[cid]) for cid in ("c01", "c07"))
+        self.assertIn("当前可购买 " + tied + " 补足", expected[0])
+        game["market"]["1"].reverse()
+        self.assertEqual(public_effects(game, advance(game, buy), buy), expected)
+
+        # A second noble needs another color. Neither one's completion cards should disappear.
+        for cid in ("c18", "c19", "c20"):
+            grant(game, 0, cid)
+        give_tokens(game, 0, {"green": 2})
+        game["nobles"].append("n03")
+        both = public_effects(game, advance(game, buy), buy)
+        self.assertIn("贵族 03", both[0])
+        self.assertIn("贵族 04", both[0])
+        self.assertIn(tied + " / " + engine.card_description(CARDS["c17"]), both[0])
+        game["nobles"].reverse()
+        self.assertEqual(public_effects(game, advance(game, buy), buy), both)
 
     def test_live_effects_reopen_reservations_only_on_three_to_two(self):
         game = new_game(seed=42)
@@ -1032,8 +1089,9 @@ assert result._fields == ('decision', 'q')
                 with self.subTest(move=move, visits=visits):
                     settings = SelfPlaySearchSettings(simulations=visits + 1, worlds=1, full_probability=1)
                     tree = SelfPlayMCTSSearch(_BatchModel(), settings=settings)
-                    tree.search(view, root_choices=(index,))
-                    action = tree.root.actions[index]
+                    result = tree.search(view, root_choices=(index,))
+                    self.assertEqual(result.decision.action, move)
+                    (action,) = action_indices(game, (move,), noble_slots(game))
                     self.assertEqual(tree.root_action_values()[action][0], visits)
                     self.assertEqual(len(tree._root.children), count)
                     for (_, reveal), child in tree._root.children.items():
@@ -1042,6 +1100,22 @@ assert result._fields == ('decision', 'q')
                         after = next(p.board for (node, _), p in tree._positions.items() if node is child)
                         self.assertCountEqual(after["decks"]["1"] + [drawn], game["decks"]["1"])
                     self.assertCountEqual(tree.root.board["decks"]["1"], game["decks"]["1"])
+
+    def test_root_constraints_resolve_physical_indices_before_cache_lookup(self):
+        game = new_game(seed=42)
+        tree = MCTSSearch(_BatchModel(), settings=SearchSettings(simulations=8, trim_tree=False))
+        reserve = {"action": "reserve", "player_id": 0, "card_id": "c07"}
+        original = legal_moves(game).index(reserve)
+        first = tree.search(snapshot(game), root_choices=(original,))
+        self.assertEqual(first.decision.action, reserve)
+        root = tree.root
+        game["market"]["1"].reverse()
+        changed = legal_moves(game)
+        self.assertNotEqual(changed[original], reserve)
+        self.assertEqual(tree.search(snapshot(game), root_choices=(original,)).decision.action, changed[original])
+        self.assertIsNot(root, tree.root)
+        self.assertEqual(tree.search(snapshot(game), root_choices=(changed.index(reserve),)).decision.action, reserve)
+        self.assertIs(tree.root, root)
 
     def test_information_set_merges_an_opponents_blind_draws(self):
         game = new_game(seed=42)
@@ -1126,17 +1200,104 @@ assert result._fields == ('decision', 'q')
 
         tree = MCTSSearch(PreferPurchase(), settings=SearchSettings(simulations=28, worlds=2))
         with patch("gemulator.ai.mcts.search.sample_position", side_effect=(left, right)):
-            tree.search(snapshot(left), root_choices=(legal_moves(game).index(take),))
+            tree.search(snapshot(left), root_choices=(legal_moves(left).index(take),))
         self.assertEqual(witnessed, {(cheap, True), (expensive, False)})
         self.assertEqual(len(tree._root.children), 1)
         opponent = next(iter(tree._root.children.values()))
-        self.assertEqual([reveal for a, reveal in opponent.children if a == buy_id], [(cheap, None)])
+        self.assertEqual([reveal for a, reveal in opponent.children if a == (cheap, 0)], [(cheap, None)])
         for (node, _), position in tree._positions.items():
             if node is opponent:
-                for local, action in enumerate(position.actions):
+                for local, action in enumerate(position.edge_keys):
                     edge = node.edges[action]
                     self.assertEqual(position.indices[edge], local)
                     self.assertEqual(position.choices[local][0], edge)
+
+    def test_same_revealed_purchase_shares_edges_across_different_blind_slots(self):
+        game = new_game(seed=42)
+        give_tokens(game, 1, {"white": 1, "black": 2, "green": 2, "gold": 1})
+        worlds = []
+        for other in ("c00", "c02"):
+            world = deepcopy(game)
+            for cid in ("c01", other):
+                grant(world, 1, cid)
+            player = world["players"][1]
+            player["reserved"], player["cards"] = player["cards"], []
+            worlds.append(world)
+        self.assertEqual(snapshot(worlds[0]), snapshot(worlds[1]))
+        purchase = {"player_id": 1, "action": "buy", "card_id": "c01"}
+        take = {"player_id": 0, "action": "take", "tokens": {"blue": 2}}
+
+        class PreferCard(_BatchModel):
+            def predict_position(self, board, actions, slots):
+                if board["current_player"] == 1 and board["turn"] == 2:
+                    (target,) = action_indices(board, (purchase,), slots)
+                    return tuple(float(a == target) for a in actions), (0, 0)
+                return super().predict_position(board, actions, slots)
+
+        tree = MCTSSearch(PreferCard(), settings=SearchSettings(simulations=24, worlds=2))
+        with patch("gemulator.ai.mcts.search.sample_position", side_effect=worlds):
+            tree.search(snapshot(worlds[0]), root_choices=(legal_moves(game).index(take),))
+        opponent = next(iter(tree._root.children.values()))
+        hands = [p for (node, _), p in tree._positions.items() if node is opponent]
+        self.assertEqual(len(hands), 2)
+        local_ids, defaults, edges, others = [], [], [], []
+        for position in hands:
+            i = position.moves.index(purchase)
+            local_ids.append(position.actions[i])
+            defaults.append(position.choices[i][0])
+            purchases = {
+                position.choices[j][0] for j, move in enumerate(position.moves) if move.get("card_id") == "c01"
+            }
+            self.assertEqual(len(purchases), 3)  # default, replace white, replace black
+            edges.append(purchases)
+            others.append(
+                {position.choices[j][0] for j, move in enumerate(position.moves) if move.get("card_id") in ("c00", "c02")}
+            )
+        self.assertNotEqual(local_ids[0], local_ids[1])
+        self.assertEqual(defaults[0], defaults[1])
+        self.assertEqual(edges[0], edges[1])
+        self.assertTrue(others[0] and others[1] and others[0].isdisjoint(others[1]))
+        self.assertTrue(edges[0].isdisjoint(others[0] | others[1]))
+        self.assertEqual(sum(event == ("c01", None) for _, event in opponent.children), 1)
+        self.assertGreater(opponent.visits[defaults[0]], 1)
+        self.assertEqual(sum(opponent.visits), opponent.n)
+
+    def test_public_root_keeps_blind_buys_out_of_public_ratings(self):
+        base = new_game(seed=42)
+        give_tokens(base, 0, {"white": 1, "black": 3, "green": 2})
+        worlds = []
+        for cid in ("c00", "c02"):
+            game = deepcopy(base)
+            for card in (cid, "c01"):
+                grant(game, 0, card)
+            player = game["players"][0]
+            player["reserved"], player["cards"] = player["cards"], []
+            player["public_reserved"] = ["c01"]
+            worlds.append(game)
+        view = public_view(snapshot(worlds[0], 1))
+        self.assertEqual(view, public_view(snapshot(worlds[1], 1)))
+
+        class PreferHand(_FixedModel):
+            def predict_position(self, board, actions, slots):
+                if board["turn"] == 1:
+                    buys = ({"action": "buy", "card_id": cid} for cid in board["players"][0]["reserved"])
+                    targets = action_indices(board, buys, slots)
+                    return tuple(0.5 if a in targets else 0.0 for a in actions), (0, 0)
+                return super().predict_position(board, actions, slots)
+
+        tree = MCTSSearch(PreferHand(), settings=SearchSettings(simulations=32, worlds=2))
+        with patch("gemulator.ai.mcts.search.sample_position", side_effect=worlds):
+            tree.search(view)
+        private = {key: tree._root.visits[edge] for key, edge in tree._root.edges.items() if isinstance(key, tuple)}
+        self.assertEqual(set(private), {("c00", 0), ("c02", 0)})
+        self.assertGreater(min(private.values()), 0)
+        self.assertTrue(all(isinstance(i, int) for i in tree.root_action_values()))
+        public_buy = {"action": "buy", "player_id": 0, "card_id": "c01"}
+        (action,) = action_indices(tree.root.board, (public_buy,), tree.root.slots)
+        visits = tree.root_action_values()[action][0]
+        self.assertGreater(visits, 0)
+        self.assertEqual(_ratings(tree, {"c01"})[action]["visits"], visits)
+        self.assertEqual(sum(tree._root.visits), 30)  # two separate root evaluations
 
     def test_indexed_moves_preserve_rules_order_through_market_gaps_and_returns(self):
         game = new_game(seed=31)
@@ -1149,7 +1310,7 @@ assert result._fields == ('decision', 'q')
             pending = advance(game, reserve)
             self.assertEqual(pending["phase"], "return_tokens")
             for board in (game, pending, advance(pending, legal_moves(pending)[0])):
-                moves = legal_moves(board)
+                moves = legal_moves(canonical_board(board))
                 slots = noble_slots(board)
                 expected = action_indices(board, moves, slots)
                 for root in (True, False):
@@ -1169,7 +1330,7 @@ assert result._fields == ('decision', 'q')
             game["phase"] = phase
             position = tree._position(game)
             self.assertIsNotNone(position.other_moves)
-            self.assertEqual(position.moves, legal_moves(game))
+            self.assertEqual(position.moves, legal_moves(canonical_board(game)))
             self.assertEqual(position.actions, action_indices(game, position.moves, position.slots))
 
     def test_full_hand_actions_and_hidden_reservations(self):
@@ -1248,6 +1409,8 @@ assert result._fields == ('decision', 'q')
         tree = MCTSSearch(_FixedModel(), settings=SearchSettings(simulations=1))
         tree.search(snapshot(game))
         root = tree.root
+        moves = legal_moves(canonical_board(game))
+        indices = action_indices(game, moves, noble_slots(game))
         self.assertEqual(root.actions, indices)
         self.assertEqual(root.moves, moves)
         self.assertEqual(tuple(root.move(i) for i in range(len(indices))), moves)
@@ -1422,8 +1585,8 @@ assert result._fields == ('decision', 'q')
         self.assertEqual(len(set(indices)), 4)
         position = MCTSSearch(_BatchModel())._position(game)
         self.assertIsNone(position.other_moves)
-        self.assertEqual(position.actions, action_indices(game, legal_moves(game), slots))
-        self.assertEqual(position.moves, legal_moves(game))
+        self.assertEqual(position.actions, action_indices(game, legal_moves(canonical_board(game)), slots))
+        self.assertEqual(position.moves, legal_moves(canonical_board(game)))
         for move in moves:
             after = advance(game, move)
             followups = move["followups"]
@@ -2307,7 +2470,7 @@ class EntityTests(unittest.TestCase):
         context, dense_values, dense_vectors = forward_entities(inputs, model._entity_arrays, np)
         for index, ((priors, values), position) in enumerate(zip(predictions, positions, strict=True)):
             expected_priors, expected_values = model.predict_position(*position)
-            self.assertAlmostEqual(sum(priors), 1)
+            self.assertAlmostEqual(sum(priors), 1, delta=1e-6)
             for actual, expected in zip(priors + values, expected_priors + expected_values, strict=True):
                 self.assertAlmostEqual(actual, expected, delta=1e-6)
             board, actions, slots = position
@@ -2346,7 +2509,7 @@ class EntityTests(unittest.TestCase):
         self.assertEqual(model.predict_batch(batch), expected)
 
     @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
-    def test_cached_inference_requires_the_same_ordered_batch_and_legal_actions(self):
+    def test_cached_inference_reuses_equivalent_action_orders_only(self):
         from gemulator.ai.backend.numpy.inference import NumPyModel
 
         model = load_model(DEFAULT_MODEL)
@@ -2356,14 +2519,15 @@ class EntityTests(unittest.TestCase):
         slots = noble_slots(board)
         ids = action_indices(board, legal_moves(board), slots)
         first, second = (board, ids, slots), (board, ids[::-1], slots)
-        batches = ((first, second), (second, first), (first,))
+        different = (board, ids[:-1], slots)
+        batches = ((first, second), (second, first), (first,), (different,))
         expected = [model.predict_batch(batch) for batch in batches]
         with patch.object(model, "_predict_encoded_batch", wraps=model._predict_encoded_batch) as predict:
             model.enable_batch_cache()
             for batch, result in zip(batches, expected, strict=True):
                 self.assertEqual(model.predict_batch(batch), result)
                 self.assertEqual(model.predict_batch(batch), result)
-            self.assertEqual(predict.call_count, len(batches))
+            self.assertEqual(predict.call_count, len(batches) - 1)
 
     @unittest.skipUnless(find_spec("numpy"), "Optional NumPy backend is not installed.")
     def test_attended_entities_change_target_and_noble_probabilities(self):
@@ -2373,7 +2537,7 @@ class EntityTests(unittest.TestCase):
         from gemulator.ai.mcts.features import _HIDDEN, ACTION_WIDTH, ENTITY_TARGET_FEATURES
         from gemulator.ai.mcts.model import POLICY_AFFINES, POLICY_WIDTH
 
-        game = new_game(seed=10)
+        game = canonical_board(new_game(seed=10))
         moves = tuple({"action": "reserve", "player_id": 0, "card_id": cid} for cid in game["market"]["1"][:2])
         slots = noble_slots(game)
         actions = action_indices(game, moves, slots)

@@ -1,6 +1,7 @@
 """Stable policy indices for complete Gemulator turns."""
 
 from gemulator.ai.mcts.board import _CARD_IDS, _NOBLE_IDS, LEVELS
+from gemulator.ai.order import canonical_board
 from gemulator.catalog import COLORS, TOKEN_COLORS
 from gemulator.compat import combinations, zip
 from gemulator.engine import (
@@ -120,8 +121,33 @@ def _card_slots(game, player):
     return slots
 
 
+def observable_edges(board, actions, observer):
+    """A blind purchase reveals the card and payment, never its rank in a sampled hand."""
+    actor = board["current_player"]
+    if actor == observer:
+        return actions
+    player = board["players"][actor]
+    hand = player["reserved"]
+    public = len(player.get("public_reserved", ()))
+    if len(hand) == public:
+        return actions
+    # Canonical hands are public-first. Keep policy IDs for all observable slots.
+    stride = _PAYMENT_COUNT * _NOBLE_CHOICES
+    first = (12 + public) * stride
+    end = _RESERVE * _NOBLE_CHOICES
+    edges = None
+    for i, action in enumerate(actions):
+        if first <= action < end:
+            if edges is None:
+                edges = list(actions)
+            slot, variant = divmod(action, stride)
+            edges[i] = (hand[slot - 12], variant)
+    return actions if edges is None else tuple(edges)
+
+
 def legal_plan_key(game, slots):
     """Inputs to indexed_moves in the action phase, independent of hidden draws."""
+    game = canonical_board(game)
     actor = game["current_player"]
     player = game["players"][actor]
     key = bytearray((actor,))
@@ -143,7 +169,8 @@ def legal_plan_key(game, slots):
 
 
 def indexed_moves(game, nobles, *, lazy=False):
-    """Keep the rules' action order, optionally deferring non-take dictionaries."""
+    """Enumerate plans in canonical board order, optionally deferring non-take dictionaries."""
+    game = canonical_board(game)
     actor = game["current_player"]
     player = game["players"][actor]
     owned = _card_totals(tuple(player["cards"]))[0]
@@ -191,6 +218,7 @@ def indexed_moves(game, nobles, *, lazy=False):
 
 def non_take_move(game, nobles, action):
     """Decode a selected action-phase ID against the mover's observed board."""
+    game = canonical_board(game)
     actor = game["current_player"]
     base, noble = divmod(action, _NOBLE_CHOICES)
     if base < _RESERVE:
@@ -221,6 +249,7 @@ def non_take_move(game, nobles, action):
 
 def action_indices(game, moves, nobles):
     """Convert legal plans to unique action IDs before the policy is evaluated."""
+    game = canonical_board(game)
     player = game["players"][game["current_player"]]
     slots = _card_slots(game, player)
     result = []

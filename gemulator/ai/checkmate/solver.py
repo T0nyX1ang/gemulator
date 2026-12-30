@@ -1,5 +1,6 @@
 """Full-width AND/OR proofs using only the proving player's information."""
 
+from gemulator.ai.order import canonical_board, canonical_view
 from gemulator.catalog import CARDS, COLORS, NOBLES, TOKEN_COLORS
 from gemulator.compat import IS_MICROPYTHON, lru_cache, perf_counter
 from gemulator.engine import (
@@ -174,9 +175,9 @@ class _Position:
     """
 
     def __init__(self, board, pools, hidden, pool_mask=None, blanks=None):
-        self.board = board
+        self.board = canonical_board(board)
         self.pools = pools
-        self.hidden = hidden
+        self.hidden = tuple(sorted(hidden))
         self.pool_mask = (
             pool_mask if pool_mask is not None else sum(_CARD_BIT[cid] for cards in pools.values() for cid in cards)
         )
@@ -279,6 +280,7 @@ def _position(view, attacker):
         public["players"][attacker] = view["players"][attacker]
     if any(cid is None for _, cid in reservations(public["players"][attacker])):
         return None, "attacker_private_cards"
+    public = canonical_view(public)
     pools = {tier: tuple(cards) for tier, cards in unseen_cards_by_level(public).items()}
     defender = 1 - attacker
     unknown = reservations(public["players"][defender])
@@ -809,16 +811,17 @@ class _Search:
                     if move["card_id"] == cid:
                         yield assigned, move
 
-    def _blank_refill(self, position, move, tier, child=None):
+    def _blank_refill(self, position, move, tier, child=None, reveal=None):
         if child is None:
             board = advance(position.board, move)
             hidden = position.hidden
+            reveal = position.board["decks"][tier][-1]
         else:
             # Reuse the first concrete successor and keep its example intact.
             board = dict(child.board, market=dict(child.board["market"]))
             board["market"][tier] = board["market"][tier].copy()
             hidden = child.hidden
-        board["market"][tier].pop(position.board["market"][tier].index(move["card_id"]))
+        board["market"][tier].remove(reveal)
         blanks = [0, 0, 0] if position.blanks is None else list(position.blanks)
         blanks[int(tier) - 1] += 1
         return _Position(board, position.pools, hidden, position.pool_mask, tuple(blanks))
@@ -981,7 +984,7 @@ class _Search:
                 # Keep one real continuation as the witness. The blank grants
                 # the defender extra options, so only its positive result can
                 # cover the remaining draws.
-                blank = self._blank_refill(position, move, tier, child)
+                blank = self._blank_refill(position, move, tier, child, reveal)
                 covered, _ = yield from self.node_steps(blank, depth)
                 if covered == CHECKMATE:
                     break

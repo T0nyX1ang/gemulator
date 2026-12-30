@@ -1,5 +1,6 @@
 """Entity inputs, observable positions, and reproducible draws."""
 
+from gemulator.ai.order import canonical_board
 from gemulator.catalog import CARDS, COLORS, NOBLES, TOKEN_COLORS
 from gemulator.compat import lru_cache, zip
 from gemulator.engine import _CARD_BONUSES, _CARD_COSTS, _card_totals, _discounted_cost, _token_counts, score
@@ -48,6 +49,7 @@ def _write_slots(key, ids, slots, capacity):
 
 def position_key(game, observer):
     """Encode the root observer's information, or public information when observer is None."""
+    game = canonical_board(game)
     key = bytearray(
         (2 if observer is None else observer, game["current_player"], _PHASES.index(game["phase"]), game["final_round"])
     )
@@ -80,6 +82,7 @@ def position_key(game, observer):
 
 def noble_entities(game, slots):
     """Map stable action IDs to the currently available noble entity rows."""
+    game = canonical_board(game)
     rows = [-1, -1, -1]
     for row, nid in enumerate(game["nobles"], NOBLE_ENTITY):
         rows[slots[nid]] = row
@@ -161,6 +164,7 @@ def _reach(level, mask, draws, bonuses, held):
 
 def encode_entity_board(game):
     """Encode a sampled engine board using only the acting seat's information."""
+    game = canonical_board(game)
     actor = game["current_player"]
     players = (game["players"][actor], game["players"][1 - actor])
     tokens = tuple(_token_counts(player["tokens"]) for player in players)

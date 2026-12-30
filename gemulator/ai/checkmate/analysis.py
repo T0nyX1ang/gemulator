@@ -1,6 +1,6 @@
 """Tactical analysis used by both live play and replay."""
 
-from gemulator.ai.checkmate import _position, _winning_moves
+from gemulator.ai.checkmate import _caller_indices, _position, _winning_moves
 from gemulator.ai.checkmate.solver import CHECKMATE, SKIPPED, checkmate_steps, move_key, run_search, search_jobs
 from gemulator.rules import describe, legal_moves, reservation_parts
 
@@ -83,7 +83,7 @@ def tactics_steps(view, level, *, check_cancelled=None, jobs=1, include_openings
                 item["parts"] = [describe(part, view) for part in reservation_parts(move)]
     else:
         attack.pop("proven_actions", None)
-    return wins, attack
+    return _caller_indices(view, wins), attack
 
 
 def analyze_tactics(view, level, *, check_cancelled=None):

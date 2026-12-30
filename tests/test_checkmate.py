@@ -32,6 +32,7 @@ from gemulator.ai.checkmate.solver import (
 from gemulator.ai.effects import public_effects
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.search import SIMULATIONS, Decision
+from gemulator.ai.order import canonical_board
 from gemulator.catalog import CARDS, COLORS
 from gemulator.rules import advance, legal_moves
 from gemulator.storage import GameStore
@@ -69,14 +70,19 @@ class CheckmateSolverTests(unittest.TestCase):
         view = engine.snapshot(game)
         position = _proof_position(view, 0)
         search = _Search(0, 0, None)
-        expected = [move for move in legal_moves(game) if move["action"] == "buy" and advance(game, move)["final_round"]]
+        expected = [move for move in legal_moves(canonical_board(game)) if move["action"] == "buy" and advance(game, move)["final_round"]]
         # c07 can use gold or four red tokens and qualifies for either noble.
         self.assertEqual(sum(move["card_id"] == "c07" for move in expected), 4)
         self.assertEqual([move for _, move in search.plans(position, 1)], expected)
-        self.assertEqual(
-            [move for move in expected if search.after(position, move, 1)[0] == CHECKMATE],
-            list(winning_moves(view).values()),
-        )
+        proven = [move for move in expected if search.after(position, move, 1)[0] == CHECKMATE]
+        self.assertTrue(proven)
+        for board in (game, canonical_board(game)):
+            wins = winning_moves(engine.snapshot(board))
+            self.assertEqual(list(wins.values()), proven)
+            moves = legal_moves(board)
+            self.assertEqual([moves[index] for index in wins], proven)
+            choices, _ = analyze_tactics(engine.snapshot(board), "standard")
+            self.assertEqual(choices, wins)
 
     def test_payable_card_mask_matches_the_engine_with_shared_gold(self):
         rng = random.Random(27)
@@ -398,7 +404,7 @@ class CheckmateSolverTests(unittest.TestCase):
                 deck[index], deck[-1] = deck[-1], deck[index]
                 assigned = deepcopy(child.board)
                 assigned["decks"]["1"] = deck
-            self.assertEqual(visible.board, advance(assigned, refill))
+            self.assertEqual(visible.board, canonical_board(advance(assigned, refill)))
 
     def test_each_blind_draw_can_require_a_different_return(self):
         game = engine.new_game(seed=42)

@@ -839,15 +839,15 @@ class ReplayRegressionTests(unittest.TestCase):
         game["players"][0]["turns"] = 24
         game["players"][1]["turns"] = 23
         give_tokens(game, 1, {"white": 1, "blue": 1, "green": 1, "red": 2, "black": 1, "gold": 4})
-        move = {"action": "buy", "player_id": 1, "card_id": "c54", "payment": {"gold": 3}}
+        move = {"action": "buy", "player_id": 1, "card_id": "c48", "payment": {"gold": 3}}
         actual = {"step": 48, "through_step": 48, "action": move, "followups": [], "complete": True}
         report = analyze_position(snapshot(game), "fast", model=UniformModel(), actual_operation=actual)
         recommendation = report["recommendation"]
         played = report["actual_operation"]
-        card = report["cards"]["c54"]
+        card = report["cards"]["c48"]
         self.assertTrue(played["forced_win"] and recommendation["forced_win"])
         self.assertGreater(played["visits"], recommendation["visits"])
-        self.assertEqual(recommendation["action"]["card_id"], "c54")
+        self.assertEqual(recommendation["action"]["card_id"], "c48")
         self.assertEqual(card["best_action"], "buy")
         purchase = card["alternatives"]["buy"]
         self.assertEqual(purchase["action"]["payment"]["gold"], 2)
@@ -929,9 +929,9 @@ class ReplayRegressionTests(unittest.TestCase):
         self.assertTrue(all(c not in json.dumps(result["actions"]) for c in ("c35", "c11", "c06", "c23")))
 
     def test_chance_expansion_is_committed_once_after_retry(self):
-        game = new_game(seed=0)
+        game = new_game(seed=10)
         for move in (
-            {"action": "reserve", "player_id": 0, "card_id": "c86"},
+            {"action": "reserve", "player_id": 0, "card_id": "c87"},
             {"action": "reserve", "player_id": 0, "level": 3},
         ):
             with self.subTest(move=move):
@@ -948,8 +948,8 @@ class ReplayRegressionTests(unittest.TestCase):
                 )
                 tree.search(snapshot(game))
                 if "card_id" in move:
-                    self.assertIn((31416, "c74", False, 1, 1), tree.events)
-                    self.assertIn((31416, "c74", True, 1, 2), tree.events)
+                    self.assertIn((14142, "c78", False, 1, 1), tree.events)
+                    self.assertIn((14142, "c78", True, 1, 2), tree.events)
                 self.assertTrue(all(n.in_flight == 0 for n in tree._tree_nodes))
                 self.assertEqual(sum(n for n, _ in tree.root_action_values().values()), 399)
                 assert_components(game)

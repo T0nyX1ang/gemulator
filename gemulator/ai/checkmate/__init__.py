@@ -1,6 +1,7 @@
 """Prove immediate wins using only information available to the acting seat."""
 
 from gemulator.ai.checkmate.solver import _SecondSeatReplies, move_key, solve_checkmate
+from gemulator.ai.order import canonical_board, canonical_view
 from gemulator.catalog import CARDS
 from gemulator.engine import NOBLE_POINTS, TARGET_SCORE, eligible_nobles
 from gemulator.rules import advance, legal_moves, position_from_decks, public_view, reservations, unseen_cards_by_level
@@ -9,21 +10,32 @@ _MAX_CARD_POINTS = max(card["points"] for card in CARDS.values())
 
 
 def _position(view):
-    visible = public_view(view, keep_actor=True)
+    visible = canonical_view(public_view(view, keep_actor=True))
     unseen = unseen_cards_by_level(visible)
     game = position_from_decks(visible, {tier: cards.copy() for tier, cards in unseen.items()})
-    return game, unseen
+    return canonical_board(game), unseen
 
 
 def winning_moves(view, *, check_cancelled=None):
-    """Return the legal move indices that guarantee an immediate win."""
-    return _winning_moves(view, check_cancelled=check_cancelled)[0]
+    """Return immediate wins keyed by legal_moves indices in the caller's table order."""
+    wins, _ = _winning_moves(view, check_cancelled=check_cancelled)
+    return _caller_indices(view, wins)
+
+
+def _caller_indices(view, wins):
+    """Keep canonical proof order, but translate each plan to the caller's legal list."""
+    if not wins:
+        return wins
+    visible = public_view(view, keep_actor=True)
+    game = position_from_decks(visible, unseen_cards_by_level(visible))
+    indices = {move_key(move): i for i, move in enumerate(legal_moves(game))}
+    return {indices[move_key(move)]: move for move in wins.values()}
 
 
 def _winning_moves(view, *, check_cancelled=None):
     """Map legal move indices to plans that guarantee the acting seat wins.
 
-    Uses the same order as legal_moves. A first-seat plan must end the round
+    Uses the canonical AI board order of legal_moves. A first-seat plan must end the round
     with a lead no possible second-seat reply can erase. A second-seat plan
     settles the game itself, so the new card drawn during that turn is irrelevant.
     """

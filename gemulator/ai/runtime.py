@@ -4,6 +4,7 @@ from gemulator.ai.checkmate.analysis import LIMITS, tactics_steps
 from gemulator.ai.checkmate.solver import CHECKMATE, SKIPPED, played_win_steps, run_search, search_jobs
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.search import SIMULATIONS, Decision, MCTSSearch, SearchSettings, check_cancelled
+from gemulator.ai.order import canonical_view
 from gemulator.catalog import COLORS
 from gemulator.compat import lru_cache, perf_counter, zip
 from gemulator.engine import default_payment
@@ -62,6 +63,7 @@ def explain_action(move, board, defense=None, *, forced_win=False, checkmate_dep
 def _tactical_decision_steps(view, level, make_tree, cancelled, jobs, *, replay=False, preferred=None):
     """Share the strict proof and the live tie-breaker, keeping replay ratings separate."""
     check_cancelled(cancelled)
+    view = canonical_view(view)
     check = None if cancelled is None else lambda: check_cancelled(cancelled)
     wins, attack = yield from tactics_steps(
         view, level, check_cancelled=check, jobs=jobs, include_openings=replay, preferred_action=preferred
@@ -384,7 +386,7 @@ def _actual(actual, known, board, ratings, checkmate_depths, played_options=None
             result["reservation_q"] = item["reservation_q"]
             result["expected"] = (
                 "level" in action
-                and actual["return_view"]["players"][board["current_player"]]["reserved"][-1].get("id") is None
+                and _reservation_reveal(action, board, actual["return_view"]) is None
             )
         if item is not None:
             depth = item.get("checkmate_depth") if item.get("after_draw") else checkmate_depths.get(index)
@@ -437,7 +439,10 @@ def _replay_alternatives(options, board, *, returning=False):
 
 def _reservation_reveal(opening, board, view):
     if "level" in opening:
-        return view["players"][opening["player_id"]]["reserved"][-1].get("id")
+        seat = opening["player_id"]
+        previous = set(board["players"][seat]["reserved"])
+        added = {card["id"] for card in view["players"][seat]["reserved"] if card.get("id") is not None and card["id"] not in previous}
+        return next(iter(added)) if len(added) == 1 else None
     for tier, row in view["market"].items():
         for card in row:
             if card["id"] not in board["market"][tier]:
@@ -480,7 +485,7 @@ def analyze_position_steps(
     if view["phase"] == "finished":
         return dict(result, status="finished", win_rate=_win_rate(view))
 
-    belief = view if actor == viewer else public_view(view)
+    belief = canonical_view(view if actor == viewer else public_view(view))
     known = _known_cards(belief)
     check = None if cancelled is None else lambda: check_cancelled(cancelled)
     deferred = reserve_needs_return(belief)

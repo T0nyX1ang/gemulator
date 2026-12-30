@@ -10,12 +10,14 @@ from gemulator.ai.mcts.action_ids import (
     legal_plan_key,
     noble_slots,
     non_take_move,
+    observable_edges,
     repeated_takes,
 )
 from gemulator.ai.mcts.board import draw_level, position_key, prepare_draw
+from gemulator.ai.order import canonical_board, canonical_view
 from gemulator.compat import OrderedDict, Record, dataclass, make_rng, perf_counter, zip
 from gemulator.engine import RuleError, _advance_generated_take
-from gemulator.rules import _take_move, advance, describe, public_view, reservations, sample_position
+from gemulator.rules import _take_move, advance, describe, legal_moves, public_view, reservations, sample_position
 
 SIMULATIONS = {"fast": 400, "standard": 800, "strong": 1600, "extreme": 3200}
 WORLD_SEEDS = (31416, 1, 14142, 42, 27183, 2, 16180, 7, 22361, 13, 17321, 17)
@@ -104,12 +106,13 @@ def _distribution(weights):
 class _Position:
     """Legal plans and policy for one acting-seat observation."""
 
-    __slots__ = ("board", "takes", "other_moves", "actions", "slots", "choices", "indices", "by_prior")
+    __slots__ = ("board", "takes", "other_moves", "actions", "edge_keys", "slots", "choices", "indices", "by_prior")
 
-    def __init__(self, board, moves, nobles):
+    def __init__(self, board, moves, nobles, observer):
         self.board = board
         self.slots = nobles
         self.takes, self.other_moves, self.actions = moves
+        self.edge_keys = observable_edges(board, self.actions, observer)
         self.choices = []
         self.indices = range(len(self.actions))
         self.by_prior = None
@@ -166,7 +169,7 @@ class _Node:
         return self._edges
 
     def bind_policy(self, position, priors):
-        actions = position.actions
+        actions = position.edge_keys
         if len(priors) != len(actions):
             raise ValueError("Expected one prior per legal move.")
         if not self.evaluations:
@@ -331,6 +334,7 @@ class MCTSSearch:
         self.game = None
         self._trees = {}
         self._root_position = None
+        self._observer = None
         self._legal_cache = {}
 
     @property
@@ -347,9 +351,10 @@ class MCTSSearch:
         return node, tuple(board["players"][node.actor]["reserved"])
 
     def _position(self, board, *, root=False):
+        board = canonical_board(board)
         slots = noble_slots(board, self.noble_order)
         if root or board["phase"] != "action":
-            return _Position(board, indexed_moves(board, slots), slots)
+            return _Position(board, indexed_moves(board, slots), slots, self._observer)
         # Share only legal plans, never observations, priors or tree statistics.
         key = legal_plan_key(board, slots)
         moves = self._legal_cache.get(key)
@@ -358,7 +363,7 @@ class MCTSSearch:
             if len(self._legal_cache) >= 1536:
                 self._legal_cache.clear()
             self._legal_cache[key] = moves
-        return _Position(board, moves, slots)
+        return _Position(board, moves, slots, self._observer)
 
     def _learn(self, key, position, priors, values):
         node = key[0]
@@ -384,6 +389,7 @@ class MCTSSearch:
     def _child(self, node, action, board, revealed):
         # Hidden draws share public statistics, but must keep separate boards
         # and descendant caches even when they map to the same child node.
+        board = canonical_board(board)
         key = action, revealed
         child = node.children.get(key)
         if child is None:
@@ -393,7 +399,7 @@ class MCTSSearch:
 
     def _new_branch(self, node, board, position, edge, seed, observer, *, wrap=None):
         local = position.indices[edge]
-        action = position.actions[local]
+        action = position.edge_keys[local]
         if local < len(position.takes):
             taken, returned, _ = position.takes[local]
             return self._child(node, action, _advance_generated_take(board, taken, returned), None)
@@ -490,9 +496,13 @@ class MCTSSearch:
                 yield position
 
     def root_action_values(self):
-        """Return action ID to (visits, Q) for root moves with completed visits."""
+        """Return visits and Q for visible policy IDs, excluding sampled private purchases."""
         node = self._root
-        return {action: (node.visits[index], node.edge_q[index]) for action, index in node.edges.items() if node.visits[index]}
+        return {
+            action: (node.visits[index], node.edge_q[index])
+            for action, index in node.edges.items()
+            if node.visits[index] and isinstance(action, int)
+        }
 
     def reservation_returns(self):
         """Yield each return edge once per observed draw, in the reserving seat's perspective."""
@@ -553,7 +563,7 @@ class MCTSSearch:
         root_choices=None,
         root_visit_floor=None,
     ):
-        """Search normally, filling any shortfall for a recorded root plan only at the end."""
+        """Search with optional indices into legal_moves in the caller's original table order."""
         # A reusable tree can receive new settings between searches.
         self.validate_settings(self.settings)
         if view["phase"] == "finished" or view["viewer"] != view["current_player"]:
@@ -562,21 +572,30 @@ class MCTSSearch:
         start = perf_counter()
         actor = view["current_player"]
         budget = self._search_budget(view)
-        if root_choices is not None:
-            root_choices = tuple(root_choices)
         excluded = set()
         if root_choices is None and view["phase"] == "action" and not view.get("eligible_nobles"):
             excluded = repeated_takes(view)
             if view.get("idle_takes", 0) >= 2:
                 excluded.add(IDLE_TAKE)
-        view = public_view(view, keep_actor=True)
+        visible = public_view(view, keep_actor=True)
+        view = canonical_view(visible)
         observer = None if any(cid is None for _, cid in reservations(view["players"][actor])) else actor
+        self._observer = observer
         opening_plan, minimum = (None, 0) if root_visit_floor is None else root_visit_floor
         if not 0 <= minimum <= budget:
             raise ValueError("Root visit floor exceeds the simulation budget.")
         seeds = WORLD_SEEDS[: min(self.settings.worlds, max(1, budget - minimum))] or (-1,)
         hidden = any(cid is None for player in view["players"] for _, cid in reservations(player))
-        board = sample_position(view, make_rng(seeds[0]))
+        first = sample_position(view if root_choices is None else visible, make_rng(seeds[0]))
+        board = canonical_board(first)
+        if root_choices is not None:
+            # Offset 15 can refer to a different card after sorting. Resolve all
+            # offsets before caching, then restrict each world by stable action ID.
+            moves = legal_moves(first)
+            ids = action_indices(board, (moves[i] for i in root_choices), noble_slots(board, self.noble_order))
+            if not ids or observable_edges(board, ids, observer) != ids:
+                raise ValueError("Root choices must specify observable legal actions.")
+            root_choices = tuple(sorted(set(ids)))
         identity = self._root_identity(board, observer, root_choices, excluded, view)
         # Only reuse within the same observable root. Advancing a tree to a
         # different root would require the real sequence of visible events.
@@ -598,7 +617,7 @@ class MCTSSearch:
         # MicroPython dict order depends on node addresses. Back up leaves in
         # selection order so allocator changes cannot perturb floating sums.
         pending = OrderedDict() if predict_batch is not None and batch_size > 1 else None
-        allowed_ids = set()
+        allowed_ids = set(root_choices or ())
         first_position = None
         try:
             for step in range(budget):
@@ -606,7 +625,7 @@ class MCTSSearch:
                 slot = step % len(seeds)
                 seed = seeds[slot]
                 if slot == len(worlds):
-                    sampled = sample_position(view, make_rng(seed)) if hidden and slot else board
+                    sampled = canonical_board(sample_position(view, make_rng(seed))) if hidden and slot else board
                     key = self._observation(self._root, sampled)
                     position = self._positions.get(key)
                     expanded = position is None
@@ -618,8 +637,6 @@ class MCTSSearch:
                         self._learn(key, position, priors, values)
                     if slot == 0:
                         first_position = position
-                        if root_choices is not None:
-                            allowed_ids = {position.actions[i] for i in root_choices}
                     choices = position.choices
                     if root_choices is not None or excluded:
                         allowed = [

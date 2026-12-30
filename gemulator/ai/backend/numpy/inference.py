@@ -18,6 +18,7 @@ from gemulator.ai.mcts.board import (
 from gemulator.ai.mcts.features import _NOBLE_TARGET, _RESOURCE_ENTITIES, _layout, target_entity, variant_entity
 from gemulator.ai.mcts.model import _HEAD_WIDTH, BLOCKS, HEADS, WIDTH, ModelWeights
 from gemulator.ai.mcts.policy import _action_probabilities
+from gemulator.ai.order import ordered_actions, restore_priors
 
 ENTITY_COUNT = 30
 _CARD_BATCH = 8
@@ -347,22 +348,31 @@ class NumPyModel(ModelWeights):
         return self.predict_encoded(encode_entity_board(board), noble_entities(board, slots), actions)
 
     def predict_encoded(self, state, action_context, actions):
-        predictions = self._predict_encoded_batch(((state, action_context, actions),))
+        canonical, order = ordered_actions(actions)
+        predictions = self._predict_encoded_batch(((state, action_context, canonical),))
         if not predictions:
             raise RuntimeError("Expected a prediction for the encoded position.")
-        return predictions[0]
+        priors, values = predictions[0]
+        return restore_priors(priors, order), values
 
     def predict_batch(self, positions):
-        batch = tuple(
-            (encode_entity_board(board), noble_entities(board, slots), tuple(actions)) for board, actions, slots in positions
-        )
+        batch, orders = [], []
+        for board, actions, slots in positions:
+            canonical, order = ordered_actions(actions)
+            batch.append((encode_entity_board(board), noble_entities(board, slots), canonical))
+            orders.append(order)
+        batch = tuple(batch)
+        if not batch:
+            return ()
         if self._cached_batch is not None and len(batch) <= 8:
-            return self._cached_batch(batch)
-        return self._predict_encoded_batch(batch)
+            predicted = self._cached_batch(batch)
+        else:
+            predicted = self._predict_encoded_batch(batch)
+        return tuple(
+            (restore_priors(priors, order), values) for (priors, values), order in zip(predicted, orders, strict=True)
+        )
 
     def _predict_encoded_batch(self, positions):
-        if not positions:
-            return ()
         np = load_numpy()
         if self._entity_arrays is None:
             self._entity_arrays = {key: np.asarray(value, dtype=np.float32) for key, value in self.entity.items()}

@@ -332,7 +332,7 @@ class TrainingMCTSSearch(MCTSSearch):
             if not isinstance(branch, _Chance):
                 return branch
             chances.append(branch)
-            action = position.actions[position.indices[edge]]
+            action = position.edge_keys[position.indices[edge]]
             return self._sample_outcome(branch, node, board, action, seed, observer)
 
         if not super()._simulate(world, seed, observer, cancelled, choices, opening, pending, resolve=resolve):
