@@ -21,7 +21,7 @@ from gemulator.ai import analyze_position, choose_action
 from gemulator.ai.backend import load_model
 from gemulator.ai.canonical import canonical_board
 from gemulator.ai.checkmate.analysis import tactics_steps
-from gemulator.ai.effects import public_effects
+from gemulator.ai.explain import public_effects
 from gemulator.ai.mcts.action_ids import IDLE_TAKE, INDEXED_ACTIONS, action_indices, indexed_moves, noble_slots
 from gemulator.ai.mcts.board import (
     MARKET_ENTITY,

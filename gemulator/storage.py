@@ -8,7 +8,7 @@ from gemulator.ai import (
     choose_action,
 )
 from gemulator.ai.checkmate.analysis import ENDGAME_SCORE
-from gemulator.ai.effects import public_effects
+from gemulator.ai.explain import public_effects
 from gemulator.ai.runtime import explain_action
 from gemulator.compat import Event, Lock, OrderedDict, deepcopy, merge_maps, uuid4
 from gemulator.engine import (

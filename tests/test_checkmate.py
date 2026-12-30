@@ -30,7 +30,7 @@ from gemulator.ai.checkmate.solver import (
     move_key,
     solve_checkmate,
 )
-from gemulator.ai.effects import public_effects
+from gemulator.ai.explain import public_effects
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.search import SIMULATIONS, Decision
 from gemulator.catalog import CARDS, COLORS

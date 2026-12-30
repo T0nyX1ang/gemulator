@@ -330,7 +330,7 @@ def render(output, model_path):
         "rules",
         "storage",
         "ai/__init__",
-        "ai/effects",
+        "ai/explain",
         "ai/canonical",
         "ai/runtime",
         "ai/backend/__init__",

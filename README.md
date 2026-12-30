@@ -270,7 +270,7 @@ AI 从当前行动方视角先做一步必胜检查。先手触发终局后，�
 | `gemulator/engine.py`、`gemulator/catalog.py` | 双人规则基础版卡牌核心引擎 |
 | `gemulator/rules.py` | 完整回合的枚举与执行、局面视角 |
 | `gemulator/api.py`、`gemulator/storage.py` | 接口、内存对局与复盘 |
-| `gemulator/ai/effects.py` | 根据公开盘面与实战验证结果说明招法效果 |
+| `gemulator/ai/explain.py` | 根据公开盘面与实战验证结果说明招法效果 |
 | `gemulator/ai/checkmate/` | 一步终局检查、多回合必胜证明与盘面分析 |
 | `gemulator/ai/mcts/`、`config/entity-v3.bin.gz` | MCTS、策略与价值网络、默认权重 |
 | `gemulator/ai/backend/numpy/` | NumPy 推理与离线训练后端 |
