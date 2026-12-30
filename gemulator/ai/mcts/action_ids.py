@@ -1,7 +1,7 @@
 """Stable policy indices for complete Gemulator turns."""
 
+from gemulator.ai.canonical import canonical_board
 from gemulator.ai.mcts.board import _CARD_IDS, _NOBLE_IDS, LEVELS
-from gemulator.ai.order import canonical_board
 from gemulator.catalog import COLORS, TOKEN_COLORS
 from gemulator.compat import combinations, zip
 from gemulator.engine import (

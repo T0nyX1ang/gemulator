@@ -1,6 +1,6 @@
 """Entity inputs, observable positions, and reproducible draws."""
 
-from gemulator.ai.order import canonical_board
+from gemulator.ai.canonical import canonical_board
 from gemulator.catalog import CARDS, COLORS, NOBLES, TOKEN_COLORS
 from gemulator.compat import lru_cache, zip
 from gemulator.engine import _CARD_BONUSES, _CARD_COSTS, _card_totals, _discounted_cost, _token_counts, score

@@ -1,6 +1,6 @@
 """Full-width AND/OR proofs using only the proving player's information."""
 
-from gemulator.ai.order import canonical_board, canonical_view
+from gemulator.ai.canonical import canonical_board, canonical_view
 from gemulator.catalog import CARDS, COLORS, NOBLES, TOKEN_COLORS
 from gemulator.compat import IS_MICROPYTHON, lru_cache, perf_counter
 from gemulator.engine import (

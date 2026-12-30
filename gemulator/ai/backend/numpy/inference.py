@@ -4,6 +4,7 @@ import os
 import sys
 from functools import cache, lru_cache
 
+from gemulator.ai.canonical import ordered_actions, restore_priors
 from gemulator.ai.mcts.board import (
     _CARD_INPUTS,
     CARD_STARTS,
@@ -18,7 +19,6 @@ from gemulator.ai.mcts.board import (
 from gemulator.ai.mcts.features import _NOBLE_TARGET, _RESOURCE_ENTITIES, _layout, target_entity, variant_entity
 from gemulator.ai.mcts.model import _HEAD_WIDTH, BLOCKS, HEADS, WIDTH, ModelWeights
 from gemulator.ai.mcts.policy import _action_probabilities
-from gemulator.ai.order import ordered_actions, restore_priors
 
 ENTITY_COUNT = 30
 _CARD_BATCH = 8

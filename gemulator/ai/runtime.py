@@ -1,10 +1,10 @@
 """Shared playing and replay evaluation for the native and browser games."""
 
+from gemulator.ai.canonical import canonical_view
 from gemulator.ai.checkmate.analysis import LIMITS, tactics_steps
 from gemulator.ai.checkmate.solver import CHECKMATE, SKIPPED, played_win_steps, run_search, search_jobs
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.search import SIMULATIONS, Decision, MCTSSearch, SearchSettings, check_cancelled
-from gemulator.ai.order import canonical_view
 from gemulator.catalog import COLORS
 from gemulator.compat import lru_cache, perf_counter, zip
 from gemulator.engine import default_payment

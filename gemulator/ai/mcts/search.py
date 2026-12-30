@@ -3,6 +3,7 @@
 import math
 from collections import namedtuple
 
+from gemulator.ai.canonical import canonical_board, canonical_view
 from gemulator.ai.mcts.action_ids import (
     IDLE_TAKE,
     action_indices,
@@ -14,7 +15,6 @@ from gemulator.ai.mcts.action_ids import (
     repeated_takes,
 )
 from gemulator.ai.mcts.board import draw_level, position_key, prepare_draw
-from gemulator.ai.order import canonical_board, canonical_view
 from gemulator.compat import OrderedDict, Record, dataclass, make_rng, perf_counter, zip
 from gemulator.engine import RuleError, _advance_generated_take
 from gemulator.rules import _take_move, advance, describe, legal_moves, public_view, reservations, sample_position

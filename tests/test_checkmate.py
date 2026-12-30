@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from gemulator import engine
 from gemulator.ai import analyze_position, choose_action
+from gemulator.ai.canonical import canonical_board
 from gemulator.ai.checkmate import winning_moves
 from gemulator.ai.checkmate.analysis import LIMITS as CHECKMATE_LIMITS
 from gemulator.ai.checkmate.analysis import analyze_tactics, tactics_steps
@@ -32,7 +33,6 @@ from gemulator.ai.checkmate.solver import (
 from gemulator.ai.effects import public_effects
 from gemulator.ai.mcts.action_ids import action_indices, noble_slots
 from gemulator.ai.mcts.search import SIMULATIONS, Decision
-from gemulator.ai.order import canonical_board
 from gemulator.catalog import CARDS, COLORS
 from gemulator.rules import advance, legal_moves
 from gemulator.storage import GameStore

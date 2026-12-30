@@ -19,6 +19,7 @@ from unittest.mock import patch
 from gemulator import engine
 from gemulator.ai import analyze_position, choose_action
 from gemulator.ai.backend import load_model
+from gemulator.ai.canonical import canonical_board
 from gemulator.ai.checkmate.analysis import tactics_steps
 from gemulator.ai.effects import public_effects
 from gemulator.ai.mcts.action_ids import IDLE_TAKE, INDEXED_ACTIONS, action_indices, indexed_moves, noble_slots
@@ -39,7 +40,6 @@ from gemulator.ai.mcts.search import (
     SearchSettings,
     SearchStopped,
 )
-from gemulator.ai.order import canonical_board
 from gemulator.ai.runtime import _ratings, _replay_alternatives
 from gemulator.ai.training.arena import ArenaMappingError, _adapter_policy, _arena_decision, _init_arena, arena
 from gemulator.ai.training.arena import _play as play_arena

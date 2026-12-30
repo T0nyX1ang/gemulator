@@ -7,13 +7,13 @@ from random import Random
 from unittest.mock import patch
 
 from gemulator.ai.backend import load_model
+from gemulator.ai.canonical import canonical_board, canonical_view
 from gemulator.ai.checkmate import winning_moves
 from gemulator.ai.checkmate.analysis import LIMITS
 from gemulator.ai.checkmate.solver import run_search, solve_checkmate
 from gemulator.ai.mcts.action_ids import action_indices, indexed_moves, legal_plan_key, noble_slots
 from gemulator.ai.mcts.board import encode_entity_board, noble_entities, position_key
 from gemulator.ai.mcts.search import MCTSSearch, SearchSettings
-from gemulator.ai.order import canonical_board, canonical_view
 from gemulator.ai.runtime import analyze_position_steps, choose_action_steps
 from gemulator.ai.training.data import _example
 from gemulator.ai.training.search import (

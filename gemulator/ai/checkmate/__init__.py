@@ -1,7 +1,7 @@
 """Prove immediate wins using only information available to the acting seat."""
 
+from gemulator.ai.canonical import canonical_board, canonical_view
 from gemulator.ai.checkmate.solver import _SecondSeatReplies, move_key, solve_checkmate
-from gemulator.ai.order import canonical_board, canonical_view
 from gemulator.catalog import CARDS
 from gemulator.engine import NOBLE_POINTS, TARGET_SCORE, eligible_nobles
 from gemulator.rules import advance, legal_moves, position_from_decks, public_view, reservations, unseen_cards_by_level

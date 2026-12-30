@@ -2,6 +2,7 @@
 
 import json
 
+from gemulator.ai.canonical import canonical_board, ordered_actions, restore_priors
 from gemulator.ai.mcts import action_ids as ids
 from gemulator.ai.mcts import features
 from gemulator.ai.mcts.board import (
@@ -18,7 +19,6 @@ from gemulator.ai.mcts.board import (
     _card_mask,
     noble_entities,
 )
-from gemulator.ai.order import canonical_board, ordered_actions, restore_priors
 from gemulator.catalog import CARDS
 from gemulator.compat import lru_cache, zip
 from gemulator.engine import _CARD_BONUSES, _CARD_COSTS, NOBLE_POINTS, _card_totals, _token_counts
