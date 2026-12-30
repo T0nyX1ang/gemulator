@@ -1376,7 +1376,10 @@ def _check_session_recovery(page):
 
     for raw, path in (
         (json.dumps(dict(invalid, resume=dict(record["resume"], revision=limit + 1))), "new-game"),
-        (json.dumps(dict(record, actions=[{"action": "buy", "card_id": "invalid"}], resume={"revision": limit + 1})), "new-game"),
+        (
+            json.dumps(dict(record, actions=[{"action": "buy", "card_id": "invalid"}], resume={"revision": limit + 1})),
+            "new-game",
+        ),
         ('{"schema":', "record/import"),
         (json.dumps(dict(record, schema="future")), "new-game"),
     ):
@@ -1388,7 +1391,8 @@ def _check_session_recovery(page):
             banner.get_by_role("link", name="此处").click()
         assert download.value.suggested_filename == "gemulator-original.json"
         assert download.value.path().read_bytes() == raw.encode("utf-8")
-        page.evaluate("""async invalid => {
+        page.evaluate(
+            """async invalid => {
             const post = async (path, body) => Gemulator.request('/api/' + path, {
                 method:'POST', body:JSON.stringify({...body, revision:(await Gemulator.getState()).revision})
             });
@@ -1400,13 +1404,18 @@ def _check_session_recovery(page):
             } catch (e) {
                 if (e.status !== 422) throw e;
             }
-        }""", invalid)
+        }""",
+            invalid,
+        )
         assert page.evaluate("key => sessionStorage.getItem(key)", key) == raw
-        game_id = page.evaluate("""async ([path, record]) => {
+        game_id = page.evaluate(
+            """async ([path, record]) => {
             const revision = (await Gemulator.getState()).revision;
             const body = path === 'new-game' ? {revision} : {revision, record};
             return (await Gemulator.request('/api/' + path, {method:'POST', body:JSON.stringify(body)})).id;
-        }""", [path, record])
+        }""",
+            [path, record],
+        )
         assert banner.is_hidden()
         page.reload()
         page.wait_for_function("typeof state !== 'undefined' && state !== null")
@@ -1486,7 +1495,10 @@ class StaticSiteTests(unittest.TestCase):
                     # Only the browser test harness can inject a constructed midgame.
                     # Keep the normal import and autosave routes on the production code path.
                     worker = (directory / "worker.py").read_text(encoding="utf-8")
-                    request.fulfill(content_type="text/plain", body=worker + """
+                    request.fulfill(
+                        content_type="text/plain",
+                        body=worker
+                        + """
 class FixtureApplication(Application):
     def request(self, path, method="GET", query=None, body=None):
         if path == "/test/position":
@@ -1494,7 +1506,8 @@ class FixtureApplication(Application):
         return super().request(path, method, query, body)
 
 Application = FixtureApplication
-""")
+""",
+                    )
                     return
                 if url.hostname == "127.0.0.1" and not url.path.startswith("/api/"):
                     request.continue_()

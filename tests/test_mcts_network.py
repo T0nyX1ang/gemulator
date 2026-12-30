@@ -1245,9 +1245,7 @@ assert result._fields == ('decision', 'q')
             i = position.moves.index(purchase)
             local_ids.append(position.actions[i])
             defaults.append(position.choices[i][0])
-            purchases = {
-                position.choices[j][0] for j, move in enumerate(position.moves) if move.get("card_id") == "c01"
-            }
+            purchases = {position.choices[j][0] for j, move in enumerate(position.moves) if move.get("card_id") == "c01"}
             self.assertEqual(len(purchases), 3)  # default, replace white, replace black
             edges.append(purchases)
             others.append(

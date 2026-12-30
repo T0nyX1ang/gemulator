@@ -70,7 +70,11 @@ class CheckmateSolverTests(unittest.TestCase):
         view = engine.snapshot(game)
         position = _proof_position(view, 0)
         search = _Search(0, 0, None)
-        expected = [move for move in legal_moves(canonical_board(game)) if move["action"] == "buy" and advance(game, move)["final_round"]]
+        expected = [
+            move
+            for move in legal_moves(canonical_board(game))
+            if move["action"] == "buy" and advance(game, move)["final_round"]
+        ]
         # c07 can use gold or four red tokens and qualifies for either noble.
         self.assertEqual(sum(move["card_id"] == "c07" for move in expected), 4)
         self.assertEqual([move for _, move in search.plans(position, 1)], expected)

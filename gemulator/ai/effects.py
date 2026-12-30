@@ -108,9 +108,7 @@ def _opportunity(old, new, rival, cards, nobles):
     targets = _best_cards(improved)
     now = improved[targets[0]][0]
     if now:
-        return "购买 " + _explain_cards(
-            targets, lambda cid: f" 的缺口从 {_shortfall(old, cid)} 枚降至 {now} 枚（已计黄金）"
-        )
+        return "购买 " + _explain_cards(targets, lambda cid: f" 的缺口从 {_shortfall(old, cid)} 枚降至 {now} 枚（已计黄金）")
 
     def details(cid):
         gain, visits = _gain(new, cid, nobles)

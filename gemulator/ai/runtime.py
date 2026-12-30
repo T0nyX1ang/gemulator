@@ -384,10 +384,7 @@ def _actual(actual, known, board, ratings, checkmate_depths, played_options=None
             result["after_draw"] = True
             result["reservation_visits"] = item["reservation_visits"]
             result["reservation_q"] = item["reservation_q"]
-            result["expected"] = (
-                "level" in action
-                and _reservation_reveal(action, board, actual["return_view"]) is None
-            )
+            result["expected"] = "level" in action and _reservation_reveal(action, board, actual["return_view"]) is None
         if item is not None:
             depth = item.get("checkmate_depth") if item.get("after_draw") else checkmate_depths.get(index)
             rating = _rating_fields(item, depth)
@@ -441,7 +438,11 @@ def _reservation_reveal(opening, board, view):
     if "level" in opening:
         seat = opening["player_id"]
         previous = set(board["players"][seat]["reserved"])
-        added = {card["id"] for card in view["players"][seat]["reserved"] if card.get("id") is not None and card["id"] not in previous}
+        added = {
+            card["id"]
+            for card in view["players"][seat]["reserved"]
+            if card.get("id") is not None and card["id"] not in previous
+        }
         return next(iter(added)) if len(added) == 1 else None
     for tier, row in view["market"].items():
         for card in row:

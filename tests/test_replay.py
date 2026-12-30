@@ -338,7 +338,9 @@ class GameRecordTests(HTTPTestCase):
                     app.restore_session(saved)
                 response = self.upload(saved)
                 self.assertEqual(response.status_code, 422)
-                self.assertEqual(response.json()["detail"], "游玩记录无效：文件格式不受支持、内容不完整，或历史操作与局面不一致。")
+                self.assertEqual(
+                    response.json()["detail"], "游玩记录无效：文件格式不受支持、内容不完整，或历史操作与局面不一致。"
+                )
                 self.assertEqual(self.server.application.export_session(), before)
 
         game = new_game(seed=42)
