@@ -1,6 +1,6 @@
 [project]
 name = "gemulator"
-version = "0.2.2"
+version = "0.3.1"
 description = "gemulator: a two-player gem simulator with a Python API and web interface"
 readme = "README.md"
 requires-python = ">=3.10"
