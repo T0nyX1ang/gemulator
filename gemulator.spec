@@ -20,7 +20,7 @@ if find_spec('numpy') is None:
 ENTRY = Path(CONF['workpath']) / 'entrypoint' / 'main.py'
 ENTRY.parent.mkdir(parents=True, exist_ok=True)
 ENTRY.write_bytes((ROOT / 'main.py').read_bytes())
-BUNDLED_MODEL = ENTRY.parent / 'config' / MODEL_FILENAME
+BUNDLED_MODEL = ENTRY.parent / 'models' / MODEL_FILENAME
 BUNDLED_MODEL.parent.mkdir(parents=True, exist_ok=True)
 BUNDLED_MODEL.write_bytes(deployment_bytes(AI_MODEL))
 OFFLINE_MODULES = ('gemulator.ai.training', 'gemulator.ai.backend.numpy.training')
@@ -34,7 +34,7 @@ a = Analysis(
         (str(ROOT / 'static/app.js'), 'static'),
         (str(ROOT / 'static/styles.css'), 'static'),
         (str(ROOT / 'static/theme.js'), 'static'),
-        (str(BUNDLED_MODEL), 'config'),
+        (str(BUNDLED_MODEL), 'models'),
     ],
     hiddenimports=['numpy'],
     hookspath=[],

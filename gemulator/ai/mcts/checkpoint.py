@@ -2,15 +2,19 @@
 
 import gzip
 import json
+import re
 import sys
 from array import array
+from hashlib import sha256
 from math import prod
 from pathlib import Path
+from urllib.request import urlopen
+from uuid import uuid4
 
 from gemulator.ai.mcts.model import AFFINES, EMBEDDINGS, ENTITY_SCHEMA, NORMS, POLICY_AFFINES, WIDTH, ModelWeights
 
 MODEL_FILENAME = "entity-v3.bin.gz"
-DEFAULT_MODEL = Path(__file__).resolve().parents[3] / "config" / MODEL_FILENAME
+DEFAULT_MODEL = Path(__file__).resolve().parents[3] / "models" / MODEL_FILENAME
 _BINARY_VERSION = -3
 
 
@@ -70,10 +74,50 @@ def _binary_state(data):
     return state
 
 
+def checkpoint_bytes(path):
+    """Resolve the official model from its pinned release. Bundles and custom paths stay offline."""
+    path = Path(path)
+    if getattr(sys, "frozen", False) or path.resolve() != DEFAULT_MODEL:
+        return path.read_bytes()
+
+    manifest = DEFAULT_MODEL.with_name("config.json")
+    info = json.loads(manifest.read_text(encoding="utf-8"))
+    if not isinstance(info, dict):
+        raise ValueError(f"Expected a model manifest in {manifest}")
+    expected = info.get("sha256")
+    if not isinstance(expected, str) or not re.fullmatch("[0-9a-f]{64}", expected):
+        raise ValueError(f"Invalid SHA-256 in {manifest}")
+    version = info.get("version")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError(f"Expected a model version like 0.3.1 without the 'v' prefix in {manifest}")
+    if path.is_file():
+        data = path.read_bytes()
+        if sha256(data).hexdigest() == expected:
+            return data
+
+    url = f"https://github.com/T0nyX1ang/gemulator/releases/download/v{version}/{MODEL_FILENAME}"
+    try:
+        with urlopen(url, timeout=60) as response:
+            data = response.read()
+    except OSError as error:
+        raise OSError(f"Could not download {url}. Save the release asset to {path} for offline use. {error}") from error
+    if sha256(data).hexdigest() != expected:
+        raise ValueError(f"Model SHA-256 mismatch for {url}")
+    # Never replace the previous cache with a corrupt or incompatible release.
+    ModelWeights.from_dict(_binary_state(gzip.decompress(data)))
+    temporary = path.with_name(f"{path.name}.{uuid4().hex}.tmp")
+    try:
+        temporary.write_bytes(data)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return data
+
+
 def read_state(path):
     path = Path(path)
     if path.name.endswith(".bin.gz"):
-        return _binary_state(gzip.decompress(path.read_bytes()))
+        return _binary_state(gzip.decompress(checkpoint_bytes(path)))
     if path.suffix == ".bin":
         return _binary_state(path.read_bytes())
     if path.name.endswith(".json.gz"):
@@ -87,7 +131,7 @@ def read_state(path):
 def deployment_bytes(path):
     """Use one gzip-compressed FP32 artifact for both runtime packages."""
     if path.name.endswith(".bin.gz"):
-        data = path.read_bytes()
+        data = checkpoint_bytes(path)
         ModelWeights.from_dict(_binary_state(gzip.decompress(data)))
         return data
     return state_bytes(ModelWeights.from_dict(read_state(path)).to_dict(), file_format="bin.gz")

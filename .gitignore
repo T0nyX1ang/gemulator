@@ -224,6 +224,10 @@ __marimo__/
 .data/
 .artifacts/
 
+# Keep the release manifest in Git and cache verified weights locally.
+/models/*
+!/models/config.json
+
 !gemulator.spec
 
 static/web/vendor/

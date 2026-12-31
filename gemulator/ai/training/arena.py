@@ -3,12 +3,14 @@
 import json
 import math
 from collections.abc import Mapping
+from hashlib import sha256
 from numbers import Integral, Real
 from pathlib import Path
 from time import perf_counter
 
 from gemulator.ai.backend import load_model
 from gemulator.ai.checkmate.solver import run_search
+from gemulator.ai.mcts.checkpoint import checkpoint_bytes
 from gemulator.ai.mcts.search import SIMULATIONS
 from gemulator.ai.runtime import _decision_steps
 from gemulator.ai.training.adapter import analyze_positions, load_adapter
@@ -246,7 +248,7 @@ def arena(args):
         "student_simulations": student_budget,
         "seed": seed,
         "seeds": seeds,
-        "student_sha256": file_hash(checkpoint),
+        "student_sha256": sha256(checkpoint_bytes(checkpoint)).hexdigest(),
     }
     if args.adapter is not None:
         setup.update(
@@ -255,7 +257,7 @@ def arena(args):
             adapter_files={arg: file_hash(Path(arg)) for arg in args.adapter_arg if Path(arg).is_file()},
         )
     if args.reference is not None:
-        setup["reference_sha256"] = file_hash(args.reference)
+        setup["reference_sha256"] = sha256(checkpoint_bytes(args.reference)).hexdigest()
     if saved is not None:
         saved.setdefault("leaf_batch_size", 1)
         saved.setdefault("chance_alpha", 0.0)

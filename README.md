@@ -10,6 +10,14 @@ uv run --no-dev --extra speedup python main.py
 
 程序会自动打开浏览器。服务默认监听 `127.0.0.1:8000`，端口被占用时会选择空闲端口。局域网访问可指定 `--host 0.0.0.0`。加上 `--no-browser` 可单独启动服务。
 
+### 正式模型
+
+源码运行和打包共用 [`models/config.json`](models/config.json) 中的模型版本 `version` 和校验值 `sha256`。版本号使用三段数字，省略 `v` 前缀。例如，填写 `"0.3.1"` 时，程序从 GitHub Release `v0.3.1` 下载 `entity-v3.bin.gz`，校验通过后缓存到 `models/entity-v3.bin.gz`。缓存匹配时无需联网。离线环境可提前将对应的 Release 附件放到该路径。
+
+更新权重时，先在新 Release 的草稿中上传 `entity-v3.bin.gz`，发布后再更新 `config.json` 中的两个字段。校验值取自压缩文件，填写 64 位小写十六进制字符串，省略 `sha256:` 前缀。Git 只跟踪清单。已打包的 EXE 和静态版内含权重，更新后需重新构建。
+
+### 对局与复盘
+
 默认人类先手、AI 后手。新建对局时可切换对战模式。点击“AI 走一步”或“开始自动对局”控制 AI。每个 AI 席位的思考强度都能随时修改，正在进行的计算会按新强度重启。
 
 打开可购卡牌并点击「选择支付宝石」，即可在牌桌上预览默认支付。可调整的颜色每点击一次就少付一枚，达到下限后回到上限，黄金自动补足。「恢复默认」重设支付方案，「撤回动作」取消选牌。在牌桌或再次打开的已选卡牌弹窗里点击「确认购买」即可提交。
@@ -54,7 +62,7 @@ uv run --no-dev python serve_static.py
 
 ### MCTS
 
-两种版本默认打包 `config/entity-v3.bin.gz`，使用 gzip 压缩的小端 FP32 二进制权重。先手和后手共享权重，模型以当前行动方编码局面。MCTS 综合策略先验、访问次数与局面估值，搜索支付组合、选贵族、换币和预留翻牌后的归还选择。
+正式模型使用 gzip 压缩的小端 FP32 二进制权重。先手和后手共享权重，模型以当前行动方编码局面。MCTS 综合策略先验、访问次数与局面估值，搜索支付组合、选贵族、换币和预留翻牌后的归还选择。
 
 已有的 `checkpoint.json.gz` 可用以下命令转换成发布权重。输出路径以 `.bin` 结尾时生成未压缩的 FP32 文件。新训练可以用 `--checkpoint-format bin.gz` 直接输出 gzip 压缩的 FP32 权重。
 
@@ -272,7 +280,8 @@ AI 从当前行动方视角先做一步必胜检查。先手触发终局后，�
 | `gemulator/api.py`、`gemulator/storage.py` | 接口、内存对局与复盘 |
 | `gemulator/ai/explain.py` | 根据公开盘面与实战验证结果说明招法效果 |
 | `gemulator/ai/checkmate/` | 一步终局检查、多回合必胜证明与盘面分析 |
-| `gemulator/ai/mcts/`、`config/entity-v3.bin.gz` | MCTS、策略与价值网络、默认权重 |
+| `gemulator/ai/mcts/` | MCTS、策略与价值网络、权重加载 |
+| `models/` | 正式模型下载与校验清单 `config.json`、本地权重缓存 `entity-v3.bin.gz` |
 | `gemulator/ai/backend/numpy/` | NumPy 推理与离线训练后端 |
 | `static/`、`build_static.py`、`serve_static.py` | 共享 UI、静态打包与预览 |
 | `gemulator/ai/training/`、`scripts/train_network.py` | 教师示教、自进化训练和权重对战 |

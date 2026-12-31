@@ -45,7 +45,7 @@ def checked_output(output):
     # Canonicalize the path before checking source/output overlap.
     output = Path(os.path.realpath(str(output.absolute())))
     protected = (
-        ROOT / name for name in ("gemulator", "config", "static", "scripts", "tests", ".git", ".venv", ".uv-cache", ".vscode")
+        ROOT / name for name in ("gemulator", "models", "static", "scripts", "tests", ".git", ".venv", ".uv-cache", ".vscode")
     )
     if output == ROOT or output in ROOT.parents:
         raise ValueError("Build output cannot replace the project root or its parents")

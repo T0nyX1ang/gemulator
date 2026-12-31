@@ -9,7 +9,9 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from copy import deepcopy
+from hashlib import sha256
 from importlib.util import find_spec
+from io import BytesIO
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
@@ -1603,6 +1605,65 @@ assert result._fields == ('decision', 'q')
 
 
 class EntityTests(unittest.TestCase):
+    def test_release_model_is_shared_by_native_and_builds(self):
+        data = deployment_bytes(DEFAULT_MODEL)
+        url = "https://github.com/T0nyX1ang/gemulator/releases/download/v1.2.3/entity-v3.bin.gz"
+        with TemporaryDirectory() as directory, patch("gemulator.ai.mcts.checkpoint.urlopen") as download:
+            target = Path(directory) / DEFAULT_MODEL.name
+            info = {"version": "1.2.3", "sha256": sha256(data).hexdigest()}
+            target.with_name("config.json").write_text(json.dumps(info), encoding="utf-8")
+            with patch("gemulator.ai.mcts.checkpoint.DEFAULT_MODEL", target):
+                download.return_value = BytesIO(data)
+                self.assertEqual(deployment_bytes(target), data)
+                self.assertEqual(target.read_bytes(), data)
+                self.assertEqual(read_state(target)["schema"], ENTITY_SCHEMA)
+                download.assert_called_once_with(url, timeout=60)
+
+                target.write_bytes(b"stale")
+                download.return_value = BytesIO(data)
+                self.assertEqual(read_state(target)["schema"], ENTITY_SCHEMA)
+                self.assertEqual(target.read_bytes(), data)
+                self.assertEqual(download.call_count, 2)
+
+    def test_invalid_release_version_stops_before_download(self):
+        with TemporaryDirectory() as directory, patch("gemulator.ai.mcts.checkpoint.urlopen") as download:
+            target = Path(directory) / DEFAULT_MODEL.name
+            manifest = target.with_name("config.json")
+            with patch("gemulator.ai.mcts.checkpoint.DEFAULT_MODEL", target):
+                for version in (None, 123, "v1.2.3", "1.2.3/other"):
+                    with self.subTest(version=version):
+                        manifest.write_text(json.dumps({"version": version, "sha256": "0" * 64}), encoding="utf-8")
+                        with self.assertRaisesRegex(ValueError, "model version"):
+                            deployment_bytes(target)
+                download.assert_not_called()
+
+    def test_release_failure_preserves_previous_model(self):
+        with TemporaryDirectory() as directory, patch("gemulator.ai.mcts.checkpoint.urlopen") as download:
+            target = Path(directory) / DEFAULT_MODEL.name
+            target.write_bytes(b"previous")
+            info = {"version": "1.2.3", "sha256": "0" * 64}
+            manifest = target.with_name("config.json")
+            manifest.write_text(json.dumps(info), encoding="utf-8")
+            with patch("gemulator.ai.mcts.checkpoint.DEFAULT_MODEL", target):
+                download.return_value = BytesIO(b"wrong model")
+                with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                    deployment_bytes(target)
+                download.side_effect = OSError("offline")
+                with self.assertRaisesRegex(OSError, "offline"):
+                    read_state(target)
+                self.assertEqual(target.read_bytes(), b"previous")
+                self.assertFalse(list(target.parent.glob("*.tmp")))
+
+    def test_custom_and_bundled_checkpoints_do_not_download(self):
+        data = deployment_bytes(DEFAULT_MODEL)
+        with TemporaryDirectory() as directory, patch("gemulator.ai.mcts.checkpoint.urlopen") as download:
+            local = Path(directory) / DEFAULT_MODEL.name
+            local.write_bytes(data)
+            self.assertEqual(deployment_bytes(local), data)
+            with patch("gemulator.ai.mcts.checkpoint.DEFAULT_MODEL", local), patch.object(sys, "frozen", True, create=True):
+                self.assertEqual(read_state(local)["schema"], ENTITY_SCHEMA)
+            download.assert_not_called()
+
     def test_checkpoint_uses_one_version_field(self):
         state = read_state(DEFAULT_MODEL)
         self.assertEqual(set(state), {"schema", "entity", "state"})
