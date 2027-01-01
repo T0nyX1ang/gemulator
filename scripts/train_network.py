@@ -104,8 +104,8 @@ def main(argv=None):
     for command in (fit, evolve):
         command.add_argument(
             "--checkpoint-format",
-            choices=("json.gz", "bin.gz"),
-            help="Model checkpoint format for a new run (default: json.gz)",
+            choices=("bin.gz", "json.gz"),
+            help="Model checkpoint format for a new run (default: bin.gz). Resume keeps the saved format.",
         )
     for command in (collect, fit, arena, evolve):
         command.add_argument("--run", type=Path, required=True)

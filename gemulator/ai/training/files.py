@@ -15,12 +15,11 @@ _RETRYABLE_WINERRORS = (5, 32, 33)
 def checkpoint_format(args, saved):
     requested = getattr(args, "checkpoint_format", None)
     if saved is None:
-        return requested or "json.gz"
+        return requested or "bin.gz"
+    # Runs predating the format setting always saved JSON checkpoints.
     existing = saved.setdefault("checkpoint_format", "json.gz")
     if requested is not None and requested != existing:
-        raise ValueError(
-            f"Resume uses the saved checkpoint format ({existing}). Use scripts/pack_model.py to convert weights."
-        )
+        raise ValueError(f"Resume uses the saved checkpoint format ({existing}). Omit --checkpoint-format to continue.")
     return existing
 
 

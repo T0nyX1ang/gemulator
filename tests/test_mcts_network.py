@@ -1770,6 +1770,8 @@ class EntityTests(unittest.TestCase):
                 restored = json.loads(path.read_text(encoding="utf-8"))
                 self.assertNotIn("schema", restored)
                 self.assertEqual(restored["history"], state["history"])
+                self.assertEqual((run / "checkpoint.json.gz").read_bytes(), checkpoint.read_bytes())
+                self.assertFalse((run / "checkpoint.bin.gz").exists())
             for value, flags in (("false", []), (1, ["--forced-playouts"]), (0, ["--no-forced-playouts"])):
                 state["search"]["forced_playouts"] = value
                 path.write_text(json.dumps(state), encoding="utf-8")
@@ -2349,7 +2351,7 @@ class EntityTests(unittest.TestCase):
                 replay=None,
                 replay_count=10,
                 primary_repeat=1,
-                checkpoint_format="bin.gz",
+                checkpoint_format=None,
                 resume=False,
             )
             batches = training._batches
@@ -2363,7 +2365,6 @@ class EntityTests(unittest.TestCase):
                 with patch.object(training, "_batches", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
                     training.fit(args)
                 args.resume = True
-                args.checkpoint_format = None
                 training.fit(args)
                 resumed = json.loads((args.run / "fit.json").read_text(encoding="utf-8"))
                 checkpoint = args.run / "checkpoint.bin.gz"
